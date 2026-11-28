@@ -664,3 +664,6 @@ async fn remote_dashboard_html_requires_current_owner_peer_revision_and_file() -
     assert!(read(vec![known]).await.is_err());
     Ok(())
 }
+
+#[path = "direct_board_grant_tests.rs"]
+mod board_grant_tests;

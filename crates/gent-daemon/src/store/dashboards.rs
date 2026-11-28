@@ -6,6 +6,7 @@ use crate::messages::{
 };
 use gent_protocol::dashboard::{Board, Kind};
 
+mod grant_route;
 mod grants;
 pub use grants::grant_verifier;
 pub(in crate::store) mod publication;

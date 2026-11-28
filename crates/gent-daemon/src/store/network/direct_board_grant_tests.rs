@@ -1,0 +1,247 @@
+//! Exercise the grant ALPN between two enrolled, loopback-only daemons.
+use super::*;
+use crate::sync::direct::board_grant::{self, Call};
+use gent_protocol::dashboard::{GrantAdmin, GrantOp, MAX_HTML_BYTES};
+use tokio::{net::UnixListener, sync::Semaphore};
+
+async fn socket_call(home: &Path, store: Arc<Mutex<Store>>, request: Request) -> Result<Value> {
+    let listener = UnixListener::bind(home.join("daemon.sock"))?;
+    let serve = async {
+        let (stream, _) = listener.accept().await?;
+        let slots = Arc::new(Semaphore::new(1));
+        let permit = slots.clone().acquire_owned().await?;
+        crate::serve(
+            stream,
+            store,
+            slots.clone(),
+            permit,
+            Arc::new(Value::Null),
+            slots,
+        )
+        .await
+    };
+    let (served, reply) = tokio::join!(serve, crate::request(home, request));
+    std::fs::remove_file(home.join("daemon.sock"))?;
+    served?;
+    reply
+}
+
+#[tokio::test]
+async fn remote_board_grant_enforces_authority_and_retry_boundaries() -> Result<()> {
+    let mut pair = Pair::new().await;
+    for i in 0..2 {
+        pair.agent(
+            i,
+            AgentOp::DashboardPublish {
+                expected_revision: 0,
+                title: "Trial".into(),
+                file_id: None,
+                actions: None,
+                html: Some("<main>First</main>".into()),
+            },
+        )?;
+    }
+    super::super::directory_push_tests::negotiate(&mut pair);
+    let who = Uuid::parse_str(&pair.agents[1])?;
+    let other = Uuid::parse_str(&pair.agents[0])?;
+    let owner = config::read_private(&pair.homes[0].path().join("owner.key"))?;
+    let member = config::read_private(&pair.homes[1].path().join("owner.key"))?;
+    let secret = "8".repeat(64);
+    let issue = GrantAdmin::Issue {
+        verifier: crate::store::grant_verifier(&pair.stores[0].config.cluster.id, who, &secret)?,
+        expected_revision: 1,
+    };
+    let carrier_id = pair.stores[1].local_node_id().to_owned();
+    // Make the membership distinction explicit even if enrollment defaults change.
+    pair.owner(
+        0,
+        OwnerOp::DelegateConfiguration {
+            node_id: carrier_id,
+            allow: false,
+        },
+    )?;
+    pair.pump();
+    let health = pair.stores.each_ref().map(|s| s.sync_health.clone());
+    let stores = pair.stores.map(|s| Arc::new(Mutex::new(s)));
+    let admin = |from: usize, credential: &str, agent, action| {
+        board_grant::route(
+            stores[from].clone(),
+            Request::Owner {
+                credential: credential.to_owned(),
+                action: OwnerOp::DashboardGrant { agent, action },
+            },
+        )
+    };
+    let delegate = |from: usize, agent, key: &str, action| {
+        board_grant::route(
+            stores[from].clone(),
+            Request::DashboardDelegate {
+                agent,
+                secret: key.into(),
+                action,
+            },
+        )
+    };
+
+    // Local operations require no QUIC listener. An unprivileged node cannot
+    // issue a grant, even with its own valid local owner key.
+    assert!(admin(1, &member, who, issue.clone()).await.is_err());
+    assert!(delegate(1, who, &secret, GrantOp::Get).await.is_err());
+    let a = Direct::start(stores[0].clone(), health[0].clone())
+        .await?
+        .unwrap();
+    let b = Direct::start(stores[1].clone(), health[1].clone())
+        .await?
+        .unwrap();
+    a.advertise(stores[0].clone()).await?;
+    b.advertise(stores[1].clone()).await?;
+    pump(&stores);
+
+    assert!(admin(0, "wrong", who, issue.clone()).await.is_err());
+    assert!(admin(1, &member, other, issue.clone()).await.is_err());
+    let issued = socket_call(
+        pair.homes[0].path(),
+        stores[0].clone(),
+        Request::Owner {
+            credential: owner.clone(),
+            action: OwnerOp::DashboardGrant {
+                agent: who,
+                action: issue.clone(),
+            },
+        },
+    )
+    .await?;
+    assert_eq!(issued["revision"], 2);
+    assert_eq!(admin(0, &owner, who, issue.clone()).await?, issued);
+    // Fresh peer bindings and a matching target are checked independently at
+    // the carrier, including when the caller skips its own admission checks.
+    {
+        let (mut board, addr) = stores[0]
+            .lock()
+            .unwrap()
+            .board_grant_target(who, Some(&owner))?;
+        assert!(addr.is_some());
+        let (_, source) = stores[1].lock().unwrap().board_grant_target(other, None)?;
+        let requester = source.unwrap().id;
+        let carrier = stores[1].lock().unwrap();
+        carrier.check_board_grant_peer(requester, &board)?;
+        assert!(
+            carrier
+                .check_board_grant_peer(iroh::SecretKey::generate().public(), &board)
+                .is_err()
+        );
+        board.checkpoint[0] ^= 1;
+        assert!(carrier.check_board_grant_peer(requester, &board).is_err());
+        board.checkpoint[0] ^= 1;
+        board.publisher.push('0');
+        assert!(carrier.check_board_grant_peer(requester, &board).is_err());
+    }
+    {
+        let (board, _) = stores[1].lock().unwrap().board_grant_target(other, None)?;
+        let (_, addr) = stores[0].lock().unwrap().board_grant_target(who, None)?;
+        let mut owner_store = stores[0].lock().unwrap();
+        assert!(
+            owner_store
+                .serve_board_grant(addr.unwrap().id, board, Call::Admin { action: issue })
+                .is_err()
+        );
+    }
+    assert_eq!(
+        socket_call(
+            pair.homes[0].path(),
+            stores[0].clone(),
+            Request::DashboardDelegate {
+                agent: who,
+                secret: secret.clone(),
+                action: GrantOp::Get
+            }
+        )
+        .await?["title"],
+        "Trial"
+    );
+    assert_eq!(
+        delegate(1, who, &secret, GrantOp::Get).await?["revision"],
+        2
+    );
+    assert!(delegate(0, other, &secret, GrantOp::Get).await.is_err());
+    assert!(
+        delegate(0, who, &"9".repeat(64), GrantOp::Get)
+            .await
+            .is_err()
+    );
+    // Every byte requires six JSON bytes; the limit must still admit a full document.
+    let html = "\u{1f}".repeat(MAX_HTML_BYTES);
+    let update = GrantOp::Update {
+        expected_revision: 2,
+        html: html.clone(),
+    };
+    let receipt = delegate(0, who, &secret, update.clone()).await?;
+    assert_eq!(receipt["revision"], 3);
+    assert_eq!(delegate(0, who, &secret, update).await?, receipt);
+    assert_eq!(
+        delegate(0, who, &secret, GrantOp::Get).await?["html"]
+            .as_str()
+            .map(str::len),
+        Some(MAX_HTML_BYTES)
+    );
+    assert!(
+        delegate(
+            0,
+            who,
+            &secret,
+            GrantOp::Update {
+                expected_revision: 2,
+                html: "stale".into()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        delegate(
+            0,
+            who,
+            &secret,
+            GrantOp::Update {
+                expected_revision: 3,
+                html: "x".repeat(MAX_HTML_BYTES + 1)
+            }
+        )
+        .await
+        .is_err()
+    );
+
+    for home in &pair.homes {
+        let path = home.path().join("test-entitlement");
+        let saved = std::fs::read(&path)?;
+        std::fs::remove_file(&path)?;
+        assert!(delegate(0, who, &secret, GrantOp::Get).await.is_err());
+        config::write_private(&path, &saved)?;
+    }
+    let revoke = GrantAdmin::Revoke {
+        expected_revision: 3,
+    };
+    assert_eq!(admin(0, &owner, who, revoke.clone()).await?["revision"], 4);
+    assert_eq!(admin(0, &owner, who, revoke).await?["revision"], 4);
+    assert!(delegate(0, who, &secret, GrantOp::Get).await.is_err());
+    // Multiple edits coalesce behind an outstanding publication. Its receipt
+    // and the next normal presence probe release the latest revision.
+    pump(&stores);
+    {
+        let mut carrier = stores[1].lock().unwrap();
+        carrier
+            .db
+            .execute("UPDATE node_presence SET next_probe_at=0", [])?;
+        carrier.presence_tick()?;
+    }
+    pump(&stores);
+    assert_eq!(
+        stores[0].lock().unwrap().db.query_row(
+            "SELECT revision FROM dashboards WHERE agent=?1",
+            [who.to_string()],
+            |r| r.get::<_, u64>(0)
+        )?,
+        4
+    );
+    Ok(())
+}

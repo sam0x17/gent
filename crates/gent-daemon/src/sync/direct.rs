@@ -9,6 +9,7 @@ use iroh::{
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::{sync::Semaphore, task::JoinSet};
 
+pub(crate) mod board_grant;
 pub(crate) mod board_html;
 mod file_chunks;
 mod helper_routes;
@@ -74,6 +75,7 @@ pub(crate) struct Direct {
     listener: JoinHandle<()>,
     files: pull::Pool,
     boards: pull::Pool,
+    grants: pull::Pool,
     metrics: Arc<Metrics>,
 }
 impl Drop for Direct {
@@ -116,6 +118,7 @@ impl Direct {
                 legacy::ALPN.to_vec(),
                 file_chunks::ALPN.to_vec(),
                 board_html::ALPN.to_vec(),
+                board_grant::ALPN.to_vec(),
             ])
             .transport_config(
                 QuicTransportConfig::builder()
@@ -167,6 +170,7 @@ impl Direct {
             listener,
             files: pull::Pool::default(),
             boards: pull::Pool::default(),
+            grants: pull::Pool::default(),
             metrics,
         });
         let weak = Arc::downgrade(&transport);
@@ -409,6 +413,7 @@ async fn listen(
     let limit = Arc::new(Semaphore::new(quic::MAX_LINKS));
     let file_limit = Arc::new(Semaphore::new(2));
     let board_limit = Arc::new(Semaphore::new(4));
+    let grant_limit = Arc::new(Semaphore::new(4));
     let mut tasks = JoinSet::new();
     let mut prune = tokio::time::interval(Duration::from_secs(1));
     loop {
@@ -427,6 +432,7 @@ async fn listen(
                 let metrics = metrics.clone();
                 let file_limit = file_limit.clone();
                 let board_limit = board_limit.clone();
+                let grant_limit = grant_limit.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
                     let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(5), incoming).await else {
@@ -437,6 +443,11 @@ async fn listen(
                         conn.close(1u32.into(), b"unrecognized node");
                     } else if conn.alpn() == quic::ALPN {
                         pool.install(local_id, conn, false, store, metrics, None);
+                    } else if conn.alpn() == board_grant::ALPN {
+                        if let Ok(_grant) = grant_limit.try_acquire() {
+                            let _ = board_grant::serve(&conn, store).await;
+                        }
+                        conn.close(0u32.into(), b"board grant session ended");
                     } else if conn.alpn() == board_html::ALPN {
                         if let Ok(_board) = board_limit.try_acquire() {
                             let _ = board_html::serve(&conn, store).await;

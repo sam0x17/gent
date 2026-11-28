@@ -251,6 +251,26 @@ async fn serve(
             Duration::from_secs(10)
         };
     let mut response = match decoded {
+        Ok(
+            request @ (Request::Owner {
+                action: gent_protocol::OwnerOp::DashboardGrant { .. },
+                ..
+            }
+            | Request::DashboardDelegate { .. }),
+        ) => {
+            match tokio::time::timeout_at(
+                deadline,
+                sync::direct::board_grant::route(store, request),
+            )
+            .await
+            {
+                Ok(Ok(value)) => Response::Ok(value),
+                Ok(Err(error)) => Response::Error(error.to_string()),
+                Err(_) => Response::Error(
+                    "board grant operation timed out; check the current revision".into(),
+                ),
+            }
+        }
         Ok(Request::Owner {
             credential,
             action: gent_protocol::OwnerOp::DashboardRemoteHtml { boards },
