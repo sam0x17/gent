@@ -88,40 +88,57 @@ impl StoreSession<'_> {
     pub(in crate::store) fn dashboard_grant(&self, id: &str, action: GrantAdmin) -> Result<Value> {
         let who = self.grant_publisher(id)?;
         let (revision, board, last) = self.board(id)?;
-        let board = board.context("publish an HTML dashboard first")?;
+        let mut board = board.context("board unavailable")?;
         let fingerprint = hash(&format!(
             "dashboard-grant:{}",
             serde_json::to_string(&action)?
         ));
-        let (expected, next) = match action {
+        let (expected, next, initial_html) = match action {
             GrantAdmin::Issue {
                 expected_revision,
                 verifier,
+            } => (expected_revision, Some(verifier), None),
+            GrantAdmin::MigrateAndIssue {
+                expected_revision,
+                verifier,
+                html,
             } => {
-                ensure!(
-                    valid_grant_key(&verifier),
-                    "invalid dashboard grant verifier"
-                );
-                (expected_revision, Some(verifier))
+                let html = self.publication_input(&who, None, Some(html))?;
+                (expected_revision, Some(verifier), Some(html))
             }
-            GrantAdmin::Revoke { expected_revision } => (expected_revision, None),
+            GrantAdmin::Revoke { expected_revision } => (expected_revision, None, None),
         };
+        ensure!(
+            next.as_deref().is_none_or(valid_grant_key),
+            "invalid dashboard grant verifier"
+        );
         if last.as_ref() == Some(&fingerprint) {
+            ensure!(self.current_board_grant(id)? == next, "board grant changed");
             return self.publication_receipt(id, revision);
         }
         ensure!(expected == revision, "dashboard revision conflict");
-        let (sha, html): (String, String) = self
-            .db
-            .query_row(
-                "SELECT sha256,html FROM dashboard_publications
-            WHERE agent=?1 AND revision=?2",
-                params![id, revision],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .context("publish an HTML dashboard first")?;
-        if self.current_board_grant(id)? == next {
-            return self.publication_receipt(id, revision);
-        }
+        let (sha, html) = if let Some(html) = initial_html {
+            ensure!(
+                publication::pin(&board).is_none() && !self.publication_exists(id, revision)?,
+                "initial HTML requires an existing legacy dashboard"
+            );
+            let sha = hash(&html);
+            board = publication::fallback(board.title.clone(), &sha, None, Some(&board))?;
+            (sha, html)
+        } else {
+            let document: (String, String) = self
+                .db
+                .query_row(
+                    "SELECT sha256,html FROM dashboard_publications WHERE agent=?1 AND revision=?2",
+                    params![id, revision],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .context("publish an HTML dashboard first")?;
+            if self.current_board_grant(id)? == next {
+                return self.publication_receipt(id, revision);
+            }
+            document
+        };
         let revision = self.commit_board(&who, revision, Some(&board), &fingerprint)?;
         self.save_publication(id, revision, &sha, &html)?;
         if let Some(verifier) = next {

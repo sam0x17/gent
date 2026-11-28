@@ -19,13 +19,16 @@ use uuid::Uuid;
 
 #[derive(Subcommand)]
 pub(crate) enum Command {
-    /// Issue a scoped credential for an existing HTML publication. Keep its file private.
+    /// Issue a scoped credential for a published dashboard, or migrate a legacy board.
     Grant {
         board: Uuid,
         #[arg(long)]
         expected_revision: u64,
         #[arg(long)]
         out: PathBuf,
+        /// Convert a legacy board using this UTF-8 HTML file and keep its title and buttons.
+        #[arg(long)]
+        initial_html: Option<PathBuf>,
     },
     /// Read the current HTML publication using its grant.
     Get {
@@ -132,6 +135,18 @@ fn prepare(path: &Path, cluster: &str, board: Uuid) -> Result<GrantFile> {
     }
 }
 
+fn read_html(path: &Path) -> Result<String> {
+    let mut html = String::new();
+    File::open(path)?
+        .take(MAX_HTML_BYTES as u64 + 1)
+        .read_to_string(&mut html)?;
+    ensure!(
+        (1..=MAX_HTML_BYTES).contains(&html.len()),
+        "publish 1–65536 UTF-8 bytes"
+    );
+    Ok(html)
+}
+
 pub(crate) async fn run(home: &Path, command: Command) -> Result<Value> {
     let cluster = config::load(home)?.cluster.id;
     let (board, path, action) = match command {
@@ -139,17 +154,27 @@ pub(crate) async fn run(home: &Path, command: Command) -> Result<Value> {
             board,
             expected_revision,
             out,
+            initial_html,
         } => {
+            let html = initial_html.as_deref().map(read_html).transpose()?;
             let grant = prepare(&out, &cluster, board)?;
             let verifier = grant_verifier(&cluster, board, &grant.secret)?;
+            let action = match html {
+                Some(html) => GrantAdmin::MigrateAndIssue {
+                    expected_revision,
+                    verifier,
+                    html,
+                },
+                None => GrantAdmin::Issue {
+                    expected_revision,
+                    verifier,
+                },
+            };
             return crate::owner(
                 home,
                 OwnerOp::DashboardGrant {
                     agent: board,
-                    action: GrantAdmin::Issue {
-                        expected_revision,
-                        verifier,
-                    },
+                    action,
                 },
             )
             .await;
@@ -174,14 +199,7 @@ pub(crate) async fn run(home: &Path, command: Command) -> Result<Value> {
             grant,
             html_file,
         } => {
-            let mut html = String::new();
-            fs::File::open(html_file)?
-                .take(MAX_HTML_BYTES as u64 + 1)
-                .read_to_string(&mut html)?;
-            ensure!(
-                (1..=MAX_HTML_BYTES).contains(&html.len()),
-                "publish 1–65536 UTF-8 bytes"
-            );
+            let html = read_html(&html_file)?;
             (
                 board,
                 grant,

@@ -1,6 +1,21 @@
 # Migrating a legacy Gent dashboard
 
+## From the publishing chat
+
 Read the current revision with `gent_dashboard_get` and publish a self-contained HTML document against it. A publication without an `actions` field carries forward existing button callbacks. A legacy file attachment needs to be imported by the publishing chat if its file ID is no longer available. [HTML publishing guide](dashboards.md#publish-a-dashboard)
+
+## From an administrator's CLI
+
+A configuration administrator can migrate an existing widget board while its publishing chat stays connected. Use the publisher UUID as `BOARD`, its current revision as `N`, and a self-contained UTF-8 HTML file of 1 to 65,536 bytes. If the board lives on another node, the requesting daemon and the publisher's carrier both need Gent 0.2.1 or later and a working direct connection.
+
+```sh
+gent --json dashboard grant "$BOARD" --expected-revision "$N" --initial-html report.html --out "$HOME/.gent-board/job.json"
+gent --json dashboard get "$BOARD" --grant "$HOME/.gent-board/job.json"
+```
+
+The migration publishes the document and issues a grant for that board in one revision. The document replaces the old widgets and keeps the board's title and button callbacks in their original order. Published dashboards support up to 31 callbacks. A successful receipt includes the publisher UUID, revision and SHA-256 digest.
+
+Gent prepares the private output file before contacting the daemon. Keep it if the reply is lost. The receipt or a successful `dashboard get` with that file confirms issuance. Retry with the same output file, HTML bytes and expected revision to recover the receipt. A different edit to the board requires a fresh read. Once the dashboard is published, use the grant to update the document. [Scheduled HTML updates](dashboards.md#scheduled-html-updates)
 
 ## Earlier dashboard formats
 

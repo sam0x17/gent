@@ -39,6 +39,8 @@ Read `board.actions` from `gent_dashboard_get` to edit the existing actions. Omi
 
 ### Scheduled HTML updates
 
+For a legacy widget board, a configuration administrator can publish the first document and issue the grant in one command. [Owner migration](dashboard-migration.md#from-an-administrators-cli)
+
 A configuration administrator can give an existing scheduler access to a single published HTML dashboard. Use its publisher UUID as `BOARD` in every command. Read the current revision, then issue a grant in a private directory.
 
 ```sh

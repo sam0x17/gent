@@ -870,3 +870,132 @@ fn dashboard_grant_survives_checkpoint_and_only_edits_published_document() -> Re
     );
     Ok(())
 }
+
+#[test]
+fn legacy_dashboard_migration_is_atomic_and_replays_after_hosted_restore() -> Result<()> {
+    use gent_protocol::dashboard::{GrantAdmin, GrantOp};
+
+    let mut pair = fixture();
+    let node = pair.child.identity.node.id().to_owned();
+    let agent = uuid::Uuid::parse_str(&pair.agents[1])?;
+    let secret = config::secret();
+    let verifier = crate::store::grant_verifier(&pair.parent.config.cluster.id, agent, &secret)?;
+    let migrate = |expected_revision, html: &str| OwnerOp::DashboardGrant {
+        agent,
+        action: GrantAdmin::MigrateAndIssue {
+            expected_revision,
+            verifier: verifier.clone(),
+            html: html.into(),
+        },
+    };
+    let get = || Request::DashboardDelegate {
+        agent,
+        secret: secret.clone(),
+        action: GrantOp::Get,
+    };
+    let html = "<main>測量</main>";
+    let define = |revision, widgets| -> Result<AgentOp> {
+        Ok(AgentOp::DashboardDefine {
+            expected_revision: revision,
+            board: serde_json::from_value(json!({"title":"Report","widgets":widgets}))?,
+        })
+    };
+    let buttons: Vec<_> = (0..32)
+        .map(|i| json!({"id":format!("b{i}"),"kind":"button","label":format!("Button {i}"),"value":format!("Callback {i}")}))
+        .collect();
+    call(&mut pair, 1, define(0, &buttons[..])?)?;
+    let full = call(&mut pair, 1, AgentOp::DashboardGet)?;
+    assert!(try_owner(&mut pair, migrate(1, html)).is_err());
+    assert_eq!(call(&mut pair, 1, AgentOp::DashboardGet)?, full);
+
+    call(&mut pair, 1, define(1, &buttons[..2])?)?;
+    let legacy = call(&mut pair, 1, AgentOp::DashboardGet)?;
+    let before = snapshot::export(pair.homes[0].path(), &node)?;
+    assert!(
+        pair.parent
+            .execute(Request::Owner {
+                credential: pair.keys[1].clone(),
+                action: migrate(2, html),
+            })
+            .is_err()
+    );
+    for rejected in [
+        migrate(1, html),
+        migrate(2, ""),
+        migrate(2, &"x".repeat(65_537)),
+    ] {
+        assert!(try_owner(&mut pair, rejected).is_err());
+    }
+    // Fail after writing the new board and publication, immediately before grant insertion.
+    pair.parent.db.execute_batch(
+        "CREATE TEMP TRIGGER fail_issue BEFORE INSERT ON dashboard_grants
+         BEGIN SELECT RAISE(ABORT, 'fixture rejected grant'); END;",
+    )?;
+    let failed = try_owner(&mut pair, migrate(2, html)).unwrap_err();
+    assert!(format!("{failed:#}").contains("fixture rejected grant"));
+    pair.parent.db.execute_batch("DROP TRIGGER fail_issue")?;
+    let after = snapshot::export(pair.homes[0].path(), &node)?;
+    assert_eq!(before.revision, after.revision);
+    let before_tables = serde_json::to_value(&before)?["tables"].take();
+    let after_tables = serde_json::to_value(&after)?["tables"].take();
+    for table in ["dashboards", "dashboard_publications", "dashboard_grants"] {
+        assert_eq!(before_tables.get(table), after_tables.get(table));
+    }
+    assert!(pair.parent.execute(get()).is_err());
+    assert_eq!(call(&mut pair, 1, AgentOp::DashboardGet)?, legacy);
+
+    let receipt = try_owner(&mut pair, migrate(2, html))?;
+    assert_eq!(receipt["revision"], 3);
+    let published = call(&mut pair, 1, AgentOp::DashboardGet)?;
+    assert_eq!(published["board"]["title"], "Report");
+    let actions: Vec<_> = buttons[..2]
+        .iter()
+        .map(|b| json!({"id": b["id"], "label": b["label"], "message": b["value"]}))
+        .collect();
+    assert_eq!(published["board"]["actions"], json!(actions));
+    let checkpoint = snapshot::export(pair.homes[0].path(), &node)?;
+    let encoded = serde_json::to_string(&checkpoint)?;
+    assert!(encoded.contains(&verifier) && !encoded.contains(&secret));
+    assert_eq!(serde_json::to_value(&checkpoint)?["version"], 3);
+    call(
+        &mut pair,
+        1,
+        AgentOp::DashboardDelete {
+            expected_revision: 3,
+        },
+    )?;
+    assert!(pair.parent.execute(get()).is_err());
+    let restore = |pair: &mut Pair, saved| -> Result<()> {
+        let tx = pair.parent.db.transaction()?;
+        snapshot::restore(&tx, saved, pair.state.anchor(), &node)?;
+        Ok(tx.commit()?)
+    };
+    let carrier_revision = |pair: &Pair| -> Result<u64> {
+        Ok(snapshot::export(pair.homes[0].path(), &node)?.revision)
+    };
+    let after_delete = carrier_revision(&pair)?;
+    assert_eq!(after_delete, checkpoint.revision + 1);
+    restore(&mut pair, &checkpoint)?;
+    // Restoring the board tables leaves the carrier's checkpoint counter at its post-delete value.
+    assert_eq!(carrier_revision(&pair)?, after_delete);
+    assert_eq!(try_owner(&mut pair, migrate(2, html))?, receipt);
+    assert_eq!(carrier_revision(&pair)?, after_delete);
+    assert!(try_owner(&mut pair, migrate(3, html)).is_err());
+    assert_eq!(carrier_revision(&pair)?, after_delete);
+    assert_eq!(call(&mut pair, 1, AgentOp::DashboardGet)?, published);
+    let doc = pair.parent.execute(get())?;
+    assert_eq!(doc["agent"], agent.to_string());
+    assert_eq!(doc["html"], html);
+    assert_eq!(doc["sha256"], receipt["sha256"]);
+
+    restore(&mut pair, &before)?;
+    try_owner(
+        &mut pair,
+        OwnerOp::Revoke {
+            agent_id: agent.to_string(),
+        },
+    )?;
+    assert!(try_owner(&mut pair, migrate(2, html)).is_err());
+    assert!(pair.parent.execute(get()).is_err());
+    Ok(())
+}

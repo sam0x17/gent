@@ -12,6 +12,11 @@ pub enum GrantAdmin {
         verifier: String,
         expected_revision: u64,
     },
+    MigrateAndIssue {
+        expected_revision: u64,
+        verifier: String,
+        html: String,
+    },
     Revoke {
         expected_revision: u64,
     },
