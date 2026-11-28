@@ -90,7 +90,7 @@ async fn connected_v4_peers_upgrade_without_old_envelopes_overwriting_capabiliti
     let sent = pair.send(vec![]).unwrap();
     assert_eq!(
         queued(&pair, sent["message_id"].as_str().unwrap())["version"],
-        crate::messages::wire::CURRENT
+        crate::messages::wire::MESSAGE_DATES_VERSION
     );
     pair.pump();
     pair.reopen(0);
@@ -98,7 +98,7 @@ async fn connected_v4_peers_upgrade_without_old_envelopes_overwriting_capabiliti
     let sent = pair.send(vec![]).unwrap();
     assert_eq!(
         queued(&pair, sent["message_id"].as_str().unwrap())["version"],
-        crate::messages::wire::CURRENT
+        crate::messages::wire::MESSAGE_DATES_VERSION
     );
 }
 
