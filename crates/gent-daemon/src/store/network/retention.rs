@@ -163,10 +163,19 @@ impl StoreSession<'_> {
             self.request_presence(peer)?;
         }
         let negotiated = self.wire_version(peer)?;
+        // Only a published document needs V12. Ordinary records remain readable
+        // by a V11 peer even if its daemon rolls back after enqueue.
+        let compatible = negotiated.min(messages::wire::MESSAGE_DATES_VERSION);
         let version = if matches!(&event, Event::Directory { envelope } if matches!(envelope.as_ref(), crate::messages::directory::Envelope::Push { .. }))
         {
             ensure!(negotiated >= 4, "directory push requires a version 4 peer");
-            negotiated
+            compatible
+        } else if matches!(&event, Event::Dashboard { html: Some(_), .. }) {
+            ensure!(
+                negotiated >= messages::wire::PUBLICATION_VERSION,
+                "published HTML requires protocol 12"
+            );
+            messages::wire::PUBLICATION_VERSION
         } else if matches!(&event, Event::Dashboard { .. }) {
             // Dashboard bytes can outlive the capability proof. Both V9 and
             // V10 readers can consume this record after a receiver rollback.
@@ -180,7 +189,7 @@ impl StoreSession<'_> {
         } else if matches!(&event, Event::Directory { .. }) {
             3
         } else {
-            negotiated
+            compatible
         };
         let directory = (version >= 4)
             .then(|| {

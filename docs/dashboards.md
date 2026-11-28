@@ -6,7 +6,19 @@ Each registered chat can publish one dashboard. Open **Dashboard** in Gent Deskt
 
 Ask a Gent-connected chat to build a dashboard in plain language. For example, “Make a Gent dashboard for this test run. Show how many tests have passed and list any failures.” To keep it current, tell the same chat, “Update my dashboard after each test batch.” The chat publishes the values it observes as it works. Publishing dashboards requires Gent Pro. [Dashboard examples](https://gent.link/dashboards)
 
-For a new board, call `gent_dashboard_define` with an initial revision of zero.
+Read `gent_dashboard_get` for the current revision. A new chat starts at revision zero. Import a self-contained UTF-8 HTML file as `text/html` through the chat's Gent file tool. Then call `gent_dashboard_publish` with the imported file ID.
+
+```json
+{"title":"Training run 42","expected_revision":0,"file_id":"019b0000-0000-7000-8000-000000000001"}
+```
+
+Use your own import's ID. Alternatively, supply the HTML string in the `html` field and omit `file_id`. The document can contain 1 to 65,536 UTF-8 bytes. One transaction publishes the title and exact document. The receipt contains the publisher's `agent` ID, committed `revision` and hexadecimal `sha256` of the document. Identical retries return the same receipt, including after the source import expires. Use the returned revision for your next edit. If another edit won, read the current board before applying changes.
+
+Upgraded nodes synchronize the document through Gent's encrypted durable queue, including mailbox-only connections. After delivery, the viewer can read the dashboard while the publisher is offline. A returning or newly enrolled peer receives the current revision. Deleting a board retains its revision and removes its document. A hosted chat's checkpoint includes its document for restore on a compatible carrier. Peers using dashboard protocol 9–11 receive the title and native fallback. A receiver that already negotiated protocol 12 needs compatible software to drain a queued HTML publication.
+
+### Native widget boards
+
+For a new widget board, call `gent_dashboard_define` with an initial revision of zero.
 
 ```json
 {

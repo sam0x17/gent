@@ -162,7 +162,7 @@ async fn ordinary_traffic_pushes_a_missing_manual_chat_without_a_probe() {
         )
         .unwrap();
     let record: Record = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(record.version, crate::messages::wire::CURRENT);
+    assert_eq!(record.version, crate::messages::wire::MESSAGE_DATES_VERSION);
     assert!(record.directory.is_some());
     assert!(matches!(record.event, Event::Registration { .. }));
     pair.pump();

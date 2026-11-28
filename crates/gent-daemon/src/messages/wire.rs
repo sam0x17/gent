@@ -13,7 +13,8 @@ pub const ADMIN_VERSION: u8 = 8;
 pub const DASHBOARD_VERSION: u8 = 9;
 pub const NODE_RENAME_VERSION: u8 = 10;
 pub const MESSAGE_DATES_VERSION: u8 = 11;
-pub const CURRENT: u8 = MESSAGE_DATES_VERSION;
+pub const PUBLICATION_VERSION: u8 = 12;
+pub const CURRENT: u8 = PUBLICATION_VERSION;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -25,6 +26,7 @@ pub const NEGOTIATED: &[u8] = &[
     DASHBOARD_VERSION,
     NODE_RENAME_VERSION,
     MESSAGE_DATES_VERSION,
+    PUBLICATION_VERSION,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.
@@ -51,7 +53,10 @@ fn check_activity_version(event: &Event, version: u8) -> Result<(), &'static str
 }
 
 fn check_dashboard_version(event: &Event, version: u8) -> Result<(), &'static str> {
-    if let Event::Dashboard { board, .. } = event {
+    if let Event::Dashboard { board, html, .. } = event {
+        if html.is_some() && version < PUBLICATION_VERSION {
+            return Err("published HTML requires protocol 12");
+        }
         if version < DASHBOARD_VERSION {
             return Err("dashboard requires protocol 9");
         }

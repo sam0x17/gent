@@ -1338,7 +1338,8 @@ impl StoreSession<'_> {
                 self.babysitter_chat_submitted(&who, attempt)
             }
             AgentOp::DashboardGet => self.dashboard_get(&who),
-            op @ (AgentOp::DashboardDefine { .. }
+            op @ (AgentOp::DashboardPublish { .. }
+            | AgentOp::DashboardDefine { .. }
             | AgentOp::DashboardAttachHtml { .. }
             | AgentOp::DashboardUpdate { .. }
             | AgentOp::DashboardDelete { .. }) => self.dashboard_mutate(&who, op),

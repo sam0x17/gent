@@ -169,7 +169,10 @@ async fn negotiated_codecs_preserve_old_queue_new_messages_files_and_restarts() 
     let new = pair.send(vec![file.clone()]).unwrap();
     let id = new["message_id"].as_str().unwrap();
     let wire = queued(&pair, id);
-    assert_eq!(wire["version"], crate::messages::wire::CURRENT);
+    assert_eq!(
+        wire["version"],
+        crate::messages::wire::MESSAGE_DATES_VERSION
+    );
     assert_eq!(wire["event"]["sender_chat"]["chat_id"], pair.agents[0]);
     assert_eq!(
         wire["event"]["message"]["recipient_chat_id"],

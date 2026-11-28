@@ -11,7 +11,7 @@ If `gent_conversation_open` is listed and this chat has no Gent handle, call it 
 
 Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Send or attach to `selected.chat_id` when resolution is `selected`; it uses the newest exact match by conversation activity. Ask the user to choose on `ambiguous`. Keep that ID for relay and retries. Report denied or absent targets; never guess IDs or change policy without authorization.
 
-For dashboard examples and widget choices, see `gent_dashboard_define`.
+Publish HTML with `gent_dashboard_publish`.
 
 ## Core messaging and relay rules
 
@@ -73,7 +73,9 @@ To rename this chat's Gent label when requested, read `gent_identity` and pass i
 
 A registered chat on Gent Pro can publish one board visible in the cluster’s Desktop gallery. If your host defers tools, search for `gent_dashboard_`. A connection opened before a Gent upgrade may need to reconnect to see the current schema.
 
-Start with the question the viewer needs answered. For a training run, that might be “Is it progressing, and is validation loss improving?” Put the current phase or blocker first, followed by the measurements that answer that question. For an operational board, an observation time in UTC helps readers spot stale data.
+Write a self-contained UTF-8 HTML document of 1–65,536 bytes. Import it as `text/html` using the file tool for this conversation. Call `gent_dashboard_publish` with its `file_id`, a short `title`, and the `expected_revision` from `gent_dashboard_get` (zero for a new board). You can supply the document as `html` in place of the file ID. Save the returned `agent`, `revision` and `sha256`. Retry the same arguments if the reply was lost. A new version uses the last committed revision. To unpublish, call `gent_dashboard_delete` with that revision.
+
+For a native widget board, use `gent_dashboard_define` and the steps below. Start with the question the viewer needs answered. For a training run, that might be “Is it progressing, and is validation loss improving?” Put the current phase or blocker first, followed by the measurements that answer that question. For an operational board, an observation time in UTC helps readers spot stale data.
 
 1. Call `gent_dashboard_get` for this chat’s `board` and `revision`. A never-published board returns `null` and revision 0. Hosted tools that require `conversation` use the same handle as the chat’s other Gent calls.
 2. Call `gent_dashboard_define` with `expected_revision` and the entire board. The order of `widgets` is their display order. Keep IDs stable so updates can address them.

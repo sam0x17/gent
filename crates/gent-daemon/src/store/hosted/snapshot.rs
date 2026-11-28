@@ -26,6 +26,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     ("wake_dispatches", "agent IN wa"),
     ("dashboards", "agent IN wa"),
+    ("dashboard_publications", "agent IN wa"),
     ("file_objects", "id IN wf"),
     ("agent_files", "object_id IN wf"),
     ("file_imports", "agent IN wa"),
@@ -184,7 +185,11 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
             continue;
         }
         let names = columns(&tx, table)?;
-        if matches!(table, "dashboards" | "chat_message_dates") && names.is_empty() {
+        if matches!(
+            table,
+            "dashboards" | "dashboard_publications" | "chat_message_dates"
+        ) && names.is_empty()
+        {
             continue;
         }
         let mut rows = tx
@@ -195,7 +200,11 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                     .collect::<rusqlite::Result<Vec<_>>>()
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if matches!(table, "dashboards" | "chat_message_dates") && rows.is_empty() {
+        if matches!(
+            table,
+            "dashboards" | "dashboard_publications" | "chat_message_dates"
+        ) && rows.is_empty()
+        {
             continue;
         }
         for row in &mut rows {
@@ -262,7 +271,11 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
         super::check_epoch(&db, node, epoch)?;
     }
     Ok(Snapshot {
-        version: 1,
+        version: if tables.contains_key("dashboard_publications") {
+            2
+        } else {
+            1
+        },
         cluster: cfg.cluster.id,
         node: node.into(),
         revision,
@@ -278,7 +291,12 @@ pub(in crate::store) fn restore(
 ) -> Result<()> {
     ensure!(!parent.is_autocommit(), "web restore requires transaction");
     ensure!(
-        snapshot.version == 1
+        snapshot.version
+            == if snapshot.tables.contains_key("dashboard_publications") {
+                2
+            } else {
+                1
+            }
             && snapshot.cluster == anchor.cluster_id
             && snapshot.node == node
             && snapshot
@@ -296,8 +314,10 @@ pub(in crate::store) fn restore(
             |r| r.get(0),
         )?;
         source.execute_batch(&ddl)?;
-        if matches!(table, "dashboards" | "chat_message_dates")
-            && !snapshot.tables.contains_key(table)
+        if matches!(
+            table,
+            "dashboards" | "dashboard_publications" | "chat_message_dates"
+        ) && !snapshot.tables.contains_key(table)
         {
             continue;
         }
@@ -373,6 +393,10 @@ pub(in crate::store) fn restore(
         }
     }
     for &(table, _) in &TABLES[2..] {
+        if table == "dashboard_publications" {
+            // Imported and checked against the portable board in the same transaction.
+            continue;
+        }
         if table == "dashboards" {
             import::dashboards(parent, &source, node)?;
         } else {

@@ -1563,7 +1563,7 @@ async fn attachment_grants_reject_substitution_and_downloads_resume_with_current
         )
         .unwrap();
     let record: Record = serde_json::from_slice(&body).unwrap();
-    assert_eq!(record.version, messages::wire::CURRENT);
+    assert_eq!(record.version, messages::wire::MESSAGE_DATES_VERSION);
     assert!(!compress, "file grants must use the uncompressed envelope");
     let id = match &record.event {
         Event::Message { message, .. } => message.attachments[0].id.clone(),

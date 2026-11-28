@@ -112,6 +112,15 @@ impl StoreSession<'_> {
             "presence peer must be remote"
         );
         if !reply {
+            // A receiver can upgrade while idle, after the fallback for this
+            // revision was already delivered. Ask for its new capability once it
+            // reconnects, using ordinary rate-limited presence.
+            if self.wire_version(peer)? < crate::messages::wire::PUBLICATION_VERSION
+                && self.db.prepare_cached("SELECT 1 FROM dashboard_sent s JOIN dashboard_publications p
+                    ON p.agent=s.agent AND p.revision=s.revision WHERE s.peer=?1 AND s.publication=0")?.exists([peer])?
+            {
+                self.db.execute("INSERT OR IGNORE INTO presence_requests VALUES(?1)", [peer])?;
+            }
             if self.wire_version(peer)? == crate::messages::wire::CURRENT {
                 // A freshly negotiated peer understands this single proof,
                 // which confirms presence, wire version and activity together.

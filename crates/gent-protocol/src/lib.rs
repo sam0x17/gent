@@ -288,6 +288,12 @@ pub enum AgentOp {
     BabysitterChatSubmitted {
         attempt: uuid::Uuid,
     },
+    DashboardPublish {
+        expected_revision: u64,
+        title: String,
+        file_id: Option<uuid::Uuid>,
+        html: Option<String>,
+    },
     DashboardDefine {
         expected_revision: u64,
         board: dashboard::Board,

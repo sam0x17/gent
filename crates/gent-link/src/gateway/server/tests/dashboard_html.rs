@@ -95,3 +95,75 @@ async fn dashboard_attach_html_uses_bound_chat_file_and_revision() {
     server.close().await;
     daemon.close(&f.home).await;
 }
+
+#[tokio::test]
+async fn dashboard_publish_authenticates_import_and_returns_committed_receipt() {
+    let f = Fixture::new();
+    gent_daemon::entitlements::grant_test(&f.home, &config::load(&f.home).unwrap());
+    let daemon = Daemon::start(&f.home).await;
+    let server = f.start().await;
+    let client = client();
+    let call = |chat, name, args| server.call(&client, &f.token, chat, name, args);
+    let mut agent = Value::Null;
+    for chat in ["a", "b"] {
+        let entry = call(
+            chat,
+            "gent_register",
+            json!({"name":chat,"provider":"fixture"}),
+        )
+        .await;
+        if chat == "a" {
+            agent = entry["agent"]["id"].clone();
+        }
+    }
+    let html = "<main>Résumé</main>".repeat(2000);
+    let file = import_file_for_chat_a(&f, html.as_bytes(), "published.html", "text/html").await;
+    let args = json!({"title":"Progress","expected_revision":0,"file_id":file["id"]});
+    let rejected = |chat: &str, args: Value| {
+        server.rpc(
+            &client,
+            &f.token,
+            "tools/call",
+            json!({
+        "name":"gent_dashboard_publish","arguments":args,"_meta":{"test/conversation":chat}}),
+        )
+    };
+    assert_eq!(rejected("b", args.clone()).await["result"]["isError"], true);
+    let mut both = args.clone();
+    both["html"] = "duplicate".into();
+    assert_eq!(rejected("a", both).await["result"]["isError"], true);
+    let receipt = call("a", "gent_dashboard_publish", args.clone()).await;
+    assert_eq!(receipt["agent"], agent);
+    assert_eq!(receipt["revision"], 1);
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        receipt["sha256"],
+        format!("{:x}", Sha256::digest(html.as_bytes()))
+    );
+    assert_eq!(call("a", "gent_dashboard_publish", args).await, receipt);
+    assert_eq!(
+        call("a", "gent_dashboard_get", json!({})).await["board"]["html"],
+        html
+    );
+    let gallery = owner(&f.home, OwnerOp::Dashboards { after: None }).await;
+    assert_eq!(gallery["rows"][0]["board"]["html"], html);
+    assert_eq!(
+        rejected(
+            "a",
+            json!({"title":"Changed","expected_revision":0,"html":"new"})
+        )
+        .await["result"]["isError"],
+        true
+    );
+    std::fs::remove_file(f.home.join("test-entitlement")).unwrap();
+    assert_eq!(
+        rejected(
+            "a",
+            json!({"title":"No lease","expected_revision":1,"html":"x"})
+        )
+        .await["result"]["isError"],
+        true
+    );
+    server.close().await;
+    daemon.close(&f.home).await;
+}

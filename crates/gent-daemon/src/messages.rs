@@ -58,6 +58,8 @@ pub enum Event {
         agent: Registration,
         revision: u64,
         board: Option<gent_protocol::dashboard::Board>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        html: Option<String>,
     },
     UnregisterChat {
         agent: Uuid,

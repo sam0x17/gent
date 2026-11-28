@@ -6,6 +6,7 @@ use crate::messages::{
 };
 use gent_protocol::dashboard::{Board, Kind};
 
+pub(in crate::store) mod publication;
 mod static_html;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
@@ -18,6 +19,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         DELETE FROM metadata WHERE key='dashboard_discovery:' || OLD.peer; END;
     CREATE TRIGGER IF NOT EXISTS dashboard_forget_agent AFTER DELETE ON agents BEGIN DELETE FROM dashboard_sent WHERE agent=OLD.id; END;")?;
     static_html::schema(&tx)?;
+    publication::schema(&tx)?;
     if !tx
         .prepare("SELECT 1 FROM pragma_table_info('dashboard_sent') WHERE name='peer_key'")?
         .exists([])?
@@ -62,7 +64,10 @@ impl StoreSession<'_> {
     }
     pub(super) fn dashboard_get(&self, who: &Agent) -> Result<Value> {
         let (revision, board, _) = self.board(&who.id)?;
-        Ok(json!({"revision":revision,"board":board.map(display_board)}))
+        let board = board
+            .map(|board| self.project_publication(&who.id, revision, board))
+            .transpose()?;
+        Ok(json!({"revision":revision,"board":board}))
     }
     pub(super) fn dashboard_mutate(&self, who: &Agent, mut op: AgentOp) -> Result<Value> {
         let (revision, previous, last) = self.board(&who.id)?;
@@ -72,10 +77,44 @@ impl StoreSession<'_> {
         }
         let mut fingerprint = hash(&serde_json::to_string(&op)?);
         if last.as_ref() == Some(&fingerprint) {
+            if matches!(op, AgentOp::DashboardPublish { .. }) {
+                return self.publication_receipt(&who.id, revision);
+            }
             return Ok(json!({"revision":revision}));
         }
+        if matches!(
+            op,
+            AgentOp::DashboardUpdate { .. } | AgentOp::DashboardAttachHtml { .. }
+        ) && self.publication_exists(&who.id, revision)?
+        {
+            anyhow::bail!(
+                "use gent_dashboard_publish to replace this HTML document, or gent_dashboard_define for a native board"
+            );
+        }
+        let mut publication = None;
         let mut attachment = None;
         let (expected, next) = match op {
+            AgentOp::DashboardPublish {
+                expected_revision,
+                title,
+                file_id,
+                html,
+            } => {
+                let html = self.publication_input(who, file_id, html)?;
+                let digest = hash(&html);
+                if let Some(board) = &previous
+                    && board.title == title
+                    && publication::pin(board) == Some(&digest)
+                    && self.publication_exists(&who.id, revision)?
+                    && (expected_revision == revision
+                        || revision.checked_sub(1) == Some(expected_revision))
+                {
+                    return self.publication_receipt(&who.id, revision);
+                }
+                let board = publication::fallback(title, &digest, previous)?;
+                publication = Some((digest, html));
+                (expected_revision, Some(board))
+            }
             AgentOp::DashboardDefine {
                 expected_revision,
                 board,
@@ -124,6 +163,9 @@ impl StoreSession<'_> {
             WHERE node=?2 AND revision>durable ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision",
             params![who.id,who.node_id])?;
         self.save_board(&who.id, revision, next.as_ref(), Some(&fingerprint))?;
+        if let Some((digest, html)) = &publication {
+            self.save_publication(&who.id, revision, digest, html)?;
+        }
         if let Some(id) = attachment {
             self.attach_board_html(who, revision, &id)?;
         }
@@ -143,6 +185,9 @@ impl StoreSession<'_> {
                 }
             }
         }
+        if publication.is_some() {
+            return self.publication_receipt(&who.id, revision);
+        }
         Ok(json!({"revision":revision}))
     }
     fn save_board(
@@ -160,6 +205,7 @@ impl StoreSession<'_> {
         agent: &str,
         revision: u64,
         board: Option<Board>,
+        html: Option<&str>,
     ) -> Result<()> {
         ensure!(
             (1..=MAX_REGISTRATION_GENERATION).contains(&revision),
@@ -168,6 +214,9 @@ impl StoreSession<'_> {
         if let Some(b) = &board {
             b.validate().map_err(anyhow::Error::msg)?;
         }
+        let digest = html
+            .map(|html| publication::verify(board.as_ref(), html))
+            .transpose()?;
         // A previous carrier can retain an edit which was never committed.
         // The caller verified the registration and the current remote carrier.
         if self
@@ -186,6 +235,11 @@ impl StoreSession<'_> {
         } else if revision == current {
             ensure!(old == board, "conflicting dashboard revision");
         }
+        if revision >= current
+            && let (Some(digest), Some(html)) = (digest, html)
+        {
+            self.save_publication(agent, revision, digest, html)?;
+        }
         Ok(())
     }
     pub(super) fn dashboard_sync(&self, peer: &str, key: &[u8]) -> Result<()> {
@@ -200,28 +254,37 @@ impl StoreSession<'_> {
             .keys()
             .filter(|node| self.local_node(node))
             .collect();
+        let send_publications =
+            self.wire_version(peer)? >= crate::messages::wire::PUBLICATION_VERSION;
         let mut query=self.db.prepare("SELECT d.agent,d.revision,d.body,
-            EXISTS(SELECT 1 FROM network_events e WHERE e.id=s.event) AS pending FROM dashboards d
+            EXISTS(SELECT 1 FROM network_events e WHERE e.id=s.event) AS pending, p.html FROM dashboards d
+            LEFT JOIN dashboard_publications p ON ?4 AND p.agent=d.agent AND p.revision=d.revision
             JOIN agents a ON a.id=d.agent LEFT JOIN dashboard_sent s ON s.peer=?1 AND s.agent=d.agent
             WHERE a.node_id IN (SELECT value FROM json_each(?2)) AND a.revoked=0
-            AND (s.peer_key IS NOT ?3 OR d.revision>s.revision)
+            AND (s.peer_key IS NOT ?3 OR d.revision>s.revision OR p.html IS NOT NULL AND s.publication=0)
             ORDER BY pending,d.agent LIMIT 9")?;
         let records = query
-            .query_map(params![peer, serde_json::to_string(&local)?, key], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, u64>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, bool>(3)?,
-                ))
-            })?
+            .query_map(
+                params![peer, serde_json::to_string(&local)?, key, send_publications],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, u64>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, bool>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (index, (id, revision, body, pending)) in records.into_iter().enumerate() {
+        for (index, (id, revision, body, pending, html)) in records.into_iter().enumerate() {
             if index == 8 || pending {
                 self.defer_dashboard_sync(peer)?;
                 break;
             }
+            let published = html.is_some();
             let event = Event::Dashboard {
+                html,
                 agent: self.registration(&id)?,
                 revision,
                 board: body.map(|s| serde_json::from_str(&s)).transpose()?,
@@ -239,7 +302,7 @@ impl StoreSession<'_> {
                 self.defer_dashboard_sync(peer)?;
                 break;
             }
-            self.db.execute("INSERT INTO dashboard_sent(peer,agent,revision,event,peer_key) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(peer,agent) DO UPDATE SET revision=excluded.revision,event=excluded.event,peer_key=excluded.peer_key",params![peer,id,revision,event_id.to_string(),key])?;
+            self.db.execute("INSERT INTO dashboard_sent(peer,agent,revision,event,peer_key,publication) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(peer,agent) DO UPDATE SET revision=excluded.revision,event=excluded.event,peer_key=excluded.peer_key,publication=excluded.publication",params![peer,id,revision,event_id.to_string(),key,published])?;
             self.db.execute_batch("RELEASE dashboard_event")?;
         }
         Ok(())
@@ -281,8 +344,10 @@ impl StoreSession<'_> {
                 break;
             }
             let board = serde_json::from_str::<Board>(&row.get::<_, String>(3)?)?;
-            let mut board = serde_json::to_value(display_board(board))?;
             let agent: String = row.get(0)?;
+            let mut board = self.project_publication(&agent, row.get(2)?, board)?;
+            let published = board["html"].as_str().map(str::len);
+            html_bytes += published.unwrap_or(0);
             if let Some(file) = row.get::<_, Option<String>>(4)? {
                 let who = self.get_agent(&agent)?;
                 if self.local_node(&who.node_id)
@@ -294,7 +359,8 @@ impl StoreSession<'_> {
                 }
             }
             let node: String = row.get(6)?;
-            if let Ok(host) = self.state.transport_host(&node)
+            if published.is_none()
+                && let Ok(host) = self.state.transport_host(&node)
                 && host != self.identity.node.id()
             {
                 remote.entry(host.into()).or_default().push(agent.clone());

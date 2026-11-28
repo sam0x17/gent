@@ -669,3 +669,48 @@ fn downgrade_blocks_hosting_and_takeover_but_allows_lease_release() -> Result<()
     )?;
     Ok(())
 }
+
+#[test]
+fn dashboard_publication_checkpoint_restores_exact_content_and_retry() -> Result<()> {
+    let mut pair = fixture();
+    let node = pair.child.identity.node.id().to_owned();
+    let html = "<section>测量</section>".repeat(2000);
+    let op = AgentOp::DashboardPublish {
+        expected_revision: 0,
+        title: "Hosted".into(),
+        file_id: None,
+        html: Some(html.clone()),
+    };
+    let receipt = call(&mut pair, 1, op.clone())?;
+    let checkpoint = snapshot::export(pair.homes[0].path(), &node)?;
+    let wire = serde_json::to_value(&checkpoint)?;
+    assert_eq!(wire["version"], 2);
+    assert_eq!(
+        wire["tables"]["dashboard_publications"]["rows"][0][3]["value"].as_str(),
+        Some(html.as_str())
+    );
+    call(
+        &mut pair,
+        1,
+        AgentOp::DashboardDelete {
+            expected_revision: 1,
+        },
+    )?;
+    let restore = |pair: &mut Pair, snapshot: &snapshot::Snapshot| -> Result<()> {
+        let tx = pair.parent.db.unchecked_transaction()?;
+        snapshot::restore(&tx, snapshot, pair.state.anchor(), &node)?;
+        tx.commit()?;
+        Ok(())
+    };
+    let mut corrupt = wire;
+    corrupt["tables"]["dashboard_publications"]["rows"][0][3]["value"] = "changed".into();
+    assert!(restore(&mut pair, &serde_json::from_value(corrupt)?).is_err());
+    assert!(call(&mut pair, 1, AgentOp::DashboardGet)?["board"].is_null());
+    restore(&mut pair, &checkpoint)?;
+    assert_eq!(
+        call(&mut pair, 1, AgentOp::DashboardGet)?["board"]["html"].as_str(),
+        Some(html.as_str())
+    );
+    assert_eq!(call(&mut pair, 1, op)?, receipt);
+    Ok(())
+}

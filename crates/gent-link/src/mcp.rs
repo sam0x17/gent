@@ -143,6 +143,12 @@ fn tools() -> Vec<Tool> {
             vec![],
         ),
         (
+            "gent_dashboard_publish",
+            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. An exact retry returns the same agent, revision and sha256.",
+            json!({"expected_revision":revision,"title":{"type":"string","maxLength":128},"file_id":{"type":"string","format":"uuid"},"html":{"type":"string","minLength":1,"maxLength":65536}}),
+            vec!["expected_revision", "title"],
+        ),
+        (
             "gent_dashboard_define",
             concat!(
                 "Publish or replace this chat's dashboard in the cluster's Gent Pro gallery. Send the complete board with 1–32 widgets in display order, up to 32 KiB including encoding overhead. ",
@@ -995,7 +1001,7 @@ mod instruction_tests {
                 .expect("core guidance precedes detailed workflows");
             assert!(instructions[..detailed].chars().count() <= 4096);
             assert!(instructions[..detailed].contains("only the target's exact response"));
-            assert!(instructions[..detailed].contains("gent_dashboard_define"));
+            assert!(instructions[..detailed].contains("gent_dashboard_publish"));
             if route.is_some() {
                 assert!(instructions.starts_with("Remote route:"));
                 assert!(instructions[..detailed].contains("model provider"));

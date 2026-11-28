@@ -851,3 +851,138 @@ async fn dashboard_html_preserves_native_wire_and_rechecks_message_authority() -
     assert!(pair.agent(0, attach(5)).is_err());
     Ok(())
 }
+
+#[tokio::test]
+async fn dashboard_publication_survives_mailbox_replay_and_upgrades_an_existing_fallback()
+-> Result<()> {
+    let html = format!("<main>{}</main>", "é".repeat(32_761)) + "!";
+    assert_eq!(html.len(), 65_536);
+    publication_roundtrip(html).await
+}
+
+/// Exercise an operator-supplied document without putting its contents in the source or logs.
+#[tokio::test]
+#[ignore = "requires GENT_TEST_DASHBOARD_HTML pointing to a disposable fixture"]
+async fn dashboard_publication_external_fixture() -> Result<()> {
+    let html = std::fs::read_to_string(std::env::var("GENT_TEST_DASHBOARD_HTML")?)?;
+    publication_roundtrip(html).await
+}
+
+async fn publication_roundtrip(html: String) -> Result<()> {
+    use crate::messages::wire::{MESSAGE_DATES_VERSION, PUBLICATION_VERSION};
+    let mut pair = Pair::new().await;
+    directory_push_tests::negotiate(&mut pair);
+    // The installed previous reader can receive a fallback without seeing any
+    // V12 data. The retained revision must be enriched when it upgrades.
+    pair.stores[0].db.execute(
+        "UPDATE wire_peers SET version=?1,confirmed_at=?2",
+        params![MESSAGE_DATES_VERSION, now()],
+    )?;
+    let paths = pair.agent(0, AgentOp::FilePaths)?;
+    std::fs::write(
+        Path::new(paths["import_directory"].as_str().unwrap()).join("board.html"),
+        &html,
+    )?;
+    let file = pair.agent(
+        0,
+        AgentOp::FileImport {
+            name: "board.html".into(),
+            media_type: "text/html".into(),
+            request_id: Uuid::now_v7().to_string(),
+        },
+    )?;
+    let file_id = Uuid::parse_str(file["file"]["id"].as_str().unwrap())?;
+    let op = AgentOp::DashboardPublish {
+        expected_revision: 0,
+        title: "Lab".into(),
+        file_id: Some(file_id),
+        html: None,
+    };
+    let receipt = pair.agent(0, op.clone())?;
+    assert_eq!(
+        receipt,
+        json!({"agent":pair.agents[0],"revision":1,"sha256":hash(&html)})
+    );
+    let record = |pair: &Pair| -> Result<Value> {
+        let bytes: Vec<u8> = pair.stores[0].db.query_row(
+            "SELECT e.body FROM network_events e JOIN dashboard_sent s ON s.event=e.id",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    assert_eq!(
+        record(&pair)?["version"],
+        crate::messages::wire::DASHBOARD_VERSION
+    );
+    assert!(record(&pair)?["event"].get("html").is_none());
+    pair.pump();
+    let gallery = |pair: &mut Pair| pair.owner(1, OwnerOp::Dashboards { after: None });
+    assert!(
+        gallery(&mut pair)?["rows"][0]["board"]
+            .get("html")
+            .is_none()
+    );
+    pair.stores[0].db.execute(
+        "DELETE FROM file_objects WHERE id=?1",
+        [file_id.to_string()],
+    )?;
+    pair.reopen(0);
+    assert_eq!(pair.agent(0, op.clone())?, receipt);
+    let peer = pair.stores[1].identity.node.id().to_owned();
+    let store = &pair.stores[0];
+    let tx = store.db.unchecked_transaction()?;
+    let session = store.network_session(&tx, store.identity.state(&tx)?);
+    session.confirm_wire_version(&peer, PUBLICATION_VERSION)?;
+    tx.commit()?;
+    let wire = record(&pair)?;
+    assert_eq!(wire["version"], PUBLICATION_VERSION);
+    assert_eq!(wire["event"]["html"].as_str(), Some(html.as_str()));
+    eprintln!(
+        "dashboard publication: UTF-8 bytes={} sha256={} version={} serialized record bytes={}",
+        html.len(),
+        receipt["sha256"],
+        wire["version"],
+        serde_json::to_vec(&wire)?.len()
+    );
+    let mut mislabeled = wire;
+    mislabeled["version"] = MESSAGE_DATES_VERSION.into();
+    assert!(serde_json::from_value::<Record>(mislabeled).is_err());
+    pair.reopen(0);
+    pair.reopen(1);
+    pair.pump();
+    pair.reopen(1);
+    assert_eq!(
+        gallery(&mut pair)?["rows"][0]["board"]["html"].as_str(),
+        Some(html.as_str())
+    );
+    let inline = |text: String, expected| AgentOp::DashboardPublish {
+        expected_revision: expected,
+        title: "Lab".into(),
+        file_id: None,
+        html: Some(text),
+    };
+    for revision in [0, 1] {
+        assert_eq!(pair.agent(0, inline(html.clone(), revision))?, receipt);
+    }
+    assert!(pair.agent(0, inline("conflict".into(), 0)).is_err());
+    assert!(pair.agent(0, inline("x".repeat(65_537), 1)).is_err());
+    pair.agent(
+        0,
+        AgentOp::DashboardDelete {
+            expected_revision: 1,
+        },
+    )?;
+    pair.pump();
+    assert_eq!(gallery(&mut pair)?["rows"], json!([]));
+    assert!(pair.agent(0, op).is_err());
+    for store in &pair.stores {
+        assert!(
+            !store
+                .db
+                .prepare("SELECT 1 FROM dashboard_publications")?
+                .exists([])?
+        );
+    }
+    Ok(())
+}

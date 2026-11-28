@@ -396,6 +396,32 @@ pub(super) fn dashboards(parent: &Connection, source: &Connection, child: &str) 
             ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision,body=excluded.body,mutation=excluded.mutation",
             params![id,revision,body,mutation])?;
     }
+    if source.table_exists(None, "dashboard_publications")? {
+        let mut query = source.prepare(
+            "SELECT p.agent,p.revision,p.sha256,p.html,d.revision,d.body
+            FROM dashboard_publications p JOIN agents a ON a.id=p.agent
+            LEFT JOIN dashboards d ON d.agent=p.agent WHERE a.node_id=?1",
+        )?;
+        let mut rows = query.query([child])?;
+        while let Some(row) = rows.next()? {
+            let id: &str = row.get_ref(0)?.as_str()?;
+            let revision: u64 = row.get(1)?;
+            let sha256: &str = row.get_ref(2)?.as_str()?;
+            let html: &str = row.get_ref(3)?.as_str()?;
+            ensure!(
+                revision == row.get::<_, u64>(4)?,
+                "published dashboard revision mismatch"
+            );
+            let board: Board = serde_json::from_str(row.get_ref(5)?.as_str()?)?;
+            ensure!(
+                super::super::dashboards::publication::verify(Some(&board), html)? == sha256,
+                "invalid hosted publication digest"
+            );
+            parent.execute("INSERT INTO dashboard_publications(agent,revision,sha256,html) VALUES(?1,?2,?3,?4)
+                ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision,sha256=excluded.sha256,html=excluded.html",
+                params![id,revision,sha256,html])?;
+        }
+    }
     Ok(())
 }
 

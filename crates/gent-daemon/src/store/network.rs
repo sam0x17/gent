@@ -421,9 +421,10 @@ impl StoreSession<'_> {
                 agent,
                 revision,
                 board,
+                html,
             } => {
                 self.import_registration(peer, &agent)?;
-                self.dashboard_receive(&agent.id, revision, board)
+                self.dashboard_receive(&agent.id, revision, board, html.as_deref())
             }
             Event::UnregisterChat { agent, generation } => {
                 self.authorize_remote_unregister(peer)?;
