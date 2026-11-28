@@ -26,6 +26,22 @@ async fn socket_call(home: &Path, store: Arc<Mutex<Store>>, request: Request) ->
     reply
 }
 
+async fn connect(stores: &[Arc<Mutex<Store>>; 2]) -> Result<[Arc<Direct>; 2]> {
+    let health = stores
+        .each_ref()
+        .map(|s| s.lock().unwrap().sync_health.clone());
+    let a = Direct::start(stores[0].clone(), health[0].clone())
+        .await?
+        .unwrap();
+    let b = Direct::start(stores[1].clone(), health[1].clone())
+        .await?
+        .unwrap();
+    a.advertise(stores[0].clone()).await?;
+    b.advertise(stores[1].clone()).await?;
+    pump(stores);
+    Ok([a, b])
+}
+
 #[tokio::test]
 async fn remote_board_grant_enforces_authority_and_retry_boundaries() -> Result<()> {
     let mut pair = Pair::new().await;
@@ -61,7 +77,6 @@ async fn remote_board_grant_enforces_authority_and_retry_boundaries() -> Result<
         },
     )?;
     pair.pump();
-    let health = pair.stores.each_ref().map(|s| s.sync_health.clone());
     let stores = pair.stores.map(|s| Arc::new(Mutex::new(s)));
     let admin = |from: usize, credential: &str, agent, action| {
         board_grant::route(
@@ -87,15 +102,7 @@ async fn remote_board_grant_enforces_authority_and_retry_boundaries() -> Result<
     // issue a grant, even with its own valid local owner key.
     assert!(admin(1, &member, who, issue.clone()).await.is_err());
     assert!(delegate(1, who, &secret, GrantOp::Get).await.is_err());
-    let a = Direct::start(stores[0].clone(), health[0].clone())
-        .await?
-        .unwrap();
-    let b = Direct::start(stores[1].clone(), health[1].clone())
-        .await?
-        .unwrap();
-    a.advertise(stores[0].clone()).await?;
-    b.advertise(stores[1].clone()).await?;
-    pump(&stores);
+    let _transports = connect(&stores).await?;
 
     assert!(admin(0, "wrong", who, issue.clone()).await.is_err());
     assert!(admin(1, &member, other, issue.clone()).await.is_err());
@@ -243,5 +250,147 @@ async fn remote_board_grant_enforces_authority_and_retry_boundaries() -> Result<
         )?,
         4
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn remote_migration_binds_one_legacy_revision_to_one_grant() -> Result<()> {
+    let mut pair = Pair::new().await;
+    let board = Uuid::parse_str(&pair.agents[1])?;
+    let legacy: gent_protocol::dashboard::Board = serde_json::from_value(json!({
+        "title":"Training",
+        "widgets":[{"id":"compare","label":"Compare checkpoints","kind":"button","value":"Compare checkpoints"}]
+    }))?;
+    let second_key = config::secret();
+    let call_second = |action| Request::Agent {
+        credential: second_key.clone(),
+        action,
+    };
+    let second = pair.stores[1].execute(call_second(AgentOp::Register {
+        name: "Other trial".into(),
+        provider: "test".into(),
+    }))?;
+    let other = Uuid::parse_str(second["agent"]["id"].as_str().unwrap())?;
+    let define = AgentOp::DashboardDefine {
+        expected_revision: 0,
+        board: legacy.clone(),
+    };
+    pair.agent(1, define.clone())?;
+    pair.stores[1].execute(call_second(define))?;
+    super::super::directory_push_tests::negotiate(&mut pair);
+
+    let cluster = pair.stores[0].config.cluster.id.clone();
+    let owner = config::read_private(&pair.homes[0].path().join("owner.key"))?;
+    let secret = config::secret();
+    let stores = pair.stores.map(|s| Arc::new(Mutex::new(s)));
+    let _transports = connect(&stores).await?;
+
+    let migrate = |agent, credential: &str, revision, html: &str| Request::Owner {
+        credential: credential.to_owned(),
+        action: OwnerOp::DashboardGrant {
+            agent,
+            action: GrantAdmin::MigrateAndIssue {
+                expected_revision: revision,
+                verifier: crate::store::grant_verifier(&cluster, agent, &secret).unwrap(),
+                html: html.into(),
+            },
+        },
+    };
+    let remote = |request| board_grant::route(stores[0].clone(), request);
+    let get = |agent, key: &str| Request::DashboardDelegate {
+        agent,
+        secret: key.to_owned(),
+        action: GrantOp::Get,
+    };
+    assert!(
+        remote(migrate(board, "incorrect", 1, "trial"))
+            .await
+            .is_err()
+    );
+    assert!(remote(migrate(board, &owner, 1, "")).await.is_err());
+    assert!(
+        remote(migrate(
+            board,
+            &owner,
+            1,
+            &("é".repeat(MAX_HTML_BYTES / 2) + "x")
+        ))
+        .await
+        .is_err()
+    );
+    assert!(remote(migrate(board, &owner, 2, "stale")).await.is_err());
+    assert!(remote(get(board, &secret)).await.is_err());
+
+    // Exercise both the logical byte limit and the sixfold JSON escape bound.
+    let html = "\u{1f}".repeat(MAX_HTML_BYTES);
+    let issue = || migrate(board, &owner, 1, &html);
+    let issued = socket_call(pair.homes[0].path(), stores[0].clone(), issue()).await?;
+    assert_eq!(
+        issued,
+        json!({"agent":board,"revision":2,"sha256":hash(&html)})
+    );
+    assert_eq!(remote(issue()).await?, issued);
+    assert!(
+        remote(migrate(board, &owner, 1, "different"))
+            .await
+            .is_err()
+    );
+    assert!(
+        remote(migrate(board, &owner, 2, "already published"))
+            .await
+            .is_err()
+    );
+    assert!(remote(get(board, &config::secret())).await.is_err());
+    assert!(remote(get(other, &secret)).await.is_err());
+    let published = remote(get(board, &secret)).await?;
+    assert_eq!(published["title"], "Training");
+    assert!(published["html"].as_str() == Some(html.as_str()));
+    let edited = remote(Request::DashboardDelegate {
+        agent: board,
+        secret: secret.clone(),
+        action: GrantOp::Update {
+            expected_revision: 2,
+            html: "Newer document".into(),
+        },
+    })
+    .await?;
+    assert_eq!(edited["revision"], 3);
+    assert!(remote(issue()).await.is_err());
+    assert_eq!(remote(get(board, &secret)).await?["html"], "Newer document");
+
+    // The publisher and the cluster admin both compare against revision 1.
+    // Whichever transaction wins, the other edit cannot change the document or grant.
+    let mut changed = legacy;
+    changed.title = "Publisher edit".into();
+    let native = call_second(AgentOp::DashboardDefine {
+        expected_revision: 1,
+        board: changed,
+    });
+    let carrier = stores[1].clone();
+    let (edit, migration) = tokio::join!(
+        tokio::task::spawn_blocking(move || carrier.lock().unwrap().execute(native)),
+        remote(migrate(other, &owner, 1, "Migrated")),
+    );
+    let edit = edit?;
+    assert_ne!(edit.is_ok(), migration.is_ok());
+    let board_after = stores[1]
+        .lock()
+        .unwrap()
+        .execute(call_second(AgentOp::DashboardGet))?;
+    assert_eq!(board_after["revision"], 2);
+    if let Err(conflict) = edit {
+        assert!(conflict.to_string().contains("dashboard revision conflict"));
+        assert_eq!(remote(get(other, &secret)).await?["html"], "Migrated");
+    } else {
+        assert!(
+            migration
+                .unwrap_err()
+                .to_string()
+                .contains("board grant request rejected")
+        );
+        assert_eq!(board_after["board"]["title"], "Publisher edit");
+        assert!(board_after["board"].get("html").is_none());
+        assert!(remote(get(other, &secret)).await.is_err());
+    }
     Ok(())
 }
