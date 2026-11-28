@@ -24,6 +24,8 @@ use tokio::{
 mod about;
 mod admin;
 mod charts;
+#[cfg(target_os = "linux")]
+mod linux;
 mod login;
 mod model;
 #[cfg(target_os = "macos")]
@@ -120,29 +122,12 @@ fn claim(home: &Path, runtime: &Path, background: bool) -> Result<Option<UnixDat
 }
 
 #[cfg(target_os = "linux")]
-fn frontend(_home: &Path) -> Result<Command> {
-    let mut cmd = Command::new("/usr/bin/python3");
-    cmd.args([
-        "-I",
-        "-c",
-        concat!(
-            include_str!("desktop/linux.py"),
-            "\n",
-            include_str!("desktop/tabs.py"),
-            "\n",
-            include_str!("desktop/management.py"),
-            "\n",
-            include_str!("desktop/dashboard_static.py"),
-            "\n",
-            include_str!("desktop/dashboard.py"),
-            "\ndesktop = Desktop()\nGtk.main()\n"
-        ),
-    ]);
-    Ok(cmd)
+async fn frontend(runtime: &Path) -> Result<Command> {
+    Ok(Command::new(linux::presenter(runtime).await?))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn frontend(_home: &Path) -> Result<Command> {
+async fn frontend(_runtime: &Path) -> Result<Command> {
     bail!("Gent Desktop supports macOS and Linux")
 }
 
@@ -241,7 +226,8 @@ async fn supervise(
         notification_app::launch(home, runtime, &icon, mode).await?;
     #[cfg(not(target_os = "macos"))]
     let (mut child, mut input, mut events) = {
-        let mut child = frontend(runtime)?
+        let mut child = frontend(runtime)
+            .await?
             .arg(&icon)
             .arg(mode)
             .stdin(Stdio::piped())

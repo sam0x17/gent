@@ -24,7 +24,7 @@ Run `gent auth billing` on a signed-in machine and confirm sign-in on the accoun
 
 Linux uses systemd user services; macOS uses LaunchAgents. This setup needs a working user service session. Headless systems without one can run `gent daemon run` in the foreground. Shell setup also supports `--shell bash` and `--shell fish`. Integration installation preserves unrelated host settings. New clusters allow registered chats to discover and message each other by default; [explicit restrictions](permissions.md) still apply.
 
-Installing the daemon also registers Gent Desktop for graphical login. Open it with `gent desktop`. Linux desktop users need GTK 3 and the system Python bindings. [Desktop requirements and login options](desktop.md)
+Installing the daemon also registers Gent Desktop for graphical login. Open it with `gent desktop`. The Linux GUI uses WebKitGTK 4.1 and downloads a matching presenter on first launch of an official release. [Desktop requirements and login options](desktop.md)
 
 Host installation enables [automatic incoming-message delivery](wake.md) by default for Codex and Claude Code. Codex also needs `gent integration start codex` and a conversation attached with `codex --remote unix://`. For its experimental [VS Code route](wake.md#vs-code-delivery), install with `--vscode`, start the server, then reload the editor and open or explicitly resume the original chat. Claude Code needs a host restart to load its plugin. Reinstalling preserves an existing custom socket and VS Code route; automatic delivery is always enabled. Verify a message and reply in the intended chat before leaving it unattended.
 

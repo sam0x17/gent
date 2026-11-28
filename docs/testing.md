@@ -51,7 +51,7 @@ The private parent also includes a live Claude Code test. From the parent checko
 
 ## GitHub Actions
 
-The `Linux checks` workflow runs on pushes to `main`, pull requests and manual dispatch. It uses one Ubuntu 24.04 job with a 30-minute timeout and cancels superseded runs on the same ref. It validates the workflow with checksum-pinned actionlint and the driver with ShellCheck before running `scripts/check.sh`.
+The `Linux checks` workflow runs on pushes to `main`, pull requests and manual dispatch. The headless client and graphical checks run in separate Ubuntu 24.04 jobs. Superseded runs on the same ref are cancelled. It validates the workflow with checksum-pinned actionlint and the driver with ShellCheck before running `scripts/check.sh`.
 
 Checkout and dependency-cache actions use commit pins. The job has read-only repository permissions, does not persist checkout credentials and needs no repository secrets. It caches downloaded Cargo dependencies; compiled targets are rebuilt. Native debug information and incremental compilation are disabled to limit runner disk use. Update the toolchain/action pins deliberately, then run the checks before committing.
 
@@ -61,29 +61,28 @@ The private parent has separate Worker and native-tool workspaces; this client w
 
 ## Desktop companion
 
-Linux CI also runs the GTK companion in an isolated D-Bus session, Xvfb display and Openbox window manager. With the desktop dependencies, AT-SPI and its system Python bindings (`python3-pyatspi`), `gio`, Xvfb, Xauth, xdotool and Openbox installed, run the same smoke test after building the binary.
+Linux CI stages the bundled Tauri workspace, checks formatting, runs locked Clippy and tests, and builds the CLI and presenter. The graphical smoke opens Gent Desktop on Xvfb using a private D-Bus session and Openbox. Through WebKit’s accessibility tree, the smoke verifies first-run setup, publishes and revises an HTML board with a synthetic MCP chat, requests a refresh, hides and restores the board, then deletes it. It renames local, remote and hosted nodes, checks persisted settings, reads Stats and About, and reopens and quits the companion through its launcher and tray.
+
+Install the desktop build packages listed in [Desktop](desktop.md) along with `python3-pyatspi at-spi2-core libglib2.0-bin dbus-x11 xvfb xauth xdotool openbox fonts-dejavu-core`, then run:
 
 ```sh
-cargo build --locked -p gent-link --features test-entitlements
-dbus-run-session -- xvfb-run -a sh -c 'openbox >/dev/null 2>&1 & exec /usr/bin/python3 scripts/smoke_desktop_linux.py target/debug/gent'
+scripts/check.sh --desktop-linux
 ```
 
-The GTK test creates its own node and login directories. Its disposable Pro fixture requires the test build above. Normal client builds accept only a signed account lease. It renames local, remote and hosted members in the Status tab’s Nodes table, checks their IDs and carrier in the daemon directory, and exercises cancel and invalid input. It also opens the real tray menu and checks the foreground daemon after the GUI quits. On a logged-in Mac, the standalone AppKit test exercises the native menu bar and window with synthetic supervisor replies.
+On a Mac with the Xcode command-line tools, run the signed bundle, Finder binding, upgrade and native notification regression tests:
 
 ```sh
-fixture=$(mktemp -d)
-xcrun --sdk macosx swiftc -swift-version 5 crates/gent-link/src/desktop/macos.swift \
-    crates/gent-link/src/desktop/macos_tabs.swift \
-    crates/gent-link/src/desktop/management.swift \
-    crates/gent-link/src/desktop/dashboard.swift \
-    scripts/desktop-macos/main.swift -o "$fixture/GentDesktopSmoke"
-"$fixture/GentDesktopSmoke" assets/branding/inkling-512.png
-rm "$fixture/GentDesktopSmoke" && rmdir "$fixture"
+cargo test --locked -p gent-link desktop::notification_app::tests
+cargo test --locked -p gent-link auth::notifications::macos_tests
 ```
 
-To run the Status page proof on the Mac Studio over SSH, append `--cluster` after the icon path. It exercises setup, daemon controls, member filtering, and native action dialogs, including selection by UUID across a refresh.
+For a rendered WebKit check, use a disposable macOS Aqua login. Run the following from the checkout, or pass `--app /path/to/Gent.app` to test an existing candidate:
 
-Append `--dashboard` after the icon path to exercise the Dashboard tab alone. The fixture measures card sizes as the window resizes, checks native chart and image scaling, scrolls to a link below a long event list, and captures the URL passed to the browser opener. The Linux desktop smoke test uses a private default browser handler to record clicks before and after a chat updates a link.
+```sh
+python3 scripts/notifications-macos/smoke_gui.py
+```
+
+The smoke copies the signed app to a temporary location, opens its setup and Dashboard windows, reopens the tray through Launch Services, and checks that each presenter exits when its supervisor pipe closes. It uses synthetic supervisor input. macOS can remember permission choices and app registrations in the test login.
 
 ### macOS notification attribution
 

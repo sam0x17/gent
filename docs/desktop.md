@@ -16,7 +16,9 @@ Closing the window hides it in the tray. **Quit Gent Desktop** exits the compani
 
 ## Dashboard, Chats and Settings
 
-**Dashboard** shows the boards that chats have published. They share the available space, with vertical scrolling when needed. When the gallery is empty or you’ve hidden every board, it shows a sample test run with a graph and two prompts you can copy into a registered chat. Free users can explore the same example. Click **×** on a card to hide that publisher’s dashboard in this Desktop profile. Choose **Restore hidden dashboards** to pick a card to show again. Charts follow your desktop’s colors. As a card widens, the plot expands while labels and lines keep their size. Click a link to open it in your default web browser, or a button to send its action to the publishing chat. See [Chat dashboards and goal recovery](dashboards.md).
+**Dashboard** shows the web pages your chats publish. **Refresh** beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.
+
+When the gallery is empty or every board is hidden, Desktop shows an example dashboard with a graph and prompts you can copy into a chat. Free users can explore the same example. [Publishing a dashboard](dashboards.md)
 
 **Chats** lists the cluster's known registrations, including chats on offline nodes and retained retired or revoked registrations. Chats that have sent or received a Gent message appear first, newest Gent message first. Other chats follow by their latest known user or assistant message. Within each group, undated chats come last. Ties sort by name and then chat ID. Filter by name, node, provider, registration state or ID. Open the tab or choose **Refresh** to read the directory from the local daemon.
 
@@ -60,8 +62,30 @@ On a Linux desktop already logged in during an upgrade, run `gent desktop` to op
 
 ## Platform requirements
 
-macOS uses AppKit. Building Gent from source on macOS requires the Swift compiler included with the Xcode command-line tools.
+On macOS, Gent Desktop runs the Tauri interface in the system WebKit view. The signed app includes a native Finder launcher and uses UserNotifications for banners. Building the macOS CLI from source also builds this app and requires Rust and the Swift compiler from the Xcode command-line tools.
 
-Linux uses GTK 3 and PyGObject for the system Python at `/usr/bin/python3`. For example, on Debian or Ubuntu install `python3-gi`, `python3-gi-cairo` and `gir1.2-rsvg-2.0` (librsvg 2.52 or newer) for charts, `libnotify-bin` for desktop notifications, `gir1.2-gtk-3.0` and `gir1.2-ayatanaappindicator3-0.1`. A StatusNotifier/AppIndicator host displays the tray menu on supported Wayland and X11 desktops. On GNOME this usually requires the AppIndicator shell extension. An X11 notification area can also host the legacy GTK status icon. The window can be opened from the CLI or application launcher on desktops without a tray host.
+On Linux, Gent Desktop uses Tauri and WebKitGTK 4.1. On Ubuntu 24.04, install the runtime libraries and tools with:
 
-To display private HTML dashboards on Debian or Ubuntu, install `gir1.2-webkit2-4.1`, `gir1.2-soup-3.0` and `bubblewrap`. If GTK cannot load WebKitGTK or start its sandbox, Desktop shows the board’s native widgets.
+```sh
+sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 librsvg2-2 libnotify-bin xdg-utils bubblewrap xdg-dbus-proxy
+```
+
+Run `gent desktop` once from a graphical login. For an official release, Gent downloads the companion for the installed revision and architecture, verifies the GitHub release tag and asset digest, and caches it under `$XDG_CACHE_HOME/gent/desktop` (by default `~/.cache/gent/desktop`). If the cache is shared and writable by other users, Gent uses its private node directory. A matching installed companion opens offline. A StatusNotifier host displays the tray menu. On GNOME this usually requires the AppIndicator extension. You can also reopen the window from the application launcher.
+
+For Beta revisions and targets without a release binary, Gent builds the bundled presenter source with its own Cargo.lock on first use. Install these additional packages on Ubuntu 24.04:
+
+```sh
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
+```
+
+To build the presenter explicitly from a checkout, use the same revision you used to build `gent`. Place the resulting executable beside `gent` as `gent-desktop`:
+
+```sh
+work=$(mktemp -d)
+rustc --edition=2024 scripts/build_desktop.rs -o "$work/build-desktop"
+target=$(rustc -vV | sed -n 's/^host: //p')
+binary=$("$work/build-desktop" build crates/gent-link/src/desktop/tauri "$work" "$target" "$(git rev-parse HEAD)")
+install -m 755 "$binary" "$(dirname "$(command -v gent)")/gent-desktop"
+```
+
+The Linux CLI, daemon and their automatic updates can be installed on a headless machine with the standard Rust build tools.
