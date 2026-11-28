@@ -116,6 +116,11 @@ fn tools() -> Vec<Tool> {
     let file = json!({"type":"object","additionalProperties":false,"required":["name","media_type","data_base64"],"properties":{"name":{"type":"string"},"media_type":{"type":"string"},"data_base64":{"type":"string"}}});
     let file_ids = json!({"type":"array","maxItems":4,"uniqueItems":true,"items":{"type":"string","format":"uuid"}});
     let revision = json!({"type":"integer","minimum":0,"description":"Use the revision from gent_dashboard_get or your latest write. A deleted board retains its revision."});
+    let actions = json!({"type":"array","maxItems":31,"items":{
+        "type":"object","additionalProperties":false,"required":["id","label","message"],
+        "properties":{"id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"Unique action ID."},
+            "label":{"type":"string","minLength":1,"maxLength":128},
+            "message":{"type":"string","minLength":1,"maxLength":2048,"description":"Nonblank message sent when a viewer clicks the button."}}}});
     let widget = json!({"type":"object","additionalProperties":false,"required":["id","kind","label","value"],"properties":{
         "id":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"Stable ID, unique within this board."},"label":{"type":"string","maxLength":128,"description":"Nonblank display label, up to 128 UTF-8 bytes. For an image, describe the preview."},
         "kind":{"enum":["text","metric","events","graph","bar","pie","radar","scatter","image","gauge","progress","button","link"]},
@@ -144,8 +149,8 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_dashboard_publish",
-            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. An exact retry returns the same agent, revision and sha256.",
-            json!({"expected_revision":revision,"title":{"type":"string","maxLength":128},"file_id":{"type":"string","format":"uuid"},"html":{"type":"string","minLength":1,"maxLength":65536}}),
+            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. Optional ordered actions add host buttons that send their message to the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
+            json!({"expected_revision":revision,"title":{"type":"string","maxLength":128},"file_id":{"type":"string","format":"uuid"},"html":{"type":"string","minLength":1,"maxLength":65536},"actions":actions}),
             vec!["expected_revision", "title"],
         ),
         (
@@ -508,6 +513,13 @@ impl ServerHandler for GentMcp {
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         let mut tools = self.available_tools();
+        // Cached clients can still call the old tools using their original schemas.
+        tools.retain(|tool| {
+            !matches!(
+                tool.name.as_ref(),
+                "gent_dashboard_define" | "gent_dashboard_update" | "gent_dashboard_attach_html"
+            )
+        });
         if matches!(self.credentials, Credentials::Remote(_)) {
             remote::describe(&mut tools, remote::permit(&context)?.conversation_handles);
         }

@@ -32,6 +32,21 @@ pub const HTML_BATCH: usize = 8;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
+pub struct Action {
+    pub id: String,
+    pub label: String,
+    pub message: String,
+}
+
+// A missing field preserves the buttons. A supplied field must be an array.
+pub(super) fn supplied_actions<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Vec<Action>>, D::Error> {
+    Vec::deserialize(input).map(Some)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct Board {
     pub title: String,
     pub widgets: Vec<Widget>,

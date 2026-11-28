@@ -897,6 +897,7 @@ async fn publication_roundtrip(html: String) -> Result<()> {
         title: "Lab".into(),
         file_id: Some(file_id),
         html: None,
+        actions: None,
     };
     let receipt = pair.agent(0, op.clone())?;
     assert_eq!(
@@ -961,6 +962,7 @@ async fn publication_roundtrip(html: String) -> Result<()> {
         title: "Lab".into(),
         file_id: None,
         html: Some(text),
+        actions: None,
     };
     for revision in [0, 1] {
         assert_eq!(pair.agent(0, inline(html.clone(), revision))?, receipt);

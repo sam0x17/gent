@@ -680,6 +680,7 @@ fn dashboard_publication_checkpoint_restores_exact_content_and_retry() -> Result
         title: "Hosted".into(),
         file_id: None,
         html: Some(html.clone()),
+        actions: None,
     };
     let receipt = call(&mut pair, 1, op.clone())?;
     let checkpoint = snapshot::export(pair.homes[0].path(), &node)?;

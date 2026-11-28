@@ -1,7 +1,7 @@
 //! An immutable published document is independent of its original file grant.
 //! The portable board pins the exact bytes for reconnects and old readers.
 use super::*;
-use gent_protocol::dashboard::{MAX_HTML_BYTES, Widget};
+use gent_protocol::dashboard::{Action, MAX_HTML_BYTES, Widget};
 
 const UNIT: &str = "Gent published HTML v1";
 
@@ -51,7 +51,12 @@ pub(in crate::store) fn pin(board: &Board) -> Option<&str> {
     .then_some(&marker.id)
 }
 
-pub(super) fn fallback(title: String, digest: &str, previous: Option<Board>) -> Result<Board> {
+pub(super) fn fallback(
+    title: String,
+    digest: &str,
+    actions: Option<Vec<Action>>,
+    previous: Option<&Board>,
+) -> Result<Board> {
     let marker = Widget {
         id: digest.into(),
         kind: Kind::Text,
@@ -63,12 +68,24 @@ pub(super) fn fallback(title: String, digest: &str, previous: Option<Board>) -> 
         max: None,
     };
     let mut widgets = vec![marker];
-    if let Some(previous) = previous {
+    if let Some(actions) = actions {
+        widgets.extend(actions.into_iter().map(|a| Widget {
+            id: a.id,
+            label: a.label,
+            kind: Kind::Button,
+            value: a.message.into(),
+            unit: None,
+            x_unit: None,
+            min: None,
+            max: None,
+        }));
+    } else if let Some(previous) = previous {
         widgets.extend(
             previous
                 .widgets
-                .into_iter()
-                .filter(|w| w.kind == Kind::Button),
+                .iter()
+                .filter(|w| w.kind == Kind::Button)
+                .cloned(),
         );
     }
     let board = Board { title, widgets };

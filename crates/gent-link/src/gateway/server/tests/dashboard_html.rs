@@ -167,3 +167,99 @@ async fn dashboard_publish_authenticates_import_and_returns_committed_receipt() 
     server.close().await;
     daemon.close(&f.home).await;
 }
+
+#[tokio::test]
+async fn published_actions_bind_to_the_chat_and_compare_before_retry() {
+    let f = Fixture::new();
+    gent_daemon::entitlements::grant_test(&f.home, &config::load(&f.home).unwrap());
+    let daemon = Daemon::start(&f.home).await;
+    let server = f.start().await;
+    let client = client();
+    let call = |chat, name, args| server.call(&client, &f.token, chat, name, args);
+    let register = || json!({"name":"Builds","provider":"fixture"});
+    let publisher = call("a", "gent_register", register()).await["agent"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    call("b", "gent_register", register()).await;
+    let args = |revision| json!({"title":"Builds","expected_revision":revision,"html":"<main>Ready</main>"});
+    let inspect = json!({"id":"inspect","label":"Inspect build","message":"Report failures."});
+    let trace = json!({"id":"trace","label":"Trace","message":"Describe the timeline."});
+    let with = |revision, actions: Value| {
+        let mut doc = args(revision);
+        doc["actions"] = actions;
+        doc
+    };
+    let publish = |args| call("a", "gent_dashboard_publish", args);
+    let first = publish(with(0, json!([inspect, trace]))).await;
+    assert_eq!(first["revision"], 1);
+    assert_eq!(first["agent"], publisher);
+    let get = || call("a", "gent_dashboard_get", json!({}));
+    assert_eq!(get().await["board"]["actions"], json!([inspect, trace]));
+    assert_eq!(publish(args(1)).await, first);
+    let sent = owner(
+        &f.home,
+        OwnerOp::DashboardClick {
+            agent: publisher,
+            revision: 1,
+            widget: "inspect".into(),
+            request_id: uuid::Uuid::now_v7().to_string(),
+        },
+    )
+    .await;
+    let inbox = call("a", "gent_inbox", json!({})).await;
+    assert_eq!(inbox[0]["id"], sent["message_id"]);
+    assert_eq!(
+        inbox[0]["text"],
+        "Dashboard action Inspect build (inspect) selected in Gent Desktop:\nReport failures."
+    );
+    assert_eq!(call("b", "gent_inbox", json!({})).await, json!([]));
+
+    let rejected = |args| {
+        server.rpc(
+            &client,
+            &f.token,
+            "tools/call",
+            json!({
+        "name":"gent_dashboard_publish","arguments":args,"_meta":{"test/conversation":"a"}}),
+        )
+    };
+    for invalid in [
+        Value::Null,
+        json!([inspect, inspect]),
+        json!([{"id":"bad key","label":"Inspect","message":"Report."}]),
+        json!([{"id":"inspect","label":" ","message":"Report."}]),
+        json!([{"id":"inspect","label":"Inspect","message":"  "}]),
+        json!([{"id":"inspect","label":"Inspect","message":"é".repeat(1025)}]),
+        json!([{"id":"inspect","label":"Inspect","message":"Report.","recipient":"other"}]),
+        json!(
+            (0..32)
+                .map(|i| json!({"id":i.to_string(),"label":"Go","message":"Report."}))
+                .collect::<Vec<_>>()
+        ),
+    ] {
+        assert_eq!(rejected(with(1, invalid)).await["result"]["isError"], true);
+    }
+    assert_eq!(get().await["revision"], 1);
+    let mut revised = inspect.clone();
+    revised["message"] = "Report the latest failures.".into();
+    let changed = with(1, json!([revised, trace]));
+    let second = publish(changed.clone()).await;
+    assert_eq!(second["revision"], 2);
+    assert_eq!(second["sha256"], first["sha256"]);
+    assert_eq!(publish(changed).await, second);
+    assert_eq!(
+        rejected(with(1, json!([inspect, trace]))).await["result"]["isError"],
+        true
+    );
+    let ordered = publish(with(2, json!([trace, revised]))).await;
+    assert_eq!(ordered["revision"], 3);
+    let mut cadence = args(3);
+    cadence["html"] = "<main>Finished</main>".into();
+    assert_eq!(publish(cadence).await["revision"], 4);
+    assert_eq!(get().await["board"]["actions"], json!([trace, revised]));
+    assert_eq!(publish(with(4, json!([]))).await["revision"], 5);
+    assert_eq!(get().await["board"]["actions"], json!([]));
+    server.close().await;
+    daemon.close(&f.home).await;
+}

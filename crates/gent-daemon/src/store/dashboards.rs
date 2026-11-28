@@ -65,7 +65,21 @@ impl StoreSession<'_> {
     pub(super) fn dashboard_get(&self, who: &Agent) -> Result<Value> {
         let (revision, board, _) = self.board(&who.id)?;
         let board = board
-            .map(|board| self.project_publication(&who.id, revision, board))
+            .map(|board| {
+                let actions = publication::pin(&board).map(|_| {
+                    board
+                        .widgets
+                        .iter()
+                        .filter(|w| w.kind == Kind::Button)
+                        .map(|w| json!({"id":w.id, "label":w.label, "message":w.value}))
+                        .collect::<Vec<_>>()
+                });
+                let mut view = self.project_publication(&who.id, revision, board)?;
+                if let Some(actions) = actions {
+                    view["actions"] = actions.into();
+                }
+                Ok::<_, anyhow::Error>(view)
+            })
             .transpose()?;
         Ok(json!({"revision":revision,"board":board}))
     }
@@ -87,9 +101,7 @@ impl StoreSession<'_> {
             AgentOp::DashboardUpdate { .. } | AgentOp::DashboardAttachHtml { .. }
         ) && self.publication_exists(&who.id, revision)?
         {
-            anyhow::bail!(
-                "use gent_dashboard_publish to replace this HTML document, or gent_dashboard_define for a native board"
-            );
+            anyhow::bail!("use gent_dashboard_publish to replace this HTML dashboard");
         }
         let mut publication = None;
         let mut attachment = None;
@@ -99,19 +111,18 @@ impl StoreSession<'_> {
                 title,
                 file_id,
                 html,
+                actions,
             } => {
                 let html = self.publication_input(who, file_id, html)?;
                 let digest = hash(&html);
-                if let Some(board) = &previous
-                    && board.title == title
-                    && publication::pin(board) == Some(&digest)
+                let board = publication::fallback(title, &digest, actions, previous.as_ref())?;
+                if previous.as_ref() == Some(&board)
                     && self.publication_exists(&who.id, revision)?
                     && (expected_revision == revision
                         || revision.checked_sub(1) == Some(expected_revision))
                 {
                     return self.publication_receipt(&who.id, revision);
                 }
-                let board = publication::fallback(title, &digest, previous)?;
                 publication = Some((digest, html));
                 (expected_revision, Some(board))
             }

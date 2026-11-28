@@ -327,6 +327,20 @@ async fn http_boundary_rejects_wrong_authority_origin_auth_proxy_and_oversized_p
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     assert!(names.contains(&"gent_send_non_blocking"));
+    let mut boards: Vec<_> = names
+        .iter()
+        .copied()
+        .filter(|n| n.starts_with("gent_dashboard_"))
+        .collect();
+    boards.sort_unstable();
+    assert_eq!(
+        boards,
+        [
+            "gent_dashboard_delete",
+            "gent_dashboard_get",
+            "gent_dashboard_publish"
+        ]
+    );
     for hidden in ["gent_file_paths", "gent_file_import", "gent_file_export"] {
         assert!(!names.contains(&hidden));
         let result = server

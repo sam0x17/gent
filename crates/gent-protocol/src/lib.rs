@@ -293,6 +293,13 @@ pub enum AgentOp {
         title: String,
         file_id: Option<uuid::Uuid>,
         html: Option<String>,
+        // Preserve fingerprints for publications made before actions were supported.
+        #[serde(
+            default,
+            deserialize_with = "dashboard::supplied_actions",
+            skip_serializing_if = "Option::is_none"
+        )]
+        actions: Option<Vec<dashboard::Action>>,
     },
     DashboardDefine {
         expected_revision: u64,
