@@ -63,7 +63,7 @@ The daemon applies [signed cluster authority](docs/security.md#live-daemon-autho
 
 ## Desktop and CLI
 
-On Beta, `gent desktop` opens **Dashboard**. Choose **Status** for daemon health and cluster membership. **Stats** and `gent stats` show Gent message counts, bytes sent, top sending chats, and how often Babysitter continued a chat or resumed a goal. [Desktop setup](docs/desktop.md)
+`gent desktop` opens **Dashboard** on macOS and Linux. A publishing chat can use HTML, CSS and SVG to show its work. Choose **Refresh** on a dashboard to ask that chat for an update. Open **Status** for daemon health and cluster membership, or **Stats** for message traffic and Babysitter activity. [Desktop setup](docs/desktop.md) · [Publishing a dashboard](docs/dashboards.md)
 
 In **Settings**, **Resume goals after provider failures** is on by default. **Continue ordinary chats after provider errors** is off by default. Turn it on to let Babysitter send `please continue` to a managed Codex chat without an active goal. [How Babysitter works](https://gent.link/babysitter)
 

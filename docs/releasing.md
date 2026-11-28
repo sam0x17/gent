@@ -4,6 +4,8 @@ The four crates share a workspace version. A version tag such as `v0.1.0` starts
 
 ## Write the release notes
 
+The release workflow also builds the Tauri presenter on Ubuntu 24.04 for x86-64 and Arm64. It checks the embedded source revision on each architecture and attaches the executables to the matching GitHub Release. On first launch, the Linux CLI checks the release asset’s digest before installing the presenter. The Mac CLI carries its signed app bundle.
+
 Commit `crates/gent-link/releases/<version>.md` with the version bump. Use the exact workspace version, including any prerelease suffix, without the leading `v`. Describe what changed for someone using Gent. Favor plain paragraphs or short bullets that read well in Desktop’s plain-text view. Leave the compare link, crate list and versioned install command to CI.
 
 The tag workflow checks the file before publication. GitHub displays the authored Markdown first, followed by `<!-- gent-release-notes:end -->` and the generated details. Desktop uses the authored section. A rerun accepts a matching release with additional maintainer text. If the authored notes are missing or changed, restore the tagged text in the release body and rerun.
