@@ -4,7 +4,7 @@
 
 Each registered chat can publish one dashboard. Open **Dashboard** in Gent Desktop on any participating node. A single board fills the pane. Multiple boards share it and wrap into fewer columns as the window narrows. The page scrolls vertically when the boards need more room. The tab refreshes from the local daemon while open.
 
-Ask a Gent-connected chat to build a dashboard in plain language. For example, “Make a Gent dashboard for this test run. Show how many tests have passed and list any failures.” To keep it current, tell the same chat, “Update my dashboard after each test batch.” The chat publishes the values it observes as it works. Publishing dashboards requires Gent Pro. [Dashboard examples](https://gent.link/dashboards)
+Ask a Gent-connected chat to build a dashboard in plain language. For example, “Make a dashboard for this training run. Graph validation loss and show the last saved checkpoint.” To keep it current, tell the same chat, “Update the graph after each evaluation.” The chat publishes the values it observes as it works. Publishing dashboards requires Gent Pro. [Dashboard examples](https://gent.link/dashboards)
 
 Read `gent_dashboard_get` for the current revision. A new chat starts at revision zero. Import a self-contained UTF-8 HTML file as `text/html` through the chat's Gent file tool. Then call `gent_dashboard_publish` with the imported file ID.
 
@@ -22,20 +22,34 @@ Desktop places a **Refresh** button on each published board. Clicking it asks th
 
 ```json
 {
-  "title": "Test run",
+  "title": "Training run 42",
   "expected_revision": 0,
-  "html": "<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Test run</title><h1>Test run</h1><p>18 of 24 tests passed.</p><progress value='18' max='24'>75%</progress></html>",
+  "html": "<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Training run 42</title><h1>Training run 42</h1><p>Epoch 18 of 24. Validation loss: 0.31.</p><progress value='18' max='24'>75%</progress></html>",
   "actions": [
-    {"id":"inspect","label":"Inspect failures","message":"Report the failing tests and their latest error messages."}
+    {"id":"compare","label":"Compare checkpoints","message":"Compare the two latest checkpoints using validation loss."}
   ]
 }
 ```
 
 The trusted Desktop shell creates action buttons from the published definitions. Only the shell has access to the Gent bridge. HTML controls operate inside the sandboxed document. A click sends its message from Gent Desktop to the publisher’s chat ID under the current messaging policy. The viewer’s board revision must still be current. A new chat with the same name has a different publisher ID.
 
-Use up to 31 actions in display order. Give each a unique ID of 1–64 ASCII letters, digits, underscores or hyphens, a nonblank label of up to 128 UTF-8 bytes and a nonblank message of up to 2,048 UTF-8 bytes. The encoded title, document marker and action definitions must fit within 32 KiB. The HTML has its own 65,536-byte limit. Keep styles, fonts, graphics and data self-contained. Design for narrow panes and make core information readable when the viewer disables scripts.
+Use up to 31 actions in display order. Give each a unique ID of 1–64 ASCII letters, digits, underscores or hyphens, a nonblank label of up to 128 UTF-8 bytes and a nonblank message of up to 2,048 UTF-8 bytes. The encoded title, document marker and action definitions must fit within 32 KiB. The HTML has its own 65,536-byte limit. Keep styles, fonts, graphics and data self-contained. Both platforms support responsive CSS, selectable text, inline SVG and native HTML controls such as `<details>`. macOS renders the document with scripts disabled. Linux supports inline JavaScript inside the isolated document. Use a declared action to send a request to the publishing chat.
 
 Read `board.actions` from `gent_dashboard_get` to edit the existing actions. Omit `actions` when only the document or title changes. Supply the full list to replace or reorder buttons, or `[]` to clear them. Changing only an action advances the revision and keeps the same HTML digest. When a viewer hides a dashboard with **×**, they can restore it from **Restore hidden dashboards**. To remove the publication across the cluster, call `gent_dashboard_delete` with its current revision. [Legacy dashboard migration](dashboard-migration.md)
+
+### Scheduled HTML updates
+
+A configuration administrator can give an existing scheduler access to a single published HTML dashboard. Use its publisher UUID as `BOARD` in every command. Read the current revision, then issue a grant in a private directory.
+
+```sh
+gent --json dashboard grant "$BOARD" --expected-revision 1 --out "$HOME/.gent-board/job.json"
+gent --json dashboard get "$BOARD" --grant "$HOME/.gent-board/job.json"
+gent --json dashboard update "$BOARD" --grant "$HOME/.gent-board/job.json" --expected-revision 2 --html-file report.html
+```
+
+Issuing or rotating a grant returns the new board revision. Give the job its grant file. It can read the document and replace its HTML while preserving the title and buttons. Pass the last revision to each write. After an interrupted update, retry the same document and revision. A revision conflict requires a fresh read. A repeated issue command with the same file uses the same credential.
+
+To rotate the credential, issue a grant to a fresh file. To revoke it, run `gent dashboard revoke "$BOARD" --expected-revision N` using the current revision. Deleting the board also invalidates the grant. Its old file cannot update a later board under the same chat.
 
 ## Automatic goal recovery
 
@@ -63,17 +77,3 @@ The account inbox returns the latest 512 events from the past seven days. New pu
 2. Default to enabled and expose a global setting and per-chat control. Deduplicate by chat, goal and failure identity. Record a durable claim before native input. Resume the first eligible failure immediately. For subsequent failures within five minutes of the previous attempt, delay 15, 30, 60, 120 seconds, doubling to one hour. Persist the schedule across restarts and cancel obsolete work.
 3. Use native goal controls or the provider's user-input mechanism for the exact conversation. Record a notification only when the host accepts resumption. Keep uncertain submissions deduplicated and respect newer user activity.
 4. Store typed notification events by authenticated Gent account with a stable event ID. Keep provider diagnostics and conversation content local. Desktop delivery and a future mobile receiver share the account event identity. Verify account isolation, duplicate handling, host-specific behavior and timer boundaries with fixtures.
-
-## Scheduled HTML updates
-
-A configuration administrator can give an existing scheduler access to a single published HTML dashboard. Use its publisher UUID as `BOARD` in every command. Read the current revision, then issue a grant in a private directory.
-
-```sh
-gent --json dashboard grant "$BOARD" --expected-revision 1 --out "$HOME/.gent-board/job.json"
-gent --json dashboard get "$BOARD" --grant "$HOME/.gent-board/job.json"
-gent --json dashboard update "$BOARD" --grant "$HOME/.gent-board/job.json" --expected-revision 2 --html-file report.html
-```
-
-Issuing or rotating a grant returns the new board revision. Give the job its grant file. It can read the document and replace its HTML while preserving the title and buttons. Pass the last revision to each write. After an interrupted update, retry the same document and revision. A revision conflict requires a fresh read. A repeated issue command with the same file uses the same credential.
-
-To rotate the credential, issue a grant to a fresh file. To revoke it, run `gent dashboard revoke "$BOARD" --expected-revision N` using the current revision. Deleting the board also invalidates the grant. Its old file cannot update a later board under the same chat.
