@@ -20,6 +20,34 @@ class ReleaseTest(unittest.TestCase):
     sha = "a" * 40
     hashes = dict.fromkeys(r.CRATES, "b" * 64)
 
+    def test_desktop_upload_resumes_after_one_architecture_and_verifies_remote_bytes(self):
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, RUNNER_TEMP=temp):
+            directory = Path(temp) / "desktop-assets"
+            directory.mkdir()
+            assets = {}
+            def metadata(path):
+                return {"name": path.name, "size": path.stat().st_size,
+                        "state": "uploaded", "digest": r.desktop_digest(path)}
+            first, second = [directory / ("gent-desktop-" + target) for target in r.DESKTOP_TARGETS]
+            for path in (first, second):
+                path.write_bytes(b"\x7fELF" + path.name.encode())
+            assets[first.name] = metadata(first)
+            tag = "v0.2.0"
+            def read(*_args):
+                return json.dumps({"tag_name": tag, "draft": False, "assets": list(assets.values())})
+            def upload(args, *, check):
+                self.assertTrue(check)
+                self.assertEqual(args, ["gh", "release", "upload", tag, str(second), "--repo", r.REPO])
+                assets[second.name] = metadata(second)
+            with patch.object(r, "output", side_effect=read), patch.object(r.subprocess, "run", side_effect=upload) as run:
+                r.desktop_assets(tag)
+                r.desktop_assets(tag)
+                self.assertEqual(run.call_count, 1)
+                assets[first.name]["digest"] = "sha256:" + "0" * 64
+                with self.assertRaisesRegex(ValueError, "digest or size mismatch"):
+                    r.desktop_assets(tag)
+                self.assertEqual(run.call_count, 1)
+
     def test_source_follows_annotated_tag_and_checks_remote_even_on_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             original = Path.cwd()

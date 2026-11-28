@@ -15,6 +15,7 @@ CRATES = ("gent-protocol", "gent-crypto", "gent-daemon", "gent-link")
 REPO = "sam0x17/gent"
 REPOSITORY = f"https://github.com/{REPO}"
 NOTES_END = "<!-- gent-release-notes:end -->"
+DESKTOP_TARGETS = ("x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu")
 
 
 def require(condition, message):
@@ -255,6 +256,59 @@ def create_release(version, head, releases, notes):
     print(release["html_url"])
 
 
+def desktop_digest(path):
+    with path.open("rb") as executable:
+        require(executable.read(4) == b"\x7fELF", f"{path.name}: expected a Linux executable")
+        executable.seek(0)
+        return "sha256:" + hashlib.file_digest(executable, "sha256").hexdigest()
+
+
+def check_desktop_asset(asset, path):
+    require(asset and asset["state"] == "uploaded" and asset["size"] == path.stat().st_size
+            and asset.get("digest") == desktop_digest(path), f"{path.name}: GitHub asset digest or size mismatch")
+
+
+def prepare_desktop(version, head, notes):
+    """Reuse the accepted bytes when resuming an already published version."""
+    target = os.environ["TARGET"]
+    require(target in DESKTOP_TARGETS, "Unsupported desktop release target")
+    tag, name = "v" + version, "gent-desktop-" + target
+    directory = Path(os.environ["RUNNER_TEMP"]) / "desktop-assets"
+    directory.mkdir(exist_ok=True)
+    releases = github_releases()
+    if existing_release(version, head, [], releases, notes):
+        release = next(r for r in releases if r["tag_name"] == tag)
+        asset = next((a for a in release["assets"] if a["name"] == name), None)
+        if asset:
+            subprocess.run(["gh", "release", "download", tag, "--repo", REPO, "--pattern", name,
+                            "--dir", directory], check=True)
+            path = directory / name
+            check_desktop_asset(asset, path)
+            path.chmod(0o755)
+            require(output(str(path), "--gent-revision") == head, f"{name}: incorrect embedded revision")
+            with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+                print("existing=true", file=out)
+
+
+def desktop_assets(tag):
+    # A release retry can follow a partial upload. Keep each accepted asset
+    # immutable and verify both the tag and the bytes GitHub acknowledges.
+    directory = Path(os.environ["RUNNER_TEMP"]) / "desktop-assets"
+    for target in DESKTOP_TARGETS:
+        name = "gent-desktop-" + target
+        path = directory / name
+        require(path.is_file(), f"{name}: missing tested desktop")
+        def remote():
+            data = json.loads(output("gh", "api", f"repos/{REPO}/releases/tags/{tag}"))
+            require(data["tag_name"] == tag and not data["draft"], f"Missing published release {tag}")
+            return next((a for a in data["assets"] if a["name"] == name), None)
+        asset = remote()
+        if asset is None:
+            subprocess.run(["gh", "release", "upload", tag, str(path), "--repo", REPO], check=True)
+            asset = remote()
+        check_desktop_asset(asset, path)
+
+
 def main(command):
     if command == "bootstrap-check":
         version, head = workspace_version(), clean_head()
@@ -265,6 +319,12 @@ def main(command):
             print(name, version, head, checksum, "missing" if name in pending else "verified")
         return
     version, head, notes = source()
+    if command == "prepare-desktop":
+        prepare_desktop(version, head, notes)
+        return
+    if command == "desktop-assets":
+        desktop_assets("v" + version)
+        return
     if command == "source":
         return
     if command == "installed":
@@ -296,5 +356,6 @@ def main(command):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("bootstrap-check", "source", "plan", "publish", "verify", "installed", "release"))
+    parser.add_argument("command", choices=("bootstrap-check", "source", "plan", "publish", "verify", "installed",
+                                            "release", "prepare-desktop", "desktop-assets"))
     main(parser.parse_args().command)
