@@ -1033,7 +1033,12 @@ impl StoreSession<'_> {
                 revision,
                 widget,
                 request_id,
-            } => self.dashboard_click(&agent, revision, &widget, &request_id),
+            } => self.dashboard_action(&agent, revision, Some(&widget), &request_id),
+            OwnerOp::DashboardRefresh {
+                agent,
+                revision,
+                request_id,
+            } => self.dashboard_action(&agent, revision, None, &request_id),
             OwnerOp::PermissionRules => Ok(json!({"rules":self.state.state().policy.rules,
                 "groups":self.state.state().policy.groups.keys().collect::<Vec<_>>()})),
             OwnerOp::PermissionExplain { actor, peer } => self.permission_explain(&actor, &peer),

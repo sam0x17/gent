@@ -108,6 +108,25 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
             .unwrap()
             .contains("Report the latest checkpoint.")
     );
+    let request_id = Uuid::now_v7().to_string();
+    let refresh = |revision| OwnerOp::DashboardRefresh {
+        agent: id.clone(),
+        revision,
+        request_id: request_id.clone(),
+    };
+    let refresh_id = pair.owner(0, refresh(1)).unwrap()["message_id"].clone();
+    assert_eq!(pair.owner(0, refresh(1)).unwrap()["message_id"], refresh_id);
+    pair.pump();
+    let inbox = pair.agent(1, AgentOp::Inbox).unwrap();
+    let messages = inbox.as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    let refresh_text = messages.iter().find(|m| m["id"] == refresh_id).unwrap()["text"]
+        .as_str()
+        .unwrap();
+    assert!(refresh_text.contains(&format!(
+        "Board ID {id}, viewed revision 1, request ID {request_id}"
+    )));
+    assert!(refresh_text.contains("update your dashboard"));
     for (action, expected) in [
         (AgentOp::Inbox, json!([])),
         (AgentOp::DashboardGet, json!({"revision":0,"board":null})),
@@ -136,6 +155,7 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
             [0]["value"],
         json!([0.25])
     );
+    assert!(pair.owner(0, refresh(1)).is_err());
     pair.agent(
         1,
         AgentOp::DashboardDelete {
@@ -148,6 +168,7 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
         pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap()["rows"],
         json!([])
     );
+    assert!(pair.owner(0, refresh(3)).is_err());
 }
 
 #[tokio::test]

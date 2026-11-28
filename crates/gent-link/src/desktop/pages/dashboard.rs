@@ -31,6 +31,10 @@ pub(super) enum Request {
         revision: u64,
         widget: String,
     },
+    DashboardRefresh {
+        agent: String,
+        revision: u64,
+    },
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -229,11 +233,20 @@ impl Page {
                 revision,
                 widget,
             } => {
-                let sent = self.click(home, &agent, revision, widget).await;
+                let sent = self.action(home, &agent, revision, Some(widget)).await;
                 if let Some(reply) = self.check_after_rpc(home, &file, &Layout::default()) {
                     return reply;
                 }
                 sent
+            }
+            Request::DashboardRefresh { agent, revision } => {
+                let sent = self.action(home, &agent, revision, None).await;
+                if let Some(reply) = self.check_after_rpc(home, &file, &Layout::default()) {
+                    return reply;
+                }
+                let mut reply = sent.unwrap_or_else(|e| json!({"error":e.to_string()}));
+                reply["refresh_agent"] = agent.into();
+                Ok(reply)
             }
         };
         let mut reply = result.unwrap_or_else(|error| json!({"error":error.to_string()}));
@@ -337,12 +350,12 @@ impl Page {
         Ok(reply)
     }
 
-    async fn click(
+    async fn action(
         &self,
         home: &Path,
         agent: &str,
         revision: u64,
-        widget: String,
+        widget: Option<String>,
     ) -> Result<Value> {
         let id = publisher(agent)?;
         ensure!(
@@ -353,17 +366,29 @@ impl Page {
                     .is_some_and(|v| v.visible().any(|r| r.agent == id && r.revision == revision)),
             "Dashboard changed. Refresh before clicking."
         );
-        owner(
-            home,
-            OwnerOp::DashboardClick {
-                agent: id.to_string(),
-                revision,
-                widget,
-                request_id: Uuid::now_v7().to_string(),
-            },
-        )
-        .await?;
-        Ok(json!({"notice":"Action sent to chat."}))
+        let agent = id.to_string();
+        let request_id = Uuid::now_v7().to_string();
+        let (op, notice) = match widget {
+            Some(widget) => (
+                OwnerOp::DashboardClick {
+                    agent,
+                    revision,
+                    widget,
+                    request_id,
+                },
+                "Action sent to chat.",
+            ),
+            None => (
+                OwnerOp::DashboardRefresh {
+                    agent,
+                    revision,
+                    request_id,
+                },
+                "Update requested from the publishing chat.",
+            ),
+        };
+        owner(home, op).await?;
+        Ok(json!({"notice":notice}))
     }
 }
 

@@ -266,6 +266,13 @@ async fn hide_and_restore_filter_before_layout_and_only_persist_labels() {
         pages.respond(&home, &click).await["error"],
         "Dashboard changed. Refresh before clicking."
     );
+    let refresh = json!({"op":"dashboard_refresh","agent":agent,"revision":1}).to_string();
+    let blocked = pages.respond(&home, &refresh).await;
+    assert_eq!(blocked["refresh_agent"], json!(agent));
+    assert_eq!(
+        blocked["error"],
+        "Dashboard changed. Refresh before clicking."
+    );
 
     let mut restarted = Pages::default();
     boards[0].revision = 2;

@@ -696,6 +696,11 @@ pub enum OwnerOp {
         widget: String,
         request_id: String,
     },
+    DashboardRefresh {
+        agent: String,
+        revision: u64,
+        request_id: String,
+    },
     /// Scoped proof for the hosted checkpoint service; never exports a signing key.
     WebAdmission {
         node_id: String,

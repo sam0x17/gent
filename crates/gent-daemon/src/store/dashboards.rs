@@ -307,11 +307,11 @@ impl StoreSession<'_> {
         }
         Ok(page)
     }
-    pub(super) fn dashboard_click(
+    pub(super) fn dashboard_action(
         &mut self,
         id: &str,
         expected: u64,
-        key: &str,
+        widget: Option<&str>,
         request_id: &str,
     ) -> Result<Value> {
         let (revision, board, _) = self.board(id)?;
@@ -324,13 +324,24 @@ impl StoreSession<'_> {
                 )?,
             "dashboard changed; refresh before clicking"
         );
-        let button = board
-            .and_then(|b| {
-                b.widgets
-                    .into_iter()
-                    .find(|w| w.id == key && w.kind == Kind::Button)
-            })
-            .context("button no longer available")?;
+        let board = board.context("dashboard no longer available")?;
+        let text = if let Some(key) = widget {
+            let button = board
+                .widgets
+                .iter()
+                .find(|w| w.id == key && w.kind == Kind::Button)
+                .context("button no longer available")?;
+            format!(
+                "Dashboard action {} ({key}) selected in Gent Desktop:\n{}",
+                button.label,
+                button.value.as_str().context("invalid button")?
+            )
+        } else {
+            format!(
+                "Refresh requested in Gent Desktop. Board ID {id}, viewed revision {revision}, request ID {request_id}. \
+                 Please update your dashboard with the latest available data. If it is already current, reply with the time of the latest observation."
+            )
+        };
         let node = self.identity.node.id().to_string();
         self.db.execute("INSERT OR IGNORE INTO metadata VALUES('desktop_callback_credential',lower(hex(randomblob(32))))",[])?;
         let credential: String = self.db.query_row(
@@ -352,11 +363,6 @@ impl StoreSession<'_> {
                 .as_str()
                 .context("desktop identity unavailable")?,
         )?;
-        let text = format!(
-            "Dashboard action {} ({key}) selected in Gent Desktop:\n{}",
-            button.label,
-            button.value.as_str().context("invalid button")?
-        );
         self.send(
             &sender,
             id,
