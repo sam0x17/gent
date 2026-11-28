@@ -1,0 +1,213 @@
+//! Desktop presenter. The Gent supervisor owns all profile, daemon and cluster operations.
+mod board;
+#[cfg(target_os = "macos")]
+mod macos;
+mod protection;
+mod protocol;
+mod shell;
+
+use board::Boards;
+use serde_json::{Value, json};
+use shell::Shell;
+use std::{
+    error::Error,
+    io::{self, BufRead},
+    path::PathBuf,
+};
+use tauri::{
+    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    image::Image,
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::TrayIconBuilder,
+    webview::{NewWindowResponse, PermissionResponse},
+};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+fn present(app: &AppHandle, tab: Option<&str>) {
+    if let Some(window) = app.get_webview_window("main") {
+        let hidden = !window.is_visible().unwrap_or(false);
+        #[cfg(target_os = "macos")]
+        let _ = app.show();
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        let shell = app.state::<Shell>();
+        let mut event = json!({"show":true,"visible":true});
+        if let Some(tab) = tab.or(hidden.then_some("dashboard")) {
+            event["tab"] = tab.into();
+        }
+        shell.deliver(&window, event);
+    }
+}
+
+fn install_tray(app: &tauri::App) -> tauri::Result<()> {
+    let status = MenuItem::with_id(app, "state", "Checking daemon…", false, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Gent Desktop", true, None::<&str>)?;
+    let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Gent Desktop", true, None::<&str>)?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&status, &separator, &open, &settings, &quit])?;
+    TrayIconBuilder::new()
+        .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .tooltip("Gent Desktop")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => present(app, None),
+            "settings" => present(app, Some("settings")),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .build(app)?;
+    app.manage(status);
+    Ok(())
+}
+
+fn receive(app: &AppHandle, value: Value) {
+    if value["quit"] == true {
+        app.exit(0);
+    } else if value["show"] == true {
+        present(app, None);
+    } else if let Some(window) = app.get_webview_window("main") {
+        #[cfg(target_os = "macos")]
+        if let Some(banner) = value.get("notification") {
+            macos::notify(banner);
+            return;
+        }
+        if let Some(status) = value["state"].as_str() {
+            let item = app.state::<MenuItem<tauri::Wry>>();
+            let _ = item.set_text(format!("Daemon {}", status.to_lowercase()));
+        }
+        app.state::<Shell>().deliver(&window, value);
+    }
+}
+
+fn read_supervisor(app: AppHandle) {
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            let Ok(value) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let handle = app.clone();
+            if app
+                .run_on_main_thread(move || receive(&handle, value))
+                .is_err()
+            {
+                return;
+            }
+        }
+        app.exit(0);
+    });
+}
+
+fn run() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if args.len() == 1 && args[0] == "--gent-revision" {
+        let revision =
+            option_env!("GENT_DESKTOP_BUILD_REVISION").ok_or("missing build revision")?;
+        println!("{revision}");
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if args.is_empty() || (args.len() == 1 && args[0].as_encoded_bytes().starts_with(b"-psn_")) {
+        return macos::launch_unmanaged();
+    }
+    let [icon, mode, flags @ ..] = args.as_slice() else {
+        return Err("expected icon path and desktop mode".into());
+    };
+    let mode = match mode.to_str() {
+        Some("tray") => "tray",
+        Some("window") => "window",
+        Some("setup") => "setup",
+        _ => return Err("unknown desktop mode".into()),
+    };
+    if !PathBuf::from(icon).is_absolute()
+        || flags
+            .iter()
+            .any(|f| f != "--launch-services" && f != "--notification-diagnostics")
+    {
+        return Err("invalid desktop launch arguments".into());
+    }
+    #[cfg(target_os = "macos")]
+    let diagnose = flags.iter().any(|f| f == "--notification-diagnostics");
+    if !flags.is_empty() {
+        protocol::line("gent-desktop-ready")?;
+    }
+    let shell = Shell::new();
+    let script = shell.script();
+    let app = tauri::Builder::default()
+        .manage(shell)
+        .manage(Boards::default())
+        .register_uri_scheme_protocol("gent-board", |ctx, req| {
+            ctx.app_handle().state::<Boards>().response(&req)
+        })
+        .invoke_handler(tauri::generate_handler![
+            shell::gent_bridge,
+            shell::gent_board
+        ])
+        .setup(move |app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            let window =
+                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                    .title("Gent Desktop")
+                    .inner_size(960.0, 720.0)
+                    .min_inner_size(460.0, 360.0)
+                    .visible(false)
+                    .devtools(false)
+                    .incognito(true)
+                    .disable_drag_drop_handler()
+                    .initialization_script(script)
+                    .on_navigation(|url| shell::trusted(url) || board::navigation(url))
+                    .on_new_window(|_, _| NewWindowResponse::Deny)
+                    .on_download(|_, _| false)
+                    .on_permission_request(|_, _| PermissionResponse::Deny)
+                    .build()?;
+            protection::install(&window)?;
+            install_tray(app)?;
+            #[cfg(target_os = "macos")]
+            macos::initialize(diagnose);
+            if mode == "tray" {
+                app.state::<Shell>()
+                    .deliver(&window, json!({"visible":false}));
+            } else {
+                present(
+                    app.handle(),
+                    Some(if mode == "setup" {
+                        "status"
+                    } else {
+                        "dashboard"
+                    }),
+                );
+            }
+            read_supervisor(app.handle().clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+                if let Some(webview) = window.get_webview_window("main") {
+                    window
+                        .state::<Shell>()
+                        .deliver(&webview, json!({"visible":false}));
+                }
+            }
+        })
+        .build(tauri::generate_context!())?;
+    app.run(|_app, _event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = _event {
+            present(_app, None);
+        }
+    });
+    Ok(())
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Gent Desktop: {error}");
+        std::process::exit(1);
+    }
+}

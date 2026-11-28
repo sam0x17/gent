@@ -1,0 +1,91 @@
+// Use the installed WebKitGTK's public feature and content-filter APIs. The
+// cache contains the fixed rules only; no documents, URLs or profile data.
+#include <stdbool.h>
+#include <string.h>
+#include <webkit2/webkit2.h>
+
+struct Filter {
+    WebKitUserContentManager *manager;
+    void (*ready)(bool installed, bool interactive);
+    bool interactive;
+};
+
+static void installed(GObject *source, GAsyncResult *result, gpointer data) {
+    struct Filter *filter = data;
+    WebKitUserContentFilter *rule = webkit_user_content_filter_store_save_finish(
+        WEBKIT_USER_CONTENT_FILTER_STORE(source), result, NULL);
+    if (rule) {
+        webkit_user_content_manager_add_filter(filter->manager, rule);
+        webkit_user_content_filter_unref(rule);
+    }
+    filter->ready(rule != NULL, filter->interactive);
+    g_object_unref(filter->manager);
+    g_free(filter);
+}
+
+#if WEBKIT_CHECK_VERSION(2, 42, 0)
+// Remain loadable on an older 4.1 runtime. Static documents retain their
+// response sandbox and content blocker there.
+#pragma weak webkit_settings_get_all_features
+#pragma weak webkit_feature_list_get_length
+#pragma weak webkit_feature_list_get
+#pragma weak webkit_feature_get_identifier
+#pragma weak webkit_settings_set_feature_enabled
+#pragma weak webkit_settings_get_feature_enabled
+#pragma weak webkit_feature_list_unref
+
+static bool disable_speculation(WebKitSettings *settings) {
+    if (!webkit_settings_get_all_features || !webkit_feature_list_get_length ||
+        !webkit_feature_list_get || !webkit_feature_get_identifier ||
+        !webkit_settings_set_feature_enabled || !webkit_settings_get_feature_enabled ||
+        !webkit_feature_list_unref)
+        return false;
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    if (!features)
+        return false;
+    const char *deny[] = {
+        "LinkDNSPrefetch", "LinkPreconnect", "LinkPreconnectEarlyHints",
+        "LinkPrefetch", "LinkPreload", "SpeculationRulesPrefetch", NULL
+    };
+    bool disabled = true;
+    for (gsize i = 0; i < webkit_feature_list_get_length(features); i++) {
+        WebKitFeature *feature = webkit_feature_list_get(features, i);
+        if (g_strv_contains(deny, webkit_feature_get_identifier(feature))) {
+            webkit_settings_set_feature_enabled(settings, feature, FALSE);
+            disabled &= !webkit_settings_get_feature_enabled(settings, feature);
+        }
+    }
+    webkit_feature_list_unref(features);
+    return disabled;
+}
+#endif
+
+void gent_protect_webkit(WebKitWebView *view, void (*ready)(bool, bool)) {
+    WebKitSettings *settings = webkit_web_view_get_settings(view);
+    WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(view);
+    if (!settings || !manager) {
+        ready(false, false);
+        return;
+    }
+    webkit_settings_set_enable_webrtc(settings, FALSE);
+    webkit_settings_set_enable_media_stream(settings, FALSE);
+    struct Filter *filter = g_new0(struct Filter, 1);
+    filter->ready = ready;
+    filter->manager = g_object_ref(manager);
+#if WEBKIT_CHECK_VERSION(2, 42, 0)
+    filter->interactive = disable_speculation(settings) && !webkit_settings_get_enable_webrtc(settings);
+#endif
+    char *path = g_build_filename(g_get_user_cache_dir(), "gent-desktop", "content-filters", NULL);
+    WebKitUserContentFilterStore *store = webkit_user_content_filter_store_new(path);
+    g_free(path);
+    // WebKit's content-rule regex dialect has no alternation operator.
+    const char *rules = "["
+        "{\"trigger\":{\"url-filter\":\"^https?://\"},\"action\":{\"type\":\"block\"}},"
+        "{\"trigger\":{\"url-filter\":\"^wss?://\"},\"action\":{\"type\":\"block\"}},"
+        "{\"trigger\":{\"url-filter\":\"^ftp://\"},\"action\":{\"type\":\"block\"}},"
+        "{\"trigger\":{\"url-filter\":\"^file:\"},\"action\":{\"type\":\"block\"}}]";
+    GBytes *source = g_bytes_new(rules, strlen(rules));
+    webkit_user_content_filter_store_save(store, "offline", source, NULL, installed, filter);
+    g_bytes_unref(source);
+    g_object_unref(store);
+}
