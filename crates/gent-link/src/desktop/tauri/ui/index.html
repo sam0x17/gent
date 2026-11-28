@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Gent Desktop</title>
+  <link rel="icon" href="inkling.svg">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script defer src="controls.js"></script>
+  <script defer src="settings.js"></script>
+  <script defer src="dashboards.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand"><picture><source media="(prefers-color-scheme:dark)" srcset="inkling-dark.svg"><img src="inkling.svg" alt="" width="30" height="30"></picture>Gent</div>
+    <nav aria-label="Desktop pages"><div id="tabs" role="tablist" aria-label="Desktop"></div></nav>
+    <button type="button" id="refresh" aria-label="Refresh current page" title="Refresh current page">
+      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 5v6h-6"/><path d="M19.5 10A8 8 0 1 0 18 17"/></svg>
+    </button>
+  </header>
+  <p id="bridge-error" role="alert" hidden></p>
+  <main>
+    <section id="dashboard" class="page dashboard-page" hidden><div id="dashboard-content"></div></section>
+    <section id="status" class="page" hidden>
+      <header class="page-head"><h1 id="status-title">Status</h1><span id="local-node" class="muted"></span></header>
+      <p id="status-error" class="error" role="alert" hidden></p>
+      <section class="card health" id="health" aria-label="Cluster status" hidden>
+        <div class="card-line"><div><h2 id="cluster-name">Cluster</h2><p id="daemon-state" class="daemon-state"></p></div>
+          <div class="actions"><button id="daemon-toggle" disabled>Start daemon</button><button id="daemon-restart" disabled>Restart</button></div></div>
+        <dl class="metrics"><div><dt>Sync</dt><dd id="sync">—</dd></div><div><dt>Queued</dt><dd id="queue">—</dd></div><div><dt>Known chats</dt><dd id="chat-count">—</dd></div></dl>
+        <p id="connection" class="muted" hidden></p>
+      </section>
+      <details id="account-card" class="card" open><summary id="account-title">Account</summary>
+        <p id="account-detail" class="lines"></p><div id="cluster-actions" class="actions"></div>
+        <p id="cluster-notice" class="notice" role="status" hidden></p>
+      </details>
+      <section id="node-directory" hidden><h2>Nodes</h2><div id="nodes-directory"></div></section>
+    </section>
+    <section id="chats" class="page" hidden><header class="page-head"><h1>Chats</h1></header><div id="chats-directory"></div></section>
+    <section id="stats" class="page" hidden>
+      <header class="page-head"><h1>Stats</h1></header><p id="stats-notice" role="status" class="notice" hidden></p>
+      <div id="stats-content" hidden>
+        <section class="card"><h2>Cluster activity</h2><p id="coverage" class="lines"></p></section>
+        <div class="split"><section class="card"><h2>Outbound messages</h2><p id="outbound" class="lines"></p></section><section class="card"><h2>Babysitter</h2><p id="babysitter" class="lines"></p></section></div>
+        <fieldset class="segmented"><legend class="sr-only">Stats breakdown</legend>
+          <label><input type="radio" name="breakdown" value="senders" checked>Top 10 sending chats</label>
+          <label><input type="radio" name="breakdown" value="reports">Node reports</label>
+        </fieldset>
+        <div id="senders"></div><div id="reports" hidden></div>
+      </div>
+    </section>
+    <section id="settings" class="page" hidden><header class="page-head"><h1>Settings</h1></header>
+      <div id="preferences"></div>
+      <section id="editor" class="card" hidden><h2><label for="config-text">Full configuration</label></h2>
+        <p class="muted">Save locally writes config.toml. Publishing also submits node and cluster names and policy to the cluster.</p>
+        <textarea id="config-text" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+        <div class="actions"><button id="discard">Cancel</button><button id="save">Save locally</button><button id="publish" class="primary">Save and publish…</button></div>
+      </section>
+      <p id="settings-notice" role="status" class="notice" hidden></p>
+    </section>
+    <section id="permissions" class="page" hidden>
+      <header class="page-head"><h1>Permissions</h1></header><section class="card">
+        <h2 id="permissions-title">Cluster permissions</h2><p id="permissions-detail" class="lines"></p>
+        <div id="permissions-actions" class="actions"></div></section>
+      <p id="permissions-notice" class="notice" role="status" hidden></p>
+    </section>
+    <section id="about" class="page" hidden>
+      <header class="page-head"><h1>About</h1></header><section class="card about-identity">
+        <picture><source media="(prefers-color-scheme:dark)" srcset="inkling-dark.svg"><img src="inkling.svg" alt="Gent logo" width="84" height="84"></picture>
+        <div><h2>Gent Desktop</h2><p id="about-detail" class="lines"></p><a id="gent-site" href="https://gent.link">gent.link</a></div>
+      </section>
+      <section class="card" id="release" hidden><h2 id="release-heading"></h2><p class="lines" id="release-notes"></p></section>
+      <div id="about-actions" class="actions"></div><p id="about-notice" role="status" class="notice" hidden></p>
+    </section>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="dialog-body"></div><div id="dialog-buttons" class="actions"></div></form></dialog>
+</body>
+</html>
