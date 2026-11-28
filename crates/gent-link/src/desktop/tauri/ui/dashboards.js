@@ -1,0 +1,235 @@
+// Only the shell creates controls that send supervisor requests. Board documents
+// have their own opaque browsing contexts and no message channel into this page.
+window.gentDashboards = (() => {
+  const { el, button, request, external } = window.gentUI;
+  const cards = new Map();
+  const refreshing = new Set();
+  let list, summary, feedback, restore;
+  let shown = false, polling = null, reading = false, stale = false;
+
+  function report(text, error = false) {
+    feedback.textContent = text || "";
+    feedback.hidden = !text;
+    feedback.classList.toggle("error", error);
+  }
+
+  function refresh() {
+    if (!shown || reading) return;
+    reading = true;
+    request("dashboard").catch(() => {
+      reading = false;
+      report("Could not load dashboards.", true);
+    });
+  }
+
+  function ownerRefresh(card) {
+    const {agent, revision} = card.row;
+    if (refreshing.has(agent) || stale) return;
+    refreshing.add(agent);
+    card.update.disabled = true;
+    report("Requesting an update…");
+    request("dashboard_refresh", {agent, revision}).catch(() => {
+      refreshing.delete(agent);
+      card.update.disabled = stale;
+      report("Could not request a dashboard update.", true);
+    });
+  }
+
+  function describedButton(label, text, click) {
+    const control = button(text, click);
+    control.title = label;
+    control.setAttribute("aria-label", label);
+    return control;
+  }
+
+  function createCard(row) {
+    const node = el("article", null, "board-card");
+    const header = el("header", null, "board-bar");
+    const heading = el("div", null, "board-heading");
+    const title = el("h2"), chat = el("span", null, "board-publisher");
+    heading.append(title, chat);
+    header.append(heading);
+    const body = el("div", null, "board-document");
+    const actions = el("div", null, "board-actions");
+    node.append(header, body, actions);
+    const card = {node, title, chat, body, actions, row, source: null, frame: null};
+    if (row.agent) {
+      card.update = describedButton("Request dashboard update", "Refresh", () => ownerRefresh(card));
+      const hide = describedButton("Hide dashboard", "×", () => {
+        request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
+      });
+      hide.className = "board-hide";
+      header.append(card.update, hide);
+    }
+    return card;
+  }
+
+  // Old widget snapshots can still be read while their publisher upgrades.
+  // Serialize text nodes, including labels and chart descriptions, as inert HTML.
+  function legacyDocument(board) {
+    const body = el("main");
+    for (const w of board.widgets || []) {
+      if (w.kind === "button") continue;
+      if (w.unit === "Gent published HTML v1") {
+        body.append(el("p", "Waiting for the published document."));
+        continue;
+      }
+      const group = el("section");
+      group.append(el("h2", w.label));
+      if (w.kind === "image" && /^data:image\/(png|jpeg);base64,/.test(w.value)) {
+        const img = el("img");
+        img.alt = w.label;
+        img.src = w.value;
+        group.append(img);
+      } else if (w.kind === "events" && Array.isArray(w.value)) {
+        const entries = el("ul");
+        for (const line of w.value) entries.append(el("li", line));
+        group.append(entries);
+      } else {
+        let value = w.chart_description || w.value;
+        if (typeof value === "object") value = JSON.stringify(value);
+        group.append(el("p", [value, w.chart_description ? "" : w.unit].filter(v => v != null && v !== "").join(" ")));
+      }
+      body.append(group);
+    }
+    body.append(el("p", "Use Refresh to ask the publishing chat for a web dashboard."));
+    const head = '<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>:root{color-scheme:light dark;font:15px/1.5 system-ui}body{margin:1rem}main{display:grid;gap:1rem}h2{font-size:1rem;margin:0}p,ul{margin:.3rem 0;white-space:pre-wrap;overflow-wrap:anywhere}img{max-width:100%;height:auto}</style>';
+    const doc = head + body.outerHTML + '</html>';
+    return new TextEncoder().encode(doc).length <= 65536 ? doc :
+      head + "<p>Use Refresh to ask the publishing chat to convert this dashboard to HTML.</p></html>";
+  }
+
+  async function showDocument(card, html, interactive) {
+    if (card.source === html && card.interactive === interactive && card.frame) {
+      card.frame.title = card.row.board.title;
+      return;
+    }
+    card.source = html;
+    card.interactive = interactive;
+    const frame = el("iframe");
+    frame.setAttribute("sandbox", interactive ? "allow-scripts" : "");
+    frame.referrerPolicy = "no-referrer";
+    frame.title = card.row.board.title;
+    card.frame = frame;
+    card.body.replaceChildren();
+    try {
+      const url = await window.gent.board(html, interactive);
+      if (card.frame !== frame || !card.node.isConnected) {
+        await window.gent.releaseBoard(url);
+        return;
+      }
+      frame.src = url;
+      card.body.replaceChildren(frame);
+    } catch {
+      if (card.frame === frame && card.node.isConnected) {
+        card.frame = null;
+        card.body.replaceChildren(el("p", "Could not open this dashboard.", "board-placeholder"));
+      }
+    }
+  }
+
+  function renderCard(card, row) {
+    card.row = row;
+    card.title.textContent = row.board.title;
+    card.chat.textContent = row.chat;
+    if (card.update) card.update.disabled = refreshing.has(row.agent) || stale;
+    const widgets = row.agent ? (row.board.widgets || []).filter(w => w.kind === "button") : [];
+    card.actions.replaceChildren(...widgets.map(w => {
+      const action = button(w.label, () => request("dashboard_click", {
+        agent: row.agent, revision: row.revision, widget: w.id
+      }).catch(() => report("Could not send dashboard action.", true)));
+      action.disabled = stale;
+      return action;
+    }));
+    const interactive = typeof row.board.html === "string";
+    const source = interactive ? row.board.html : row.board.static_html ?? legacyDocument(row.board);
+    showDocument(card, source, interactive);
+  }
+
+  function renderRows(rows) {
+    const keys = new Set(rows.map(row => row.agent || "example"));
+    for (const [key, card] of cards) {
+      if (!keys.has(key)) {
+        card.node.remove();
+        cards.delete(key);
+      }
+    }
+    rows.forEach((row, i) => {
+      const key = row.agent || "example";
+      let card = cards.get(key);
+      if (!card || list.children[i] !== card.node) {
+        // Moving a mounted iframe reloads its one-use URL in WebKit.
+        card?.node.remove();
+        card = createCard(row);
+        cards.set(key, card);
+        list.insertBefore(card.node, list.children[i] || null);
+      }
+      renderCard(card, row);
+    });
+  }
+
+  function setHidden(labels) {
+    const label = restore.querySelector("summary");
+    label.textContent = "Restore hidden dashboards (" + labels.length + ")";
+    const choices = restore.lastElementChild;
+    choices.replaceChildren(...labels.map(item => button(item.title + " · " + item.chat, () => {
+      request("dashboard_restore", {agent:item.agent}).then(refresh)
+        .catch(() => report("Could not restore dashboard.", true));
+    })));
+    restore.hidden = !labels.length;
+    if (restore.hidden) restore.open = false;
+  }
+
+  function receive(reply) {
+    if (reply.refresh_agent) {
+      refreshing.delete(reply.refresh_agent);
+      const card = cards.get(reply.refresh_agent);
+      if (card?.update) card.update.disabled = stale;
+    } else {
+      reading = false;
+    }
+    if (reply.error || reply.notice) report(reply.error || reply.notice, !!reply.error);
+    if (Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    if (Array.isArray(reply.rows)) {
+      // An account switch can replace the whole view in lieu of a refresh acknowledgment.
+      if (reply.pro_required || (reply.error && !reply.rows.length && !reply.stale)) refreshing.clear();
+      stale = !!reply.stale;
+      if (!reply.error && !reply.notice) report("");
+      summary.replaceChildren();
+      if (reply.pro_required) {
+        summary.append("Dashboards require Gent Pro for this cluster. ", external("View plans", "https://gent.link/pricing"));
+      } else if (reply.example && !reply.rows.length) {
+        summary.textContent = reply.all_hidden ? "All dashboards are hidden." : "No chats have published a dashboard.";
+      }
+      summary.hidden = !summary.textContent;
+      renderRows(reply.example && !reply.rows.length ? [reply.example] : reply.rows);
+    } else if (reply.unchanged) {
+      for (const card of cards.values()) {
+        if (!card.frame) renderCard(card, card.row);
+      }
+    }
+  }
+
+  function mount(container) {
+    summary = el("p", null, "board-summary");
+    feedback = el("p", null, "board-feedback");
+    feedback.setAttribute("role", "status");
+    restore = el("details", null, "board-restore");
+    restore.append(el("summary"), el("div"));
+    summary.hidden = feedback.hidden = restore.hidden = true;
+    list = el("div", null, "board-list");
+    container.replaceChildren(restore, summary, feedback, list);
+  }
+
+  function visible(next) {
+    if (next === shown) return;
+    shown = next;
+    clearInterval(polling);
+    if (shown) {
+      refresh();
+      polling = setInterval(refresh, 15000);
+    }
+  }
+
+  return Object.freeze({mount, visible, receive, refresh});
+})();

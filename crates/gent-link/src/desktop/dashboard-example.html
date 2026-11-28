@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Test run</title>
+<style>
+:root { color-scheme: light dark; font: 15px/1.45 Inter, system-ui, sans-serif; color: #213b2e; background: #f7faf4; --surface:#fff; --line:#c9d5c8; --muted:#4d6354; --green:#35794e; --track:#dce8d8 }
+@media(prefers-color-scheme: dark){:root{color:#e1ede1;background:#17201b;--surface:#202e25;--line:#435d4a;--muted:#b6c7b9;--green:#87c898;--track:#364b3b}}
+*{box-sizing:border-box}body{margin:0}main{max-width:62rem;margin:auto;padding:clamp(14px,4vw,36px)}h1,h2,p,ol{margin:0}h1{font-size:clamp(25px,4vw,40px);letter-spacing:-.04em}h2{font-size:1.05rem}p{color:var(--muted)}.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.8rem;margin:1.2rem 0}
+section{padding:1rem 1.2rem;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+output{display:block;font-size:2.25rem;font-weight:640;letter-spacing:-.04em}small{font-size:1rem;font-weight:400;color:var(--muted)}
+progress{width:100%;height:12px;accent-color:var(--green)}ol{list-style:none;padding:0;display:grid;gap:.4rem;margin-top:.6rem}
+li{display:grid;grid-template-columns:4rem 1fr 1rem;align-items:center;gap:.4rem;font-size:.85rem}
+.track{background:var(--track);border-radius:2px;height:8px}.bar{display:block;background:var(--green);height:100%;border-radius:2px}
+.prompt{margin-top:.6rem;color:inherit;font-size:1.05rem}.after{margin-top:.6rem}
+</style>
+</head>
+<body><main>
+<h1>Test run</h1><p>Sample results from four batches</p>
+<div class="results"><section><h2>Tests passed</h2><output>18 <small>of 24</small></output><progress value="18" max="24" aria-label="18 of 24 tests passed"></progress></section>
+<section><h2>Tests passed per batch</h2><ol>
+<li>Batch 1 <span class="track"><span class="bar" style="width:50%"></span></span>3</li>
+<li>Batch 2 <span class="track"><span class="bar" style="width:100%"></span></span>6</li>
+<li>Batch 3 <span class="track"><span class="bar" style="width:67%"></span></span>4</li>
+<li>Batch 4 <span class="track"><span class="bar" style="width:83%"></span></span>5</li></ol></section></div>
+<section><h2>Ask a registered chat to build a dashboard</h2>
+<p class="prompt">“Make a Gent dashboard for this test run. Show how many tests have passed and list any failures.”</p>
+<p class="after">Each chat can publish one dashboard across your cluster. Use Refresh on its dashboard to ask that chat for an update.</p></section>
+</main></body></html>

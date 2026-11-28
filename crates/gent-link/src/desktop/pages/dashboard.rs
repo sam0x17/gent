@@ -160,6 +160,7 @@ impl View {
         // Reopening a hidden private file requires a fresh owner snapshot.
         if let Some(row) = self.rows.iter_mut().find(|row| row.agent == agent) {
             row.board.extra.remove("static_html");
+            row.board.extra.remove("html");
         }
         self.hidden = preferences::edit(&self.file, |hidden| {
             hidden.remove(&agent);
@@ -183,6 +184,7 @@ fn active_file(home: &Path) -> Option<PathBuf> {
 fn example(layout: &Layout) -> Value {
     let mut sample: Value = serde_json::from_str(include_str!("../dashboard-example.json"))
         .expect("bundled dashboard example");
+    sample["board"]["static_html"] = include_str!("../dashboard-example.html").into();
     // The example occupies a row of its own, even on a multi-column display.
     let width = layout.chart_widths.first().copied().unwrap_or(260);
     for widget in sample["board"]["widgets"]
@@ -256,6 +258,7 @@ impl Page {
             let mut removed = false;
             for row in &mut view.rows {
                 removed |= row.board.extra.remove("static_html").is_some();
+                removed |= row.board.extra.remove("html").is_some();
             }
             if removed {
                 // An unavailable daemon cannot confirm continued access to the file.

@@ -543,6 +543,9 @@ async fn static_html_requires_fresh_snapshot_after_error_or_restore() {
     row.board
         .extra
         .insert("static_html".into(), json!("<main>Run</main>"));
+    row.board
+        .extra
+        .insert("html".into(), json!("<main>Web</main>"));
     let mut pages = Pages::default();
     let refresh = |pages: &mut Pages| {
         pages
@@ -571,6 +574,7 @@ async fn static_html_requires_fresh_snapshot_after_error_or_restore() {
         .respond(&home, &request("dashboard_restore", id))
         .await;
     assert!(restored["rows"][0]["board"].get("static_html").is_none());
+    assert!(restored["rows"][0]["board"].get("html").is_none());
     assert_eq!(
         refresh(&mut pages)["rows"][0]["board"]["static_html"],
         "<main>Run</main>"
@@ -580,6 +584,7 @@ async fn static_html_requires_fresh_snapshot_after_error_or_restore() {
     assert_eq!(offline["stale"], true);
     assert_eq!(offline["rows"][0]["agent"], json!(id));
     assert!(offline["rows"][0]["board"].get("static_html").is_none());
+    assert!(offline["rows"][0]["board"].get("html").is_none());
     assert!(
         !offline["rows"][0]["board"]["widgets"]
             .as_array()
