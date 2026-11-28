@@ -30,6 +30,14 @@ pub(crate) enum Call {
     Delegate { secret: String, action: GrantOp },
 }
 
+fn validate_document(html: &str) -> Result<()> {
+    ensure!(
+        (1..=MAX_HTML_BYTES).contains(&html.len()),
+        "invalid board document size"
+    );
+    Ok(())
+}
+
 impl Call {
     fn validate(&self) -> Result<()> {
         let revision = match self {
@@ -44,6 +52,22 @@ impl Call {
                 *expected_revision
             }
             Self::Admin {
+                action:
+                    GrantAdmin::MigrateAndIssue {
+                        expected_revision,
+                        verifier,
+                        html,
+                    },
+            } => {
+                ensure!(valid_grant_key(verifier), "invalid board grant verifier");
+                validate_document(html)?;
+                ensure!(
+                    *expected_revision < MAX_REGISTRATION_GENERATION,
+                    "invalid board revision"
+                );
+                *expected_revision
+            }
+            Self::Admin {
                 action: GrantAdmin::Revoke { expected_revision },
             } => *expected_revision,
             Self::Delegate { secret, action } => {
@@ -54,10 +78,7 @@ impl Call {
                         expected_revision,
                         html,
                     } => {
-                        ensure!(
-                            (1..=MAX_HTML_BYTES).contains(&html.len()),
-                            "invalid board document size"
-                        );
+                        validate_document(html)?;
                         *expected_revision
                     }
                 }
@@ -133,6 +154,19 @@ impl Wire {
                 receipt.title.is_none()
                     && receipt.html.is_none()
                     && (*expected_revision..=expected_revision + 1).contains(&receipt.revision)
+                    && format!("{:x}", Sha256::digest(html.as_bytes())) == receipt.sha256
+            }
+            Call::Admin {
+                action:
+                    GrantAdmin::MigrateAndIssue {
+                        expected_revision,
+                        html,
+                        ..
+                    },
+            } => {
+                receipt.title.is_none()
+                    && receipt.html.is_none()
+                    && expected_revision.checked_add(1) == Some(receipt.revision)
                     && format!("{:x}", Sha256::digest(html.as_bytes())) == receipt.sha256
             }
             Call::Admin {
@@ -350,6 +384,59 @@ mod tests {
                 json!({"kind":"delegate","secret":"unused","action":{"op":"status"}})
             )
             .is_err()
+        );
+        Ok(())
+    }
+    #[test]
+    fn migration_frame_requires_exact_revision_document_and_verifier() -> Result<()> {
+        let agent = Uuid::new_v4();
+        let verifier = "a".repeat(64);
+        let html = "<p>Initial</p>";
+        let make_call = |revision, verifier: &str, html: &str| Call::Admin {
+            action: GrantAdmin::MigrateAndIssue {
+                expected_revision: revision,
+                verifier: verifier.to_owned(),
+                html: html.to_owned(),
+            },
+        };
+        let wire = Wire {
+            board: BoardPin {
+                checkpoint: [0; 32],
+                publisher: "carrier".into(),
+                agent,
+            },
+            call: make_call(7, &verifier, html),
+        };
+        wire.call.validate()?;
+        assert!(
+            serde_json::to_value(&wire.call)?
+                == json!({
+                    "kind":"admin", "action":{"op":"migrate_and_issue","expected_revision":7,
+                                             "verifier":verifier,"html":html}
+                })
+        );
+        let mut receipt = Receipt {
+            agent,
+            revision: 8,
+            sha256: format!("{:x}", Sha256::digest(html)),
+            title: None,
+            html: None,
+        };
+        assert!(wire.receipt(&receipt));
+        receipt.revision = 7;
+        assert!(!wire.receipt(&receipt));
+        receipt.revision = 8;
+        receipt.sha256 = format!("{:x}", Sha256::digest("different"));
+        assert!(!wire.receipt(&receipt));
+        for revision in [0, MAX_REGISTRATION_GENERATION, u64::MAX] {
+            assert!(make_call(revision, &verifier, html).validate().is_err());
+        }
+        assert!(make_call(7, &"A".repeat(64), html).validate().is_err());
+        assert!(make_call(7, &verifier, "").validate().is_err());
+        assert!(
+            make_call(7, &verifier, &("é".repeat(MAX_HTML_BYTES / 2) + "x"))
+                .validate()
+                .is_err()
         );
         Ok(())
     }
