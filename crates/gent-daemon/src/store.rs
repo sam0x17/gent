@@ -31,6 +31,7 @@ mod wire;
 pub(crate) use configuration::pending::schema as pending_configuration_schema;
 pub(crate) use configuration::routing::schema as configuration_routing_schema;
 mod dashboards;
+pub use dashboards::grant_verifier;
 mod diagnostics;
 pub mod direct;
 pub(crate) mod directory;
@@ -463,6 +464,11 @@ impl Store {
         );
         let mut value = match request {
             Request::Owner { action, .. } => session.owner(action, &self.sync_health)?,
+            Request::DashboardDelegate {
+                agent,
+                secret,
+                action,
+            } => session.dashboard_delegate(&agent.to_string(), &secret, action)?,
             Request::Agent { credential, action } => {
                 session.state.authorize_node(
                     self.identity.node.id(),
@@ -1026,6 +1032,10 @@ impl StoreSession<'_> {
             }
             OwnerOp::DashboardRemoteHtml { .. } => {
                 anyhow::bail!("remote board view requires live transport")
+            }
+            OwnerOp::DashboardGrant { agent, action } => {
+                self.authorize_dashboard_grant_admin(self.identity.node.id())?;
+                self.dashboard_grant(&agent.to_string(), action)
             }
             OwnerOp::Dashboards { after } => self.dashboards(after.as_deref()),
             OwnerOp::DashboardClick {

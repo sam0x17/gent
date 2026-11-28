@@ -715,3 +715,158 @@ fn dashboard_publication_checkpoint_restores_exact_content_and_retry() -> Result
     assert_eq!(call(&mut pair, 1, op)?, receipt);
     Ok(())
 }
+
+#[test]
+fn dashboard_grant_survives_checkpoint_and_only_edits_published_document() -> Result<()> {
+    use gent_protocol::dashboard::{GrantAdmin, GrantOp};
+    let mut pair = fixture();
+    let node = pair.child.identity.node.id().to_owned();
+    let agent = uuid::Uuid::parse_str(&pair.agents[1])?;
+    let foreign = uuid::Uuid::parse_str(&pair.agents[0])?;
+    let secret = config::secret();
+    let verifier = crate::store::grant_verifier(&pair.parent.config.cluster.id, agent, &secret)?;
+    let actions = json!([{"id":"inspect","label":"Inspect","message":"Report failures."}]);
+    let publish = |revision, html: &str| {
+        serde_json::from_value(
+            json!({"op":"dashboard_publish","expected_revision":revision,
+        "title":"Metrics","html":html,"actions":actions}),
+        )
+        .unwrap()
+    };
+    let grant = |expected_revision| OwnerOp::DashboardGrant {
+        agent,
+        action: GrantAdmin::Issue {
+            expected_revision,
+            verifier: verifier.clone(),
+        },
+    };
+    let delegated = |who, key: &str, action| Request::DashboardDelegate {
+        agent: who,
+        secret: key.to_owned(),
+        action,
+    };
+    let write = |revision, html: &str| GrantOp::Update {
+        expected_revision: revision,
+        html: html.into(),
+    };
+    call(&mut pair, 1, publish(0, "one"))?;
+    let first = try_owner(&mut pair, grant(1))?;
+    assert_eq!(first["revision"], 2);
+    assert_eq!(try_owner(&mut pair, grant(1))?, first);
+    assert!(
+        pair.parent
+            .execute(delegated(foreign, &secret, GrantOp::Get))
+            .is_err()
+    );
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &verifier, GrantOp::Get))
+            .is_err()
+    );
+    let updated = pair
+        .parent
+        .execute(delegated(agent, &secret, write(2, "two")))?;
+    assert_eq!(updated["revision"], 3);
+    assert_eq!(
+        call(&mut pair, 1, AgentOp::DashboardGet)?["board"]["actions"],
+        actions
+    );
+    assert_eq!(
+        pair.parent
+            .execute(delegated(agent, &secret, write(2, "two")))?,
+        updated
+    );
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &secret, write(2, "stale")))
+            .is_err()
+    );
+    let result = pair
+        .parent
+        .execute(delegated(agent, &secret, GrantOp::Get))?;
+    assert_eq!(result["title"], "Metrics");
+    assert_eq!(result["html"], "two");
+    let checkpoint = snapshot::export(pair.homes[0].path(), &node)?;
+    let encoded = serde_json::to_string(&checkpoint)?;
+    assert!(!encoded.contains(&secret));
+    assert!(encoded.contains(&verifier));
+    assert_eq!(serde_json::to_value(&checkpoint)?["version"], 3);
+    call(
+        &mut pair,
+        1,
+        AgentOp::DashboardDelete {
+            expected_revision: 3,
+        },
+    )?;
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &secret, GrantOp::Get))
+            .is_err()
+    );
+    {
+        let tx = pair.parent.db.transaction()?;
+        snapshot::restore(&tx, &checkpoint, pair.state.anchor(), &node)?;
+        tx.commit()?;
+    }
+    assert_eq!(
+        pair.parent
+            .execute(delegated(agent, &secret, GrantOp::Get))?,
+        result
+    );
+    call(&mut pair, 1, publish(3, "three"))?;
+    assert_eq!(
+        pair.parent
+            .execute(delegated(agent, &secret, GrantOp::Get))?["html"],
+        "three"
+    );
+    let revoke = OwnerOp::DashboardGrant {
+        agent,
+        action: GrantAdmin::Revoke {
+            expected_revision: 4,
+        },
+    };
+    assert_eq!(try_owner(&mut pair, revoke.clone())?["revision"], 5);
+    assert_eq!(try_owner(&mut pair, revoke)?["revision"], 5);
+    assert!(try_owner(&mut pair, grant(1)).is_err());
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &secret, write(5, "revoked")))
+            .is_err()
+    );
+    try_owner(&mut pair, grant(5))?;
+    call(
+        &mut pair,
+        1,
+        AgentOp::DashboardDelete {
+            expected_revision: 6,
+        },
+    )?;
+    call(&mut pair, 1, publish(7, "new document"))?;
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &secret, GrantOp::Get))
+            .is_err()
+    );
+    try_owner(&mut pair, grant(8))?;
+    let paid = pair.homes[0].path().join("test-entitlement");
+    let proof = std::fs::read(&paid)?;
+    std::fs::remove_file(&paid)?;
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &secret, GrantOp::Get))
+            .is_err()
+    );
+    config::write_private(&paid, &proof)?;
+    try_owner(
+        &mut pair,
+        OwnerOp::Revoke {
+            agent_id: agent.to_string(),
+        },
+    )?;
+    assert!(
+        pair.parent
+            .execute(delegated(agent, &secret, GrantOp::Get))
+            .is_err()
+    );
+    Ok(())
+}

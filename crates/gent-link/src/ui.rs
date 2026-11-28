@@ -111,6 +111,7 @@ impl Output {
             Some(C::Node { .. }) => "Node",
             Some(C::Nodes) => "Nodes",
             Some(C::Stats) => "Stats",
+            Some(C::Dashboard { .. }) => "Dashboard",
             Some(C::Sync { .. }) => "Sync",
             Some(C::Agent { .. }) => "Chat",
             Some(C::Agents { .. } | C::Resolve { .. }) => "Chats",

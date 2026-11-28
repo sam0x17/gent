@@ -5,6 +5,35 @@ use std::collections::BTreeSet;
 
 mod image;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GrantAdmin {
+    Issue {
+        verifier: String,
+        expected_revision: u64,
+    },
+    Revoke {
+        expected_revision: u64,
+    },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GrantOp {
+    Get,
+    Update {
+        expected_revision: u64,
+        html: String,
+    },
+}
+
+pub fn valid_grant_key(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 pub const MAX_BOARD_BYTES: usize = 32 * 1024;
 
 /// Conditional read of a native board already present on the viewer.

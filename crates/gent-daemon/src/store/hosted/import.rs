@@ -422,6 +422,31 @@ pub(super) fn dashboards(parent: &Connection, source: &Connection, child: &str) 
                 params![id,revision,sha256,html])?;
         }
     }
+    // Only the incoming carrier's portable verifiers authorize future updates.
+    parent.execute(
+        "DELETE FROM dashboard_grants WHERE agent IN (SELECT id FROM agents WHERE node_id=?1)",
+        [child],
+    )?;
+    if source.table_exists(None, "dashboard_grants")? {
+        let mut query=source.prepare("SELECT g.agent,g.verifier,p.revision,a.revoked FROM dashboard_grants g
+            JOIN agents a ON a.id=g.agent LEFT JOIN dashboard_publications p ON p.agent=g.agent WHERE a.node_id=?1")?;
+        let mut rows = query.query([child])?;
+        while let Some(row) = rows.next()? {
+            let id = row.get_ref(0)?.as_str()?;
+            let verifier = row.get_ref(1)?.as_str()?;
+            ensure!(
+                row.get::<_, u64>(2)? > 0
+                    && !row.get::<_, bool>(3)?
+                    && gent_protocol::dashboard::valid_grant_key(verifier),
+                "invalid hosted board grant"
+            );
+            parent.execute(
+                "INSERT INTO dashboard_grants(agent,verifier) VALUES(?1,?2)
+                ON CONFLICT(agent) DO UPDATE SET verifier=excluded.verifier",
+                params![id, verifier],
+            )?;
+        }
+    }
     Ok(())
 }
 

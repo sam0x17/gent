@@ -27,6 +27,7 @@ const TABLES: &[(&str, &str)] = &[
     ("wake_dispatches", "agent IN wa"),
     ("dashboards", "agent IN wa"),
     ("dashboard_publications", "agent IN wa"),
+    ("dashboard_grants", "agent IN wa"),
     ("file_objects", "id IN wf"),
     ("agent_files", "object_id IN wf"),
     ("file_imports", "agent IN wa"),
@@ -187,7 +188,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
         let names = columns(&tx, table)?;
         if matches!(
             table,
-            "dashboards" | "dashboard_publications" | "chat_message_dates"
+            "dashboards" | "dashboard_publications" | "dashboard_grants" | "chat_message_dates"
         ) && names.is_empty()
         {
             continue;
@@ -202,7 +203,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if matches!(
             table,
-            "dashboards" | "dashboard_publications" | "chat_message_dates"
+            "dashboards" | "dashboard_publications" | "dashboard_grants" | "chat_message_dates"
         ) && rows.is_empty()
         {
             continue;
@@ -271,7 +272,9 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
         super::check_epoch(&db, node, epoch)?;
     }
     Ok(Snapshot {
-        version: if tables.contains_key("dashboard_publications") {
+        version: if tables.contains_key("dashboard_grants") {
+            3
+        } else if tables.contains_key("dashboard_publications") {
             2
         } else {
             1
@@ -292,7 +295,9 @@ pub(in crate::store) fn restore(
     ensure!(!parent.is_autocommit(), "web restore requires transaction");
     ensure!(
         snapshot.version
-            == if snapshot.tables.contains_key("dashboard_publications") {
+            == if snapshot.tables.contains_key("dashboard_grants") {
+                3
+            } else if snapshot.tables.contains_key("dashboard_publications") {
                 2
             } else {
                 1
@@ -316,7 +321,7 @@ pub(in crate::store) fn restore(
         source.execute_batch(&ddl)?;
         if matches!(
             table,
-            "dashboards" | "dashboard_publications" | "chat_message_dates"
+            "dashboards" | "dashboard_publications" | "dashboard_grants" | "chat_message_dates"
         ) && !snapshot.tables.contains_key(table)
         {
             continue;
@@ -393,7 +398,7 @@ pub(in crate::store) fn restore(
         }
     }
     for &(table, _) in &TABLES[2..] {
-        if table == "dashboard_publications" {
+        if matches!(table, "dashboard_publications" | "dashboard_grants") {
             // Imported and checked against the portable board in the same transaction.
             continue;
         }

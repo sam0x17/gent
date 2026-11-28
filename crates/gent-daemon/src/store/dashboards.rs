@@ -6,6 +6,8 @@ use crate::messages::{
 };
 use gent_protocol::dashboard::{Board, Kind};
 
+mod grants;
+pub use grants::grant_verifier;
 pub(in crate::store) mod publication;
 mod static_html;
 
@@ -20,6 +22,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     CREATE TRIGGER IF NOT EXISTS dashboard_forget_agent AFTER DELETE ON agents BEGIN DELETE FROM dashboard_sent WHERE agent=OLD.id; END;")?;
     static_html::schema(&tx)?;
     publication::schema(&tx)?;
+    grants::schema(&tx)?;
     if !tx
         .prepare("SELECT 1 FROM pragma_table_info('dashboard_sent') WHERE name='peer_key'")?
         .exists([])?
@@ -164,6 +167,35 @@ impl StoreSession<'_> {
             expected == revision,
             "dashboard revision conflict; read gent_dashboard_get"
         );
+        let grant = if publication.is_some() {
+            self.current_board_grant(&who.id)?
+        } else {
+            None
+        };
+        let revision = self.commit_board(who, revision, next.as_ref(), &fingerprint)?;
+        if let Some((digest, html)) = &publication {
+            self.save_publication(&who.id, revision, digest, html)?;
+            if let Some(verifier) = grant {
+                self.save_board_grant(&who.id, &verifier)?;
+            }
+        }
+        if let Some(id) = attachment {
+            self.attach_board_html(who, revision, &id)?;
+        }
+        self.sync_board()?;
+        if publication.is_some() {
+            return self.publication_receipt(&who.id, revision);
+        }
+        Ok(json!({"revision":revision}))
+    }
+
+    fn commit_board(
+        &self,
+        who: &Agent,
+        revision: u64,
+        board: Option<&Board>,
+        fingerprint: &str,
+    ) -> Result<u64> {
         let revision = revision.checked_add(1).context("revision exhausted")?;
         ensure!(
             revision <= MAX_REGISTRATION_GENERATION,
@@ -173,13 +205,11 @@ impl StoreSession<'_> {
         self.db.execute("INSERT INTO hosted_dashboard_gates SELECT ?1,node,revision FROM hosted_checkpoints
             WHERE node=?2 AND revision>durable ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision",
             params![who.id,who.node_id])?;
-        self.save_board(&who.id, revision, next.as_ref(), Some(&fingerprint))?;
-        if let Some((digest, html)) = &publication {
-            self.save_publication(&who.id, revision, digest, html)?;
-        }
-        if let Some(id) = attachment {
-            self.attach_board_html(who, revision, &id)?;
-        }
+        self.save_board(&who.id, revision, board, Some(fingerprint))?;
+        Ok(revision)
+    }
+
+    fn sync_board(&self) -> Result<()> {
         let peers = self
             .db
             .prepare("SELECT peer,peer_key FROM network_links")?
@@ -196,10 +226,7 @@ impl StoreSession<'_> {
                 }
             }
         }
-        if publication.is_some() {
-            return self.publication_receipt(&who.id, revision);
-        }
-        Ok(json!({"revision":revision}))
+        Ok(())
     }
     fn save_board(
         &self,

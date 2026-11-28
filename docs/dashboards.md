@@ -63,3 +63,17 @@ The account inbox returns the latest 512 events from the past seven days. New pu
 2. Default to enabled and expose a global setting and per-chat control. Deduplicate by chat, goal and failure identity. Record a durable claim before native input. Resume the first eligible failure immediately. For subsequent failures within five minutes of the previous attempt, delay 15, 30, 60, 120 seconds, doubling to one hour. Persist the schedule across restarts and cancel obsolete work.
 3. Use native goal controls or the provider's user-input mechanism for the exact conversation. Record a notification only when the host accepts resumption. Keep uncertain submissions deduplicated and respect newer user activity.
 4. Store typed notification events by authenticated Gent account with a stable event ID. Keep provider diagnostics and conversation content local. Desktop delivery and a future mobile receiver share the account event identity. Verify account isolation, duplicate handling, host-specific behavior and timer boundaries with fixtures.
+
+## Scheduled HTML updates
+
+A configuration administrator can give an existing scheduler access to a single published HTML dashboard. Use its publisher UUID as `BOARD` in every command. Read the current revision, then issue a grant in a private directory.
+
+```sh
+gent --json dashboard grant "$BOARD" --expected-revision 1 --out "$HOME/.gent-board/job.json"
+gent --json dashboard get "$BOARD" --grant "$HOME/.gent-board/job.json"
+gent --json dashboard update "$BOARD" --grant "$HOME/.gent-board/job.json" --expected-revision 2 --html-file report.html
+```
+
+Issuing or rotating a grant returns the new board revision. Give the job its grant file. It can read the document and replace its HTML while preserving the title and buttons. Pass the last revision to each write. After an interrupted update, retry the same document and revision. A revision conflict requires a fresh read. A repeated issue command with the same file uses the same credential.
+
+To rotate the credential, issue a grant to a fresh file. To revoke it, run `gent dashboard revoke "$BOARD" --expected-revision N` using the current revision. Deleting the board also invalidates the grant. Its old file cannot update a later board under the same chat.

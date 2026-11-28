@@ -683,6 +683,10 @@ pub enum ConfigurationEdit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerOp {
+    DashboardGrant {
+        agent: uuid::Uuid,
+        action: dashboard::GrantAdmin,
+    },
     /// Read owner-visible Gent usage without probing hosts or modifying state.
     Stats,
     /// Refresh peer usage and return the latest available cluster totals.
@@ -996,6 +1000,11 @@ pub enum PairingOp {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    DashboardDelegate {
+        agent: uuid::Uuid,
+        secret: String,
+        action: dashboard::GrantOp,
+    },
     Agent {
         credential: String,
         action: AgentOp,

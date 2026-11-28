@@ -7,6 +7,7 @@ mod build_info;
 mod chats;
 mod cluster;
 mod config_editor;
+mod dashboard;
 mod desktop;
 mod display;
 mod doctor;
@@ -108,6 +109,11 @@ enum Command {
     },
     /// Diagnose local setup without repairing state or running a model.
     Doctor(doctor::Options),
+    /// Authorize a scheduled publisher or use its board-scoped credential.
+    Dashboard {
+        #[command(subcommand)]
+        command: dashboard::Command,
+    },
     /// Refresh and show cluster message traffic, top sending chats, and Babysitter interventions.
     Stats,
     /// Show current relay synchronization progress and queued records.
@@ -1050,6 +1056,7 @@ async fn execute(cli: Cli) -> Result<()> {
                 "this daemon does not report sync progress; update Gent and restart its daemon",
             )?,
         Some(Command::Nodes) => node::connections(&home).await?,
+        Some(Command::Dashboard { command }) => dashboard::run(&home, command).await?,
         Some(Command::Stats) => refresh_stats(&home).await?,
         Some(Command::Files { command }) => {
             let action = match command.unwrap_or(FilesCommand::Status) {
