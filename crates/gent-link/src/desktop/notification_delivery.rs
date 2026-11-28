@@ -1,4 +1,4 @@
-//! One account inbox row at a time, delivered over the running GUI's private pipes.
+//! Deliver one banner at a time over the running GUI's private pipes.
 use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::{Value, json};

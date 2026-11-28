@@ -15,6 +15,7 @@ use tokio_tungstenite::{
     connect_async_with_config,
     tungstenite::{Message, client::IntoClientRequest, protocol::WebSocketConfig},
 };
+use uuid::Uuid;
 
 fn active(home: &Path) -> Result<Option<Saved>> {
     Ok(
@@ -48,8 +49,8 @@ async fn directory_name(home: &Path, op: OwnerOp, id: uuid::Uuid) -> String {
         .unwrap_or(id)
 }
 
-async fn display(home: &Path, destination: &Destination, notice: &Notice) -> Result<()> {
-    let (title, message) = match &notice.event {
+async fn details(home: &Path, notice: &Notice) -> (&'static str, String) {
+    match &notice.event {
         Event::GoalResumed { chat, reason, .. } => {
             let name = directory_name(home, OwnerOp::Agents, *chat).await;
             (
@@ -67,10 +68,19 @@ async fn display(home: &Path, destination: &Destination, notice: &Notice) -> Res
                 ),
             )
         }
-    };
+    }
+}
+
+async fn display(
+    _home: &Path,
+    destination: &Destination,
+    _id: Uuid,
+    title: &str,
+    message: String,
+) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        destination.display(notice.id, title, message).await
+        destination.display(_id, title, message).await
     }
     #[cfg(not(target_os = "macos"))]
     let mut command = {
@@ -79,7 +89,7 @@ async fn display(home: &Path, destination: &Destination, notice: &Notice) -> Res
         #[cfg(target_os = "linux")]
         c.arg(format!(
             "--hint=string:desktop-entry:{}",
-            crate::desktop::desktop_entry_id(home)
+            crate::desktop::desktop_entry_id(_home)
         ));
         c.arg("--icon")
             .arg(destination)
@@ -216,15 +226,63 @@ fn cursor_position(path: &Path, legacy: Option<&Path>) -> Result<u64> {
     Ok(old.max(read_cursor(path)?))
 }
 
+// The account inbox retains 512 rows and serves at most 64 per page.
+const PAGE_SIZE: usize = 64;
+const RETAINED_ROWS: usize = 512;
+const SUMMARY_THRESHOLD: usize = 3;
+
+fn summary(notices: &[(u64, Notice)]) -> (&'static str, String) {
+    let recoveries = notices
+        .iter()
+        .filter(|(_, notice)| matches!(notice.event, Event::GoalResumed { .. }))
+        .count();
+    let updates = notices.len() - recoveries;
+    let recovery_text = format!(
+        "{recoveries} Babysitter {}",
+        if recoveries == 1 {
+            "recovery"
+        } else {
+            "recoveries"
+        }
+    );
+    let update_text = format!(
+        "{updates} {} installed",
+        if updates == 1 { "update" } else { "updates" }
+    );
+    match (recoveries, updates) {
+        (0, _) => ("Gent updates", update_text),
+        (_, 0) => ("Gent Babysitter", recovery_text),
+        _ => ("Gent activity", format!("{recovery_text} · {update_text}")),
+    }
+}
+
+fn advance_cursor(path: &Path, sequence: u64) -> Result<()> {
+    let snapshot = Snapshot::read(path)?;
+    snapshot.private()?;
+    if snapshot
+        .text
+        .as_deref()
+        .unwrap_or("0")
+        .trim()
+        .parse::<u64>()?
+        < sequence
+    {
+        snapshot.write(&sequence.to_string())?;
+    }
+    Ok(())
+}
+
 async fn collect(home: &Path, login: &Saved, destination: &Destination) -> Result<()> {
     let (path, legacy) = cursor_paths(home, login)?;
+    let mut after = cursor_position(&path, legacy.as_deref())?;
+    let start = after;
     let url = account_endpoint(home, &login.service)?.join("v1/notifications")?;
     let client = client()?;
-    loop {
+    let mut notices = Vec::new();
+    for _ in 0..RETAINED_ROWS / PAGE_SIZE {
         if !still_signed_in(home, login)? {
             return Ok(());
         }
-        let mut after = cursor_position(&path, legacy.as_deref())?;
         let (status, value) = response(
             client
                 .get(url.clone())
@@ -234,25 +292,80 @@ async fn collect(home: &Path, login: &Saved, destination: &Destination) -> Resul
         .await?;
         let value = success(status, value)?;
         let rows = value.as_array().context("invalid inbox page")?;
-        ensure!(rows.len() <= 64, "oversized inbox page");
+        ensure!(rows.len() <= PAGE_SIZE, "oversized inbox page");
         for row in rows {
-            if !still_signed_in(home, login)? {
-                return Ok(());
-            }
             let seq = row["sequence"].as_u64().context("invalid inbox sequence")?;
             ensure!(seq > after, "invalid inbox order");
             if let Some(notice) = supported(&row["notice"])? {
-                display(home, destination, &notice).await?;
+                notices.push((seq, notice));
             }
-            let state = Snapshot::read(&path)?;
-            state.private()?;
-            state.write(&seq.to_string())?;
             after = seq;
         }
-        if rows.len() < 64 {
-            return Ok(());
+        if rows.len() < PAGE_SIZE {
+            break;
         }
     }
+
+    if after == start {
+        return Ok(());
+    }
+    let previous_end = read_cursor(&path.with_extension("summary-through"))?;
+    let remaining = if start < previous_end && previous_end < after {
+        let split = notices.partition_point(|(seq, _)| *seq <= previous_end);
+        deliver(
+            home,
+            login,
+            destination,
+            &path,
+            &notices[..split],
+            previous_end,
+        )
+        .await?;
+        &notices[split..]
+    } else {
+        &notices[..]
+    };
+    deliver(home, login, destination, &path, remaining, after).await
+}
+
+async fn deliver(
+    home: &Path,
+    login: &Saved,
+    destination: &Destination,
+    path: &Path,
+    notices: &[(u64, Notice)],
+    through: u64,
+) -> Result<()> {
+    if !still_signed_in(home, login)? {
+        return Ok(());
+    }
+    if let Some((_, last)) = notices
+        .last()
+        .filter(|_| notices.len() >= SUMMARY_THRESHOLD)
+    {
+        let (title, body) = summary(notices);
+        // Save the range before native submission. After a lost acknowledgment,
+        // reuse the same banner ID and handle newer arrivals separately.
+        advance_cursor(&path.with_extension("summary-through"), through)?;
+        display(home, destination, last.id, title, body).await?;
+    } else {
+        for (sequence, notice) in notices {
+            let (title, body) = details(home, notice).await;
+            if !still_signed_in(home, login)? {
+                return Ok(());
+            }
+            display(home, destination, notice.id, title, body).await?;
+            if !still_signed_in(home, login)? {
+                return Ok(());
+            }
+            advance_cursor(path, *sequence)?;
+        }
+    }
+    // Includes unsupported rows so a future event kind cannot stall a reader.
+    if still_signed_in(home, login)? {
+        advance_cursor(path, through)?;
+    }
+    Ok(())
 }
 
 async fn watch(home: &Path, login: &Saved, destination: &Destination) -> Result<()> {

@@ -71,7 +71,7 @@ The Git discovery/build backend is separate from publication and activation so a
 
 ## Desktop notifications
 
-Gent requests one native system notification after an automatic update has been installed and the new daemon has reported readiness. Unchanged versions, failed builds, rollbacks and manual updates do not generate an update notification.
+Gent adds an event to the account inbox after an automatic update has been installed and the new daemon has reported readiness. Unchanged versions, failed builds, rollbacks and manual updates do not generate an update notification.
 
 Gent Desktop uses its Inkling icon for update and goal-resumed notifications. On macOS, allow notifications from **Gent** when prompted. To change that choice later, open **Notifications** in System Settings and select **Gent**. On Linux, Gent passes its icon and desktop entry to `notify-send`. Banners require a graphical session and follow the desktop’s notification and Focus settings.
 
