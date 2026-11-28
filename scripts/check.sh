@@ -4,6 +4,7 @@ set -euo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 if [[ ${1:-} == --desktop-linux ]]; then
+    bash scripts/test_desktop_build_lock.sh
     work=$(mktemp -d)
     trap 'rm -rf -- "$work"' EXIT
     revision=$(git rev-parse HEAD)
