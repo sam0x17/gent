@@ -32,19 +32,21 @@ def wait_for(process, read, description, timeout=30):
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
-def find(role, text, *, exact=False):
+def find(role, text, *, exact=False, root=None, showing=True):
     def matches(item):
         if role is not None and item.getRole() != role:
             return False
         name = item.name or ""
         if not name and "Text" in item.get_interfaces():
             name = item.queryText().getText(0, -1)
-        return (name == text if exact else text in name) and item.getState().contains(pyatspi.STATE_SHOWING)
-    return pyatspi.findDescendant(pyatspi.Registry.getDesktop(0), matches)
+        return (name == text if exact else text in name) and (not showing or item.getState().contains(pyatspi.STATE_SHOWING))
+    return pyatspi.findDescendant(pyatspi.Registry.getDesktop(0) if root is None else root, matches)
 
 
-def click(process, role, text, *, exact=False):
-    item = wait_for(process, lambda: find(role, text, exact=exact), text)
+def click(process, role, text, *, exact=False, scroll=False):
+    item = wait_for(process, lambda: find(role, text, exact=exact, showing=not scroll), text)
+    if scroll:
+        item.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     if "Action" in item.get_interfaces() and item.queryAction().nActions and item.queryAction().doAction(0):
         return
     component = item.queryComponent()
@@ -92,19 +94,55 @@ def boards(process, cli, env, publisher, agent):
 
 
 def rename(process, cli, env, node, name):
-    click(process, pyatspi.ROLE_TABLE_CELL, node["id"], exact=True)
-    click(process, pyatspi.ROLE_PUSH_BUTTON, "Rename node")
+    def names():
+        rows = json.loads(subprocess.check_output([*cli, "--json", "nodes"], env=env))
+        return {row["id"]: row["name"] for row in rows}
+
+    before = names()
+    node_id = node["id"]
+    table = wait_for(process, lambda: find(pyatspi.ROLE_TABLE, "Cluster nodes", exact=True, showing=False), "Status node table")
+    # The UUID column can be outside the horizontal viewport. Activate the radio in its row.
+    cell = wait_for(process, lambda: find(pyatspi.ROLE_TABLE_CELL, node_id, root=table, exact=True, showing=False),
+                    "node ID in Status")
+    radio = pyatspi.findDescendant(cell.parent, lambda item: item.getRole() == pyatspi.ROLE_RADIO_BUTTON)
+    assert radio is not None, f"Missing selector for node {node_id}"
+    radio.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    assert radio.queryAction().doAction(0), f"Could not select node {node_id}"
+    wait_for(process, lambda: radio.getState().contains(pyatspi.STATE_CHECKED), "selected node radio")
+
+    def open_dialog():
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Rename node", scroll=True)
+        dialog = wait_for(process, lambda: find(pyatspi.ROLE_DIALOG, "Rename node", exact=True), "rename dialog")
+        wait_for(process, lambda: find(pyatspi.ROLE_PARAGRAPH, node_id, root=dialog),
+                 "rename dialog for " + node_id)
+        return dialog
+
+    open_dialog()
     click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True)
-    click(process, pyatspi.ROLE_PUSH_BUTTON, "Rename node")
-    entry = wait_for(process, lambda: find(pyatspi.ROLE_ENTRY, "New node name"), "rename field")
+    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, "Rename node", exact=True), "cancelled rename")
+    assert names() == before
+
+    dialog = open_dialog()
+    entry = wait_for(process, lambda: find(pyatspi.ROLE_ENTRY, "New node name", root=dialog), "rename field")
+    assert entry.queryText().getText(0, -1) == before[node_id]
+    # AT-SPI can activate a background window's controls; XTest sends typing to X11's focused window.
+    window, = subprocess.check_output(
+        ["xdotool", "search", "--onlyvisible", "--name", "^Gent Desktop$"], text=True).splitlines()
+    subprocess.run(["xdotool", "windowactivate", "--sync", window, "windowfocus", "--sync", window],
+                   check=True, timeout=5)
     assert entry.queryComponent().grabFocus()
+    wait_for(process, lambda: entry.getState().contains(pyatspi.STATE_FOCUSED), "focused rename field")
     subprocess.run(["xdotool", "key", "ctrl+a"], check=True)
     subprocess.run(["xdotool", "type", name], check=True)
-    click(process, pyatspi.ROLE_PUSH_BUTTON, "Rename", exact=True)
-    def renamed():
-        nodes = json.loads(subprocess.check_output([*cli, "--json", "nodes"], env=env))
-        return any(row["id"] == node["id"] and row["name"] == name for row in nodes)
-    wait_for(process, renamed, "confirmed rename to " + name)
+    # XTest queues keystrokes independently of WebKit's accessibility actions.
+    wait_for(process, lambda: entry.queryText().getText(0, -1) == name, "complete rename field: " + name)
+    subprocess.run(["xdotool", "key", "Return"], check=True)
+    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, "Rename node", exact=True), "submitted rename")
+    expected = {**before, node_id: name}
+    try:
+        wait_for(process, lambda: names() == expected, "confirmed rename to " + name)
+    except RuntimeError as error:
+        raise AssertionError(f"Expected node names {expected!r}, got {names()!r}") from error
 
 
 def first_run(cli, home, env):
