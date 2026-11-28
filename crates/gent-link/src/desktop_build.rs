@@ -113,6 +113,9 @@ pub fn build(source: &Path, work: &Path, target: &str, revision: &str) -> io::Re
     });
     let status = Command::new(cargo)
         .current_dir(&staged)
+        // Cargo locks intermediates separately from --target-dir. The updater
+        // already holds its own build directory lock while running this script.
+        .env("CARGO_BUILD_BUILD_DIR", &target_dir)
         .env("GENT_DESKTOP_BUILD_REVISION", revision)
         .args([
             "build",
