@@ -83,53 +83,39 @@ banner.submit(using: NotificationPermission(retry)) { duplicate.record($0) }
 precondition(duplicate.received == [true] && retry.request == nil)
 print("macOS notification authorization and acknowledgment fixture passed")
 
-// Exercise the tray's real message dispatch and asynchronous acceptance without
-// giving this test access to the user's notification center or account inbox.
-let desktop = Desktop(iconPath: CommandLine.arguments[2], openAtLaunch: false)
+// Drive the same native adapter as the Tauri presenter with a fake center.
 for status: UNAuthorizationStatus in [.notDetermined, .denied, .authorized, .provisional] {
     let center = Center(status)
-    desktop.useNotificationCenter(center)
-    desktop.prepareNotifications?()
+    NativeNotifications(center: center) { _ in preconditionFailure("unexpected startup reply") }.prepare()
     precondition(center.permissionRequests == (status == .notDetermined ? 1 : 0))
     precondition(center.request == nil)
 }
+var replies: [[String: Any]] = []
+func checkReply(_ index: Int, _ accepted: Bool) {
+    let expected: [String: Any] = ["op": "notification_result",
+                                   "attempt": banner.attempt.uuidString.lowercased(), "accepted": accepted]
+    let deadline = Date(timeIntervalSinceNow: 2)
+    while replies.count <= index && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+    precondition(replies.count == index + 1 && NSDictionary(dictionary: replies[index]).isEqual(to: expected))
+}
 let firstLaunch = Center(.notDetermined)
-var launchReplies: [Bool] = []
-desktop.useNotificationCenter(firstLaunch) { _, accepted in launchReplies.append(accepted) }
-desktop.prepareNotifications?()
-precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil && launchReplies.isEmpty)
-let arriving = ["notification": ["id": id.uuidString, "attempt": banner.attempt.uuidString,
-                                 "title": banner.title, "body": banner.body]]
-desktop.receive(arriving)
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-precondition(firstLaunch.permissionRequests == 1 && launchReplies == [false] && firstLaunch.request == nil)
+let adapter = NativeNotifications(center: firstLaunch) { replies.append($0) }
+adapter.prepare()
+precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil && replies.isEmpty)
+adapter.receive(banner)
+checkReply(0, false)
+precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil)
 firstLaunch.status = .authorized
 firstLaunch.permission!(true, nil)
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-precondition(launchReplies == [false] && firstLaunch.request == nil)
-desktop.prepareNotifications?()
-desktop.receive(arriving)
+adapter.prepare()
+adapter.receive(banner)
 precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request?.identifier == id.uuidString.lowercased())
-print("First GUI launch asks before any notice, respects existing choices, and shares an outstanding prompt")
-let trayCenter = Center(.authorized)
-var replies: [(UUID, Bool)] = []
-desktop.useNotificationCenter(trayCenter) { replies.append(($0, $1)) }
-let attempt = UUID()
-let body = "A \"quoted\" chat resumed.\n✓"
-let fields = ["notification": ["id": id.uuidString, "attempt": attempt.uuidString,
-                               "title": "Gent updated", "body": body]]
-desktop.receive(fields)
-precondition(trayCenter.request?.identifier == id.uuidString.lowercased() && trayCenter.request?.content.body == body && replies.isEmpty)
-trayCenter.added!(nil)
-let deadline = Date(timeIntervalSinceNow: 2)
-while replies.isEmpty && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
-precondition(replies.count == 1 && replies[0].0 == attempt && replies[0].1)
-precondition(desktop.lastRead == .distantPast && desktop.window == nil)
-desktop.useNotificationCenter(nil) { replies.append(($0, $1)) }
-desktop.receive(fields)
-RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-precondition(replies.count == 2 && replies[1].0 == attempt && !replies[1].1)
-print("Tray JSON dispatch acknowledges only the native result and leaves the window closed")
+precondition(firstLaunch.request?.content.body == banner.body && replies.count == 1)
+firstLaunch.added!(nil)
+checkReply(1, true)
+NativeNotifications(center: nil) { replies.append($0) }.receive(banner)
+checkReply(2, false)
+print("Native adapter shares the outstanding permission request and acknowledges each actual submission result")
 
 // Compare decoded pixels since iconutil may re-encode PNG data in an ICNS.
 func pixels(_ image: CGImage) -> Data {

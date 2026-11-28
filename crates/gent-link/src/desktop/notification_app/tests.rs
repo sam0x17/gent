@@ -79,8 +79,8 @@ printf '%s\n' "$@" > "$0.tmp" && /bin/mv "$0.tmp" "$0.args"
             "-swift-version",
             "5",
             "-warnings-as-errors",
-            "src/desktop/Launcher.swift",
-            "../../scripts/desktop-macos/launcher/main.swift",
+            "src/desktop/tauri/native/Launcher.swift",
+            "../../scripts/notifications-macos/launcher/main.swift",
             "-o",
         ])
         .arg(&fixture)
@@ -141,6 +141,15 @@ fn passive_upgrade_repairs_the_legacy_bundle_after_quit_or_with_a_manual_present
         assert_eq!(
             fs::read(&executable).unwrap(),
             bundled!("MacOS/GentDesktop").1
+        );
+        let revision = std::process::Command::new(&executable)
+            .arg("--gent-revision")
+            .output()
+            .unwrap();
+        assert!(revision.status.success());
+        assert_eq!(
+            String::from_utf8(revision.stdout).unwrap().trim(),
+            env!("GENT_COMMIT")
         );
         let record = user.join(LAUNCHER);
         let binding: Launcher = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
@@ -265,11 +274,7 @@ fn native_notification_center_fixture() {
             "-swift-version",
             "5",
             "-warnings-as-errors",
-            "src/desktop/macos.swift",
-            "src/desktop/macos_tabs.swift",
-            "src/desktop/management.swift",
-            "src/desktop/dashboard.swift",
-            "src/desktop/notifications/Delivery.swift",
+            "src/desktop/tauri/native/Delivery.swift",
             "../../scripts/notifications-macos/main.swift",
             "-o",
         ])

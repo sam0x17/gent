@@ -32,6 +32,7 @@ struct Banner: Decodable {
     let attempt: UUID
     let title: String
     let body: String
+    var diagnose: Bool? = nil
 
     func submit(using permission: NotificationPermission, trace: @escaping Trace = { _, _, _ in },
                 accepted: @escaping @Sendable (Bool) -> Void) {
@@ -118,38 +119,40 @@ extension UNUserNotificationCenter: NotificationCenterClient {
     }
 }
 
-// The GUI receives only display data. Reply on the main queue alongside other
-// supervisor messages, after the native center completes this particular attempt.
-extension Desktop {
-    func useNotificationCenter(_ center: NotificationCenterClient?,
-                               reply: @escaping (UUID, Bool) -> Void = { attempt, accepted in
-                                   sendPage("notification_result", ["attempt": attempt.uuidString.lowercased(),
-                                                                    "accepted": accepted])
-                               }) {
-        let permission = center.map(NotificationPermission.init)
-        prepareNotifications = { permission?.check() }
-        deliverNotification = { fields in
-            guard let bytes = try? JSONSerialization.data(withJSONObject: fields),
-                  let banner = try? JSONDecoder().decode(Banner.self, from: bytes) else { return }
-            let diagnosing = fields["diagnose"] as? Bool == true
-            let trace: Banner.Trace = { stage, status, error in
-                guard diagnosing else { return }
-                // Only fixed labels and integer error codes cross the diagnostic
-                // boundary. NSError descriptions/userInfo can contain filesystem paths.
-                DispatchQueue.main.async {
-                    var data = Banner.diagnostic(stage, status: status, error: error)
-                    data["attempt"] = banner.attempt.uuidString.lowercased()
-                    sendPage("notification_diagnostic", data)
-                }
-            }
-            guard let permission = permission else {
-                trace("registration_unavailable", nil, nil)
-                DispatchQueue.main.async { reply(banner.attempt, false) }
-                return
-            }
-            banner.submit(using: permission, trace: trace) { accepted in
-                DispatchQueue.main.async { reply(banner.attempt, accepted) }
+// The supervisor advances the inbox cursor only after this attempt's native reply.
+final class NativeNotifications {
+    typealias Send = ([String: Any]) -> Void
+    private let permission: NotificationPermission?
+    private let send: Send
+
+    init(center: NotificationCenterClient?, send: @escaping Send) {
+        self.permission = center.map(NotificationPermission.init)
+        self.send = send
+    }
+
+    func prepare() { permission?.check() }
+
+    func receive(_ banner: Banner) {
+        let attempt = banner.attempt.uuidString.lowercased()
+        let trace: Banner.Trace = { [send] stage, status, error in
+            guard banner.diagnose == true else { return }
+            DispatchQueue.main.async {
+                var fields = Banner.diagnostic(stage, status: status, error: error)
+                fields["op"] = "notification_diagnostic"
+                fields["attempt"] = attempt
+                send(fields)
             }
         }
+        let reply: @Sendable (Bool) -> Void = { [send] accepted in
+            DispatchQueue.main.async {
+                send(["op":"notification_result", "attempt":attempt, "accepted":accepted])
+            }
+        }
+        guard let permission else {
+            trace("registration_unavailable", nil, nil)
+            reply(false)
+            return
+        }
+        banner.submit(using: permission, trace: trace, accepted: reply)
     }
 }

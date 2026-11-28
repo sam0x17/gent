@@ -1,3 +1,6 @@
+#[path = "src/desktop_build.rs"]
+mod desktop_build;
+
 use std::{
     env, fs,
     path::{Path, PathBuf},
@@ -43,65 +46,48 @@ fn bootstrap_commit(root: &Path, head: Option<&str>) -> Option<String> {
     .then(|| pin.to_owned())
 }
 
-fn build_desktop() {
-    let source = "src/desktop/macos.swift";
-    let main = "src/desktop/main.swift";
-    let launcher = "src/desktop/Launcher.swift";
-    println!("cargo:rerun-if-changed={launcher}");
-    let dashboard = "src/desktop/dashboard.swift";
-    println!("cargo:rerun-if-changed={dashboard}");
-    let tabs = "src/desktop/macos_tabs.swift";
-    let management = "src/desktop/management.swift";
-    println!("cargo:rerun-if-changed={management}");
-    println!("cargo:rerun-if-changed={tabs}");
-    println!("cargo:rerun-if-changed={source}");
-    println!("cargo:rerun-if-changed={main}");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
-        return;
-    }
-    let arch = match env::var("CARGO_CFG_TARGET_ARCH").as_deref() {
-        Ok("aarch64") => "arm64",
-        Ok("x86_64") => "x86_64",
-        _ => panic!("unsupported macOS architecture"),
-    };
+fn build_desktop(revision: &str) {
+    let source = Path::new("src/desktop/tauri");
+    println!("cargo:rerun-if-changed={}", source.display());
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
-    let target = format!("{arch}-apple-macos11.0");
-    build_app(
-        &out,
-        &target,
-        &[
-            source,
-            tabs,
-            management,
-            dashboard,
-            "src/desktop/notifications/Delivery.swift",
-            launcher,
-            main,
-        ],
-    );
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("macos") => {
+            let binary = desktop_build::build(
+                source,
+                &out.join("desktop-build"),
+                &env::var("TARGET").unwrap(),
+                revision,
+            )
+            .expect("building the macOS Gent Desktop companion");
+            build_app(&out, &binary);
+        }
+        Ok("linux") => {
+            // Source installs can rebuild the exact companion after the Cargo cache is gone.
+            // Merely building the CLI must not invoke Tauri or require desktop headers.
+            let files = desktop_build::sources(source).expect("enumerating desktop sources");
+            let mut table = String::from("&[\n");
+            let mut total = 0;
+            for file in &files {
+                let path = source.join(file).canonicalize().unwrap();
+                total += fs::metadata(&path).unwrap().len();
+                assert!(
+                    files.len() <= 4096 && total <= 64 * 1024 * 1024,
+                    "desktop source bundle exceeds its limit"
+                );
+                table.push_str(&format!(
+                    "({:?}, include_bytes!({:?}) as &[u8]),\n",
+                    file.to_str().unwrap(),
+                    path.to_str().unwrap()
+                ));
+            }
+            table.push_str("]\n");
+            fs::write(out.join("gent_desktop_sources.rs"), table).unwrap();
+        }
+        _ => {}
+    }
 }
 
-fn swiftc(target: &str, sources: &[&str], output: &Path) {
-    let ok = Command::new("xcrun")
-        .args([
-            "--sdk",
-            "macosx",
-            "swiftc",
-            "-swift-version",
-            "5",
-            "-O",
-            "-target",
-            target,
-        ])
-        .args(sources)
-        .arg("-o")
-        .arg(output)
-        .status()
-        .expect("building Gent Desktop requires the Xcode command line tools");
-    assert!(ok.success(), "could not compile {}", output.display());
-}
-
-fn build_app(out: &Path, target: &str, sources: &[&str]) {
+fn build_app(out: &Path, binary: &Path) {
     let app = out.join("Gent.app");
     if app.exists() {
         fs::remove_dir_all(&app).unwrap();
@@ -114,7 +100,7 @@ fn build_app(out: &Path, target: &str, sources: &[&str]) {
     let src = "src/desktop/notifications";
     println!("cargo:rerun-if-changed={src}");
     fs::copy(format!("{src}/Info.plist"), contents.join("Info.plist")).unwrap();
-    swiftc(target, sources, &bin.join("GentDesktop"));
+    fs::copy(binary, bin.join("GentDesktop")).expect("copy Tauri executable into the app bundle");
 
     let iconset = out.join("Inkling.iconset");
     fs::create_dir_all(&iconset).unwrap();
@@ -213,7 +199,6 @@ fn registry_build(manifest: &Path) -> Option<(String, bool)> {
 }
 
 fn main() {
-    build_desktop();
     let manifest = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap())
         .canonicalize()
         .unwrap();
@@ -223,6 +208,7 @@ fn main() {
     } else {
         registry_build(&manifest).map_or((None, true), |(sha, dirty)| (Some(sha), dirty))
     };
+    build_desktop(commit.as_deref().unwrap_or("unknown"));
     println!(
         "cargo:rustc-env=GENT_COMMIT={}",
         commit.as_deref().unwrap_or("unknown")
