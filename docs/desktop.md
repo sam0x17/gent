@@ -46,7 +46,7 @@ A foreground Codex turn started by a recorded `codex_tui.send_message_to_thread`
 
 Installing the daemon registers the companion for graphical login. Existing managed installations register it when the upgraded daemon starts. Linux uses an XDG autostart entry and application launcher. On macOS the Aqua LaunchAgent starts the supervisor. The supervisor installs its signed menu-bar app at `~/Applications/Gent.app` and opens that bundle through Launch Services. You can open Gent from Spotlight or Finder, even after quitting the menu-bar app. It uses the Gent executable and node home that last started the app. A headless session can run the daemon without loading a GUI.
 
-Gent Desktop shows account notifications under the name **Gent**. On macOS, Gent Desktop asks for notification permission the first time it starts in your graphical session, including when it starts in the menu bar. Choose **Allow** to receive notifications. macOS remembers your choice across launches. If you previously declined, open **System Settings → Notifications → Gent** and turn on **Allow Notifications**.
+Gent Desktop shows account notifications under the name **Gent**. When three or more pending notices arrive together, including after waking a laptop, Desktop shows one banner with the number of Babysitter recoveries and installed updates. One or two notices keep their individual details. On macOS, Gent Desktop asks for notification permission the first time it starts in your graphical session, including when it starts in the menu bar. Choose **Allow** to receive notifications. macOS remembers your choice across launches. If you previously declined, open **System Settings → Notifications → Gent** and turn on **Allow Notifications**.
 
 | Command | Effect |
 | --- | --- |
