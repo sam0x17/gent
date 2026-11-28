@@ -1,4 +1,5 @@
 """Pair disposable local fixtures over stdio, including a hosted node."""
+from pathlib import Path
 import json
 import socket
 import subprocess
@@ -7,7 +8,7 @@ import uuid
 
 def enroll_fixture_nodes(binary, home, created, env):
     """Enroll two peers over local stdio and activate a signed host mapping for one."""
-    shim = home.parent / "pairing"
+    shim = Path(env["HOME"]) / "pairing"
     shim.mkdir()
     ssh = shim / "ssh"
     ssh.write_text('#!/bin/sh\nexec "$FIXTURE_GENT" --home "$FIXTURE_OWNER" cluster pairing-serve\n')

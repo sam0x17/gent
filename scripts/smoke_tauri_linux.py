@@ -57,12 +57,15 @@ def click(process, role, text, *, exact=False):
 def boards(process, cli, env, publisher, agent):
     title = "Tauri proof board"
     def publish(revision, heading):
-        html = f"<!doctype html><html><body><h1>{heading}</h1></body></html>"
+        # The heading appears only when the authored frame runs its own script
+        # without access to the desktop bridge or WebRTC.
+        html = ("<!doctype html><html><body><h1 id='result'>Waiting</h1><script>"
+                "if (typeof window.gent === 'undefined' && typeof RTCPeerConnection === 'undefined') "
+                f"document.getElementById('result').textContent = {json.dumps(heading)};"
+                "</script></body></html>")
         result = publisher.call("gent_dashboard_publish", {
             "expected_revision":revision, "title":title, "html":html})[0]
         assert result["revision"] == revision + 1 and result["agent"] == agent["id"]
-        if revision == 0:
-            click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
         wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading), heading, timeout=45)
     click(process, pyatspi.ROLE_PAGE_TAB, "Dashboard")
     wait_for(process, lambda: find(None, "No chats have published a dashboard."), "empty dashboard")
@@ -83,7 +86,6 @@ def boards(process, cli, env, publisher, agent):
     click(process, pyatspi.ROLE_PUSH_BUTTON, title + " · " + agent["name"])
     wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Second observed result"), "restored document")
     assert publisher.call("gent_dashboard_delete", {"expected_revision":2})[0]["revision"] == 3
-    click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
     wait_for(process, lambda: find(None, "No chats have published a dashboard."), "last board deleted", timeout=45)
     assert publisher.call("gent_dashboard_get")[0] == {"revision":3, "board":None}
     assert publisher.call("gent_inbox")[0] == []
@@ -123,22 +125,25 @@ def first_run(cli, home, env):
         stop(process)
 
 
-def run(binary, presenter, scratch):
-    home = scratch / "node"
+def run(binary, presenter, scratch, state):
+    home = state / "node"
     env = dict(os.environ, HOME=str(scratch), XDG_CONFIG_HOME=str(scratch / "config"),
                XDG_CACHE_HOME=str(scratch / "cache"), XDG_DATA_HOME=str(scratch / "data"),
                XDG_STATE_HOME=str(scratch / "state"), GTK_MODULES="gail:atk-bridge",
                HTTP_PROXY="http://127.0.0.1:1", HTTPS_PROXY="http://127.0.0.1:1",
                NO_PROXY="localhost,127.0.0.1", LIBGL_ALWAYS_SOFTWARE="1",
                MESA_SHADER_CACHE_DISABLE="true")
-    install = scratch / "bin"
-    install.mkdir()
-    # A Cargo installation has a real executable; /proc/self/exe resolves symlinks.
-    for path, name in [(binary, "gent"), (presenter, "gent-desktop")]:
-        try:
-            os.link(path, install / name)
-        except OSError:
-            shutil.copy2(path, install / name)
+    if presenter == binary.with_name("gent-desktop") and binary.name == "gent":
+        install = binary.parent
+    else:
+        install = scratch / "bin"
+        install.mkdir()
+        # A Cargo installation has a real executable; /proc/self/exe resolves symlinks.
+        for path, name in [(binary, "gent"), (presenter, "gent-desktop")]:
+            try:
+                os.link(path, install / name)
+            except OSError:
+                shutil.copy2(path, install / name)
     cli = [install / "gent", "--home", home]
     revision = json.loads(subprocess.check_output([*cli, "--json", "version"], env=env))["commit"]
     assert subprocess.check_output([install / "gent-desktop", "--gent-revision"], env=env,
@@ -232,5 +237,6 @@ if __name__ == "__main__":
     parser.add_argument("gent", type=Path)
     parser.add_argument("presenter", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="gent-tauri-smoke-") as scratch:
-        run(args.gent.resolve(), args.presenter.resolve(), Path(scratch))
+    with (tempfile.TemporaryDirectory(prefix="gent-tauri-smoke-") as scratch,
+          tempfile.TemporaryDirectory(prefix="gent-nodes-", dir="/dev/shm") as state):
+        run(args.gent.resolve(), args.presenter.resolve(), Path(scratch), Path(state))
