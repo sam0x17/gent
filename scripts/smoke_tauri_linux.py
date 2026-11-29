@@ -20,7 +20,31 @@ from desktop_tray_fixture import TrayHost
 from mcp_client import Client
 
 
-def boards(process, cli, env, publisher, agent):
+def restore_offline(process, home, choice_name):
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard")
+    summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True), "last hidden board")
+    # Disconnect the disposable daemon while the presenter still has the board in its last snapshot.
+    endpoint = home / "daemon.sock"
+    offline = endpoint.with_suffix(".offline")
+    endpoint.rename(offline)
+    try:
+        click(process, pyatspi.ROLE_PAGE_TAB, "About")
+        click(process, pyatspi.ROLE_PAGE_TAB, "Dashboard")
+        wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Retry loading dashboards"), "offline dashboard read")
+        assert summary.queryComponent().grabFocus()
+        subprocess.run(["xdotool", "key", "Return", "Tab"], check=True)
+        choice = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, choice_name), "offline restore choice")
+        assert choice.getState().contains(pyatspi.STATE_FOCUSED)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        update = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update"), "restored offline board")
+        assert not update.getState().contains(pyatspi.STATE_ENABLED)
+        tab = find(pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True)
+        wait_for(process, lambda: tab.getState().contains(pyatspi.STATE_FOCUSED), "offline restore focused Dashboard", timeout=5)
+    finally:
+        offline.rename(endpoint)
+
+
+def boards(process, cli, home, env, publisher, agent):
     title = "Tauri proof board"
     def publish(revision, heading):
         # The heading appears only when the authored frame runs its own script
@@ -69,6 +93,7 @@ def boards(process, cli, env, publisher, agent):
     wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Second observed result"), "restored document")
     update = find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update", exact=True)
     assert update.getState().contains(pyatspi.STATE_FOCUSED)
+    restore_offline(process, home, title + " · " + agent["name"])
     assert publisher.call("gent_dashboard_delete", {"expected_revision":2})[0]["revision"] == 3
     wait_for(process, lambda: find(None, "No chats have published a dashboard."), "last board deleted", timeout=45)
     assert publisher.call("gent_dashboard_get")[0] == {"revision":3, "board":None}
@@ -156,7 +181,7 @@ def stop(process):
 def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
-        boards(process, cli, env, publisher, agent)
+        boards(process, cli, home, env, publisher, agent)
         click(process, pyatspi.ROLE_PAGE_TAB, "Status")
         exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")

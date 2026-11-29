@@ -204,7 +204,10 @@ window.gentDashboards = (() => {
     if (restore.hidden) restore.open = false;
     if (focused && (restore.hidden || focused !== document.activeElement)) {
       if (!restore.hidden) (focused.isConnected ? focused : label).focus();
-      else (cards.get(focused.dataset.agent)?.update || document.getElementById("tab-dashboard")).focus();
+      else {
+        const update = cards.get(focused.dataset.agent)?.update;
+        (update && !update.disabled ? update : document.getElementById("tab-dashboard")).focus();
+      }
     }
   }
 
