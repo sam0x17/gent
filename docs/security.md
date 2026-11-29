@@ -42,7 +42,7 @@ only after its queued data has drained or an explicit migration has handled it.
 
 [Node connectivity](node-presence.md) uses encrypted challenge/reply events on those streams. Only a timely reply to the persisted outstanding challenge refreshes reachability. This owner diagnostic grants no authority, exposes no chat inventory, and never wakes a host. The central relay still observes traffic timing and size. Older pre-release readers stall on the new event until upgraded; authenticated buffered records remain available for recovery.
 
-[Chat renaming](providers.md#rename-a-chat) changes only the authenticated registration's label, or a local registration selected by its hosting node's owner. It requires current node authority, an active registration and the expected generation. Queueing the existing encrypted registration update shares the label/generation transaction. A stale retry cannot undo later changes. Renaming cannot grant permissions or replace the authenticated binding. The final valid registration generation is reserved for revocation.
+A chat can rename its own registration. The local owner can rename a registration hosted on that machine. Remote rename requires cluster administration. The carrier binds the encrypted management connection to an enrolled node, checks its current authority, and verifies the chat UUID and expected generation before editing. The caller keeps its owner credential on its own machine. The host commits the label and generation with the registration announcement. Stale retries preserve later changes, and the final valid generation is reserved for revocation. [Chat renaming](providers.md#rename-a-chat)
 
 ## Trust boundary
 

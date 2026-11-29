@@ -38,7 +38,7 @@ ambiguous result with candidates. Resolving never sends a message or starts a
 model. The CLI uses local owner access; MCP `gent_resolve` first filters by the
 calling chat's enumeration permissions. See [activity metadata](discovery.md#conversation-activity).
 
-`gent chat show ID` also reports the registration generation. Use `gent chat rename ID NAME` on the hosting node to change its Gent label while preserving identity and permissions. `--expect-generation N` compares with a previous observation; without it, the CLI reads the generation before committing. See [chat renaming](providers.md#rename-a-chat) for concurrent edits, retries and the equivalent MCP tool.
+`gent chat show ID` also reports the registration generation. Use `gent chat rename ID NAME --expect-generation N` to change the label you inspected. Omitting the flag makes the CLI read the generation before submitting. On Pro, a cluster owner or delegated administrator can submit a rename from another enrolled machine. A remote request returns its ID and state. Check `gent --json chats` on the requesting machine for the latest `rename_request`, or refresh Chats in Desktop. [Chat renaming and retries](providers.md#rename-a-chat)
 
 Use `--json` for scripts and structured output. It preserves the existing response fields and values, including original labels. Human output escapes terminal controls, line separators and bidirectional formatting characters in labels. A paired link or an active registration does not prove that a remote daemon or host is currently running; the readable views keep those limits visible. Selecting `--home` or `--cluster` applies equally to human and JSON output.
 

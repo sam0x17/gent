@@ -22,7 +22,9 @@ When the gallery is empty or every board is hidden, Desktop shows an example das
 
 **Chats** lists active registrations, including chats on offline nodes. Choose **Show inactive chats** to include retained retired or revoked registrations. Chats that have sent or received a Gent message appear first, newest Gent message first. Other chats follow by their latest known user or assistant message. Within each group, undated chats come last. Ties sort by name and then chat ID. Filter by name, node, provider, registration state or ID. Open the tab or choose **Refresh** to read the directory from the local daemon.
 
-In **Chats**, use a row’s **⋯** menu to rename the chat when available. To unregister it, click **×** on its row. The confirmation identifies the chat and its ID. Revocation disables its Gent registration and preserves the conversation in the provider app. A remote host handles the request over its authenticated node link and publishes the updated registration. Remote unregistration requires node protocol 8 on the host and carrier.
+In **Chats**, open a row’s **⋯** menu to rename the chat. On Pro, cluster owners and delegated administrators can also rename chats on a compatible remote host. While a rename is queued, the row shows the last published name. Refresh Chats to check the outcome.
+
+To unregister a chat, click **×** on its row. The confirmation identifies the chat and its ID. Revocation disables its Gent registration and preserves the conversation in the provider app. A remote host handles the request over its authenticated node link and publishes the updated registration. Remote unregistration requires node protocol 8 on the host and carrier.
 
 **Stats** opens with cached cluster totals, top sending chats and per-node counts. Click **Refresh** or run `gent stats` to ask peers for their latest counters. Each report includes its observation time. Nodes that have yet to report appear without counts. [Counting and coverage](cli.md#stats)
 

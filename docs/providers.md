@@ -37,7 +37,7 @@ uv run --with websockets python scripts/prove_chat_names.py \
 
 A chat can change its own Gent display name through `gent_rename`. First read `gent_identity`, then pass the new `name` and its returned `registration_generation` as `expected_generation`. The authenticated connection selects the chat; this tool accepts no target chat ID, node or provider override. Names remain nonempty labels of at most 128 UTF-8 bytes, without control characters.
 
-The local owner can inspect and rename a chat on its hosting node:
+An owner can inspect a registration and rename it by UUID. On Pro, the cluster owner or a delegated administrator can also do this from another enrolled machine.
 
 ```sh
 gent chat show CHAT_UUID
@@ -45,11 +45,20 @@ gent chat rename CHAT_UUID 'Build coordinator'
 gent chat rename CHAT_UUID 'Release coordinator' --expect-generation 2
 ```
 
-Without `--expect-generation`, the CLI reads the current generation and compares it when committing. A concurrent change causes an error rather than being overwritten. For an uncertain result, reuse the same name and expected generation. A retry succeeds without another update if the requested name is already at exactly the next generation; intervening changes require another inspection and decision. Setting the current name at its current generation neither increments it nor queues another announcement. Revoked chats and stale or removed nodes cannot rename, including through an old successful request.
+Without `--expect-generation`, the CLI reads the current generation before submitting the edit. A concurrent rename preserves the newer name. Repeating the current name at its current generation leaves the generation unchanged. Revoked registrations cannot be renamed.
+
+For remote renames, both machines must support Gent 0.2.4’s management protocol. The requesting machine queues the intent locally for up to 24 hours. The hosting machine needs a reachable native direct connection to execute it. Check the latest request on the requesting machine with `gent --json chats` or refresh Chats in Desktop.
+
+- **Queued** means the host’s decision is pending. The directory continues to show the last published name.
+- **Applied** means the host confirmed this request. The UUID and generation identify the registration even if it was renamed again later.
+- **Rejected** means the edit was declined or could not be sent. Inspect the registration and resolve the reason before submitting again.
+- **Unconfirmed** means the request may have reached the host. Inspect the name and generation. Within the retry window, submitting the same name and expected generation can recover the original receipt from the same carrier.
+
+A hosted chat’s carrier must commit its checkpoint before confirming a staged rename. If the signed cluster checkpoint changes, refresh the directory. A pending request stays pinned to its original carrier.
 
 Renaming preserves the chat ID, credential, provider label, node binding, permissions, relay selections and queued messages/files. It changes the Gent label only; the host's conversation title is separate. Repeating `gent_register` after a reconnect preserves the current name. Names need not be unique, so continue routing by the IDs returned from discovery.
 
-Name and generation changes commit with encrypted registration publication. A queue or storage failure rolls back the rename. An invalid or obsolete legacy binding also refuses the edit; renaming cannot repair registration provenance. Connected peers receive the update through the existing registration stream; offline peers catch up later. Older embedded registrations cannot roll the name back. Owner inspection includes `registration_generation`, which can be cached for a remote node; rename on that node or through that chat's own MCP connection. This does not grant one chat permission to rename another or add a remote owner-administration route.
+The hosting node commits its name and generation change with the encrypted registration announcement. A queue or storage failure rolls the transaction back. The host also verifies the registration’s provenance. Connected peers receive the update through the existing registration stream. Offline peers catch up later, and older registrations cannot overwrite a newer generation.
 
 A shared provider login or MCP connection may serve multiple conversations. The implementation must prove per-conversation isolation using host session metadata or explicit pairing with credentials scoped to the registration. Keep credentials and cryptographic keys outside model-visible tool results. If a host cannot distinguish conversations reliably, record the limitation rather than merging them or allowing one to impersonate another.
 

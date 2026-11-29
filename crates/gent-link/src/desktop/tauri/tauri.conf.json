@@ -1,7 +1,7 @@
 {
   "productName": "Gent",
   "identifier": "link.gent.notifications",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "build": { "frontendDist": "ui" },
   "app": {
     "windows": [],

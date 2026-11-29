@@ -411,7 +411,7 @@ enum AgentCommand {
         #[arg(value_name = "CHAT_ID")]
         agent: String,
     },
-    /// Rename a chat on this node without changing its identity or permissions.
+    /// Rename a chat locally or request the change on its hosting node.
     Rename {
         #[arg(value_name = "CHAT_ID")]
         agent: String,
