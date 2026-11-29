@@ -1,13 +1,14 @@
 body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 #dashboard-content {
-  min-width: 0; height: 100%; padding: 6px; display: flex; flex-direction: column;
+  --board-gutter: clamp(10px, 2vw, 16px);
+  min-width: 0; height: 100%; padding: var(--board-gutter); display: flex; flex-direction: column;
 }
 .board-bay {
   flex: 1; min-height: 0; overflow: auto; container-type: size;
   --restore-row: 34px; --restore-gap: 6px;
 }
 .board-list {
-  display: grid; gap: 8px;
+  display: grid; gap: var(--board-gutter);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 47rem), 1fr));
   /* Each row fills the bay even when the disclosure below it is open. */
   grid-auto-rows: 100cqh;
@@ -49,7 +50,6 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-restore button { max-width: 100%; overflow-wrap: anywhere }
 .board-actions:not(:empty) { padding: 4px 8px; border-top: 1px solid var(--border); max-height: 22vh; overflow-y: auto }
 @media (max-width: 500px) {
-  #dashboard-content { padding: 3px }
   .board-heading { display: block }
   .board-bar { padding-left: 7px }
 }
