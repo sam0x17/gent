@@ -66,7 +66,13 @@ impl StoreSession<'_> {
         self.state
             .authorize_node(origin, &member.signing_key, self.timestamp as u64)?;
         ensure!(
-            member.can_configure || self.configuration_writer().is_ok_and(|id| id == origin),
+            member.can_configure
+                || if origin == self.identity.node.id() {
+                    // The founder has no configuration-stream grant addressed to itself.
+                    self.identity.signing_owner(self.db).is_ok()
+                } else {
+                    self.configuration_writer().is_ok_and(|id| id == origin)
+                },
             "remote unregistration requires cluster administration"
         );
         Ok(())

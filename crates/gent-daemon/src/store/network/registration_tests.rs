@@ -548,6 +548,32 @@ async fn invalid_saved_legacy_provenance_cannot_publish_a_rename() {
 }
 
 #[tokio::test]
+async fn founder_unregisters_remote_chat_without_a_delegated_role() -> Result<()> {
+    let mut pair = Pair::new().await;
+    super::directory_push_tests::negotiate(&mut pair);
+    let founder = pair.stores[0].identity.node.id().to_owned();
+    for store in &pair.stores {
+        let state = store.identity.state(&store.db)?;
+        assert!(!state.state().nodes[&founder].can_configure);
+        let session = store.network_session(&store.db, state);
+        if store.identity.node.id() == founder {
+            assert!(session.configuration_writer().is_err());
+        } else {
+            assert_eq!(session.configuration_writer()?, founder);
+        }
+    }
+    let action = OwnerOp::Revoke {
+        agent_id: pair.agents[1].clone(),
+    };
+    assert_eq!(pair.owner(0, action.clone())?["state"], "queued");
+    assert_eq!(details(&mut pair, 1, 1)["revoked"], false);
+    pair.pump();
+    assert_eq!(details(&mut pair, 1, 1)["revoked"], true);
+    assert_eq!(pair.owner(0, action)?["revoked"], true);
+    Ok(())
+}
+
+#[tokio::test]
 async fn remote_unregistration_requires_admin_and_converges_after_restart() {
     let mut pair = Pair::new().await;
     super::directory_push_tests::negotiate(&mut pair);

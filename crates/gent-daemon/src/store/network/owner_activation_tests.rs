@@ -223,6 +223,18 @@ async fn live_activation_adopts_a_lost_decision_and_completes_pending_edits_with
             .signing_owner(&pair.stores[0].db)
             .is_err()
     );
+    // An epoch-zero grant cannot authorize the former founder after handoff.
+    let retired = pair.stores[0].identity.node.id();
+    for store in &pair.stores {
+        let state = store.identity.state(&store.db).unwrap();
+        assert!(!state.state().nodes[retired].can_configure);
+        assert!(
+            store
+                .network_session(&store.db, state)
+                .authorize_remote_unregister(retired)
+                .is_err()
+        );
+    }
     pair.stores[0].require_service_setup_role(true).unwrap();
     pair.stores[1].require_service_setup_role(false).unwrap();
     assert_eq!(
