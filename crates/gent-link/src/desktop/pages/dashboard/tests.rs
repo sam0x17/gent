@@ -164,6 +164,7 @@ async fn example_distinguishes_hidden_boards_from_retained_labels_and_failed_rea
     let resize = r#"{"op":"dashboard_layout","chart_widths":[320]}"#;
     let first = pages.respond(&home, r#"{"op":"dashboard"}"#).await;
     assert!(first["error"].is_string() && first.get("example").is_none());
+    assert_eq!(first["read_failed"], true);
     assert!(pages.respond(&home, resize).await.get("example").is_none());
 
     let agent = Uuid::new_v4();

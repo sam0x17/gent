@@ -152,7 +152,11 @@ impl Pages {
     pub(super) async fn respond(&mut self, home: &Path, line: &str) -> Value {
         let request = match serde_json::from_str::<PageRequest>(line) {
             Ok(PageRequest::Dashboard(request)) => {
+                let reading_boards = matches!(request, dashboard::Request::Dashboard(_));
                 let mut reply = self.dashboard.respond(home, request).await;
+                if reading_boards && reply.get("error").is_some() {
+                    reply["read_failed"] = json!(true);
+                }
                 reply["page"] = json!("dashboard");
                 return reply;
             }

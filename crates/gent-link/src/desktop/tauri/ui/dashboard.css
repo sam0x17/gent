@@ -26,6 +26,7 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-placeholder, .board-summary, .board-feedback { padding: 5px 9px; overflow-wrap: anywhere }
 .board-feedback, .board-publisher, .board-summary { color: var(--muted) }
 .board-feedback.error { color: var(--error) }
+.board-retry { align-self: flex-start; margin: 0 9px 5px }
 .board-restore { flex: none; padding: 3px 8px; align-self: flex-end; max-width: 100% }
 .board-restore summary { cursor: pointer; color: var(--accent) }
 .board-restore > div, .board-actions { display: flex; flex-wrap: wrap; gap: 5px }

@@ -4,7 +4,7 @@ window.gentDashboards = (() => {
   const { el, button, request, external } = window.gentUI;
   const cards = new Map();
   const refreshing = new Set();
-  let list, summary, feedback, restore;
+  let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
 
   function report(text, error = false) {
@@ -16,8 +16,10 @@ window.gentDashboards = (() => {
   function refresh() {
     if (!shown || reading) return;
     reading = true;
+    retry.disabled = true;
     request("dashboard").catch(() => {
       reading = false;
+      retry.hidden = retry.disabled = false;
       report("Could not load dashboards.", true);
     });
   }
@@ -129,19 +131,31 @@ window.gentDashboards = (() => {
     }
   }
 
+  function updateActions(card, widgets) {
+    const area = card.actions;
+    const existing = new Map(Array.from(area.children, node => [node.dataset.widget, node]));
+    const focused = area.contains(document.activeElement) ? document.activeElement : null;
+    widgets.forEach(({id, label}, i) => {
+      const action = existing.get(id) || button(label, () => request("dashboard_click", {
+        agent: card.row.agent, revision: card.row.revision, widget: id
+      }).catch(() => report("Could not send dashboard action.", true)));
+      existing.delete(id);
+      action.dataset.widget = id;
+      if (action.textContent !== label) action.textContent = label;
+      action.disabled = stale;
+      if (area.children[i] !== action) area.insertBefore(action, area.children[i] || null);
+    });
+    for (const obsolete of existing.values()) obsolete.remove();
+    if (focused?.isConnected && focused !== document.activeElement) focused.focus({preventScroll:true});
+  }
+
   function renderCard(card, row) {
     card.row = row;
     card.title.textContent = row.board.title;
     card.chat.textContent = row.chat;
     if (card.update) card.update.disabled = refreshing.has(row.agent) || stale;
     const widgets = row.agent ? (row.board.widgets || []).filter(w => w.kind === "button") : [];
-    card.actions.replaceChildren(...widgets.map(w => {
-      const action = button(w.label, () => request("dashboard_click", {
-        agent: row.agent, revision: row.revision, widget: w.id
-      }).catch(() => report("Could not send dashboard action.", true)));
-      action.disabled = stale;
-      return action;
-    }));
+    updateActions(card, widgets);
     const interactive = typeof row.board.html === "string";
     const source = interactive ? row.board.html : row.board.static_html ?? legacyDocument(row.board);
     showDocument(card, source, interactive);
@@ -182,6 +196,12 @@ window.gentDashboards = (() => {
   }
 
   function receive(reply) {
+    if (reply.read_failed) {
+      retry.hidden = retry.disabled = false;
+    } else if (!retry.hidden && !reply.error && (Array.isArray(reply.rows) || reply.unchanged)) {
+      retry.hidden = true;
+      report("");
+    }
     if (reply.refresh_agent) {
       refreshing.delete(reply.refresh_agent);
       const card = cards.get(reply.refresh_agent);
@@ -221,12 +241,13 @@ window.gentDashboards = (() => {
     summary = el("p", null, "board-summary");
     feedback = el("p", null, "board-feedback");
     feedback.setAttribute("role", "status");
+    retry = button("Retry loading dashboards", refresh, "board-retry");
     restore = el("details", null, "board-restore");
     restore.append(el("summary"), el("div"));
-    summary.hidden = restore.hidden = true;
+    summary.hidden = restore.hidden = retry.hidden = true;
     report("Loading dashboards…");
     list = el("div", null, "board-list");
-    container.replaceChildren(restore, summary, feedback, list);
+    container.replaceChildren(restore, summary, feedback, retry, list);
   }
 
   function visible(next) {
