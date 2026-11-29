@@ -246,13 +246,9 @@ def main() -> None:
     artifacts, drawings = build()
     verify(artifacts, drawings)
     outputs = {HERE / name: data for name, data in artifacts.items()}
-    # AppKit uses only alpha for menu-bar templates. Leave the face transparent
-    # so the outline and eyes remain visible when macOS tints the artwork.
-    template = ET.fromstring(drawings["inkling-tray"])
-    template.find(".//*[@id='body']").set("fill", "none")
     client = HERE.parents[1] / "crates/gent-link"
     icons = client / "src/desktop/tauri/icons"
-    outputs[icons / "tray-template.png"] = png(render(ET.tostring(template, encoding="unicode"), 128))
+    outputs[icons / "tray.png"] = artifacts["inkling-tray-128.png"]
     for size in (16, 32, 64, 128, 256, 512):
         app_icon = png(render(drawings["inkling"], size))
         outputs[client / "branding" / f"inkling-{size}.png"] = app_icon

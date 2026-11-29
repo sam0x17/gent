@@ -48,21 +48,25 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Gent Desktop", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status, &separator, &open, &settings, &quit])?;
-    #[cfg(target_os = "macos")]
-    let tray = TrayIconBuilder::new().icon_templated(Image::from_bytes(include_bytes!(
-        "../icons/tray-template.png"
-    ))?);
-    #[cfg(not(target_os = "macos"))]
-    let tray = TrayIconBuilder::new().icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?);
-    tray.tooltip("Gent Desktop")
+    let tray = TrayIconBuilder::new()
+        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
+        .tooltip("Gent Desktop")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => present(app, None),
             "settings" => present(app, Some("settings")),
             "quit" => app.exit(0),
             _ => {}
-        })
-        .build(app)?;
+        });
+    #[cfg(target_os = "macos")]
+    tray.build(app)?.with_inner_tray_icon(|tray| {
+        if let Some(item) = tray.ns_status_item() {
+            // Tauri retains the status item and runs this closure on the main thread.
+            unsafe { macos::size_tray_item(std::ptr::from_ref(&*item).cast()) };
+        }
+    })?;
+    #[cfg(not(target_os = "macos"))]
+    tray.build(app)?;
     app.manage(status);
     Ok(())
 }

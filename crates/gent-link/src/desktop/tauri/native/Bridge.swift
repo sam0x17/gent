@@ -15,6 +15,15 @@ private final class NotificationPresentation: NSObject, UNUserNotificationCenter
 private let presentation = NotificationPresentation()
 private var delivery: NativeNotifications?
 
+@_cdecl("gent_mac_size_tray_item")
+public func sizeTrayItem(_ pointer: UnsafeRawPointer) {
+    let item = Unmanaged<NSStatusItem>.fromOpaque(pointer).takeUnretainedValue()
+    item.length = NSStatusItem.squareLength
+    guard let button = item.button, let image = button.image else { return }
+    image.size = NSSize(width: 20, height: 20)
+    button.image = image
+}
+
 // Only the application schemes and bundled data assets are needed by the shell.
 // A content rule filters resource loads; it does not disable WebRTC transports.
 @_cdecl("gent_mac_protect_webview")

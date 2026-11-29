@@ -5,9 +5,15 @@ use std::{error::Error, ffi::c_void, io, slice};
 
 unsafe extern "C" {
     fn gent_mac_launch() -> i32;
+    fn gent_mac_size_tray_item(item: *const c_void);
     fn gent_mac_initialize(diagnose: bool, reply: extern "C" fn(*const u8, usize));
     fn gent_mac_notify(bytes: *const u8, count: usize);
     fn gent_mac_protect_webview(view: *mut c_void, ready: extern "C" fn(bool));
+}
+
+/// Apply the original Gent status-item dimensions to a live AppKit NSStatusItem.
+pub(super) unsafe fn size_tray_item(item: *const c_void) {
+    unsafe { gent_mac_size_tray_item(item) };
 }
 
 /// Install the resource filter on the WKWebView supplied by Tauri on the UI thread.
