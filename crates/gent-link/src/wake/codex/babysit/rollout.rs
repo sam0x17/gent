@@ -112,6 +112,10 @@ impl Evidence {
                 .map(Some)
                 .chain(std::iter::once(None))
             {
+                let failure = match later {
+                    Some(t) => t.failure.as_ref(),
+                    None => Some(&candidate.anchor),
+                };
                 loop {
                     if !rows.previous(&mut line)? {
                         return Ok(None);
@@ -135,12 +139,15 @@ impl Evidence {
                     if row.r#type != "event_msg" || row.payload.r#type != "item_completed" {
                         return Ok(None);
                     }
-                    let Some(id) = serde_json::from_slice::<Record<Receipt>>(&line)
-                        .ok()
-                        .and_then(|r| r.payload.background_turn(thread))
-                    else {
+                    let Ok(receipt) = serde_json::from_slice::<Record<Receipt>>(&line) else {
                         return Ok(None);
                     };
+                    let Some(id) = receipt.payload.background_turn(thread) else {
+                        return Ok(None);
+                    };
+                    if failure.is_some_and(|f| receipt.payload.finished_after(&f.turn)) {
+                        continue;
+                    }
                     if Uuid::parse_str(last["id"].as_str().unwrap_or("")) == Ok(id)
                         || later.is_some_and(|t| Uuid::parse_str(&t.times.id) == Ok(id))
                     {
@@ -400,10 +407,8 @@ struct Receipt {
     item: ReceiptItem,
     #[serde(rename = "content_token_count")]
     _content_token_count: Option<u64>,
-    #[serde(rename = "started_at_ms")]
-    _started_at_ms: Option<i64>,
-    #[serde(rename = "completed_at_ms")]
-    _completed_at_ms: Option<i64>,
+    started_at_ms: Option<i64>,
+    completed_at_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
@@ -412,10 +417,44 @@ struct ReceiptItem {
     id: String,
     kind: Option<String>,
     status: Option<String>,
+    agent_thread_id: Option<String>,
+    source: Option<String>,
     internal_chat_message_metadata_passthrough: Option<serde::de::IgnoredAny>,
 }
 
 impl Receipt {
+    // A scoped terminal activity can arrive after Codex has already closed
+    // its owning turn. The task_complete row still has to match the API error.
+    fn finished_after(&self, turn: &Value) -> bool {
+        if turn["id"].as_str().and_then(|s| Uuid::parse_str(s).ok()) != Some(self.turn_id) {
+            return false;
+        }
+        let (Some(began), Some(failed), Some(start), Some(end)) = (
+            turn["startedAt"].as_i64(),
+            turn["completedAt"].as_i64(),
+            self.started_at_ms,
+            self.completed_at_ms,
+        ) else {
+            return false;
+        };
+        if start > end || start.div_euclid(1000) < began || end.div_euclid(1000) < failed {
+            return false;
+        }
+        match self.item.r#type.as_str() {
+            "SubAgentActivity" => self.item.agent_thread_id.as_deref().is_some_and(|child| {
+                child != self.thread_id && Uuid::parse_str(child).is_ok_and(|id| !id.is_nil())
+            }),
+            "CommandExecution" => {
+                start.div_euclid(1000) <= failed
+                    && matches!(
+                        self.item.source.as_deref(),
+                        Some("unified_exec_startup" | "unified_exec_interaction")
+                    )
+            }
+            _ => false,
+        }
+    }
+
     fn scoped(&self, thread: &str) -> bool {
         self.thread_id == thread
             && !self.turn_id.is_nil()

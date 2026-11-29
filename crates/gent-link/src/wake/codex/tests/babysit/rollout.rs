@@ -4,12 +4,16 @@ use std::io::{BufWriter, Write};
 const PAYLOAD: &str = r#"{"error":{"type":"invalid_request_error","code":"invalid_request_error","message":"Invalid request payload","param":"5431"}}"#;
 
 #[tokio::test]
-async fn only_delayed_background_receipts_from_earlier_turns_allow_resume() -> Result<()> {
+async fn delayed_background_completions_are_scoped_to_their_owning_turns() -> Result<()> {
     let node = Node::start().await?;
     for case in [
         "resume",
         "foreign thread",
         "current turn",
+        "failed turn background work",
+        "command started after failure",
+        "subagent missing child",
+        "later user block",
         "missing thread",
         "missing turn",
         "nil turn",
@@ -128,6 +132,31 @@ async fn only_delayed_background_receipts_from_earlier_turns_allow_resume() -> R
             "receipt appended during recheck" => after.append_on_queue_read = Some(first.clone()),
             _ => {}
         }
+        if matches!(
+            case,
+            "failed turn background work"
+                | "command started after failure"
+                | "subagent missing child"
+                | "later user block"
+        ) {
+            first["payload"]["turn_id"] = turn.clone();
+            first["payload"]["started_at_ms"] = first["payload"]["completed_at_ms"].clone();
+            first["payload"]["item"]["agent_thread_id"] = json!(Uuid::now_v7());
+            second["payload"]["turn_id"] = turn.clone();
+            second["payload"]["item"]["source"] = json!("unified_exec_startup");
+            second["payload"]["started_at_ms"] = json!(start * 1000);
+            if case == "command started after failure" {
+                second["payload"]["started_at_ms"] = json!((end + 1) * 1000);
+            }
+            if case == "subagent missing child" {
+                first["payload"]["item"]["agent_thread_id"] = Value::Null;
+            }
+            if case == "later user block" {
+                rows.push(event(
+                    json!({"type":"thread_goal_updated","threadId":thread,"goal":state.goal}),
+                ));
+            }
+        }
         rows.push(first);
         match case {
             "goal update" => rows.push(event(
@@ -148,7 +177,11 @@ async fn only_delayed_background_receipts_from_earlier_turns_allow_resume() -> R
         }
         file.flush()?;
         let observed = exercise(&node, state, after, false, 2).await?;
-        assert_eq!(observed.resumes, usize::from(case == "resume"), "{case}");
+        assert_eq!(
+            observed.resumes,
+            usize::from(matches!(case, "resume" | "failed turn background work")),
+            "{case}"
+        );
         assert_eq!(observed.notices, observed.resumes, "{case}");
     }
     Ok(())
