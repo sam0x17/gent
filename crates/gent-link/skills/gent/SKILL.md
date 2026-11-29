@@ -81,7 +81,7 @@ For new boards, use gray page and card backgrounds. Reserve color for labeled st
 <style>
   :root { color-scheme: light dark; background: #f6f6f6; color: #242424; --card: #fff; --accent: #265d87; --ok: #35794e }
   @media (prefers-color-scheme: dark) {
-    :root { background: #262626; color: #efefef; --card: #2e2e2e; --accent: #9cc9ed; --ok: #87c898 }
+    :root { background: #303030; color: #efefef; --card: #3a3a3a; --accent: #9cc9ed; --ok: #87c898 }
   }
   section { background: var(--card) }
   .ok { color: var(--ok) }

@@ -18,7 +18,7 @@ Upgraded nodes synchronize the document through Gent's encrypted durable queue, 
 
 ### Styling a new board
 
-Start with a light gray page and white cards. In dark mode, use `#262626` for the page and `#2e2e2e` for cards. Use color for a status label, a graph series or a button. Give statuses a text label and charts a value or legend. Keep the author's palette when updating an existing board.
+Start with a light gray page and white cards. In dark mode, use `#303030` for the page and `#3a3a3a` for cards. Use color for a status label, a graph series or a button. Give statuses a text label and charts a value or legend. Keep the author's palette when updating an existing board.
 
 Save this starter as an HTML file and import it to publish. Its CSS styles the board document. Gent Desktop draws the toolbar and the buttons declared in `actions`.
 
@@ -37,8 +37,8 @@ Save this starter as an HTML file and import it to publish. Its CSS styles the b
   }
   @media (prefers-color-scheme: dark) {
     :root {
-      background: #262626; color: #efefef;
-      --card: #2e2e2e; --line: #494949; --accent: #9cc9ed; --ok: #87c898;
+      background: #303030; color: #efefef;
+      --card: #3a3a3a; --line: #575757; --accent: #9cc9ed; --ok: #87c898;
     }
   }
   body { max-width: 48rem; margin: auto; padding: 1rem }
