@@ -250,8 +250,14 @@ def main() -> None:
     # so the outline and eyes remain visible when macOS tints the artwork.
     template = ET.fromstring(drawings["inkling-tray"])
     template.find(".//*[@id='body']").set("fill", "none")
-    icons = HERE.parents[1] / "crates/gent-link/src/desktop/tauri/icons"
+    client = HERE.parents[1] / "crates/gent-link"
+    icons = client / "src/desktop/tauri/icons"
     outputs[icons / "tray-template.png"] = png(render(ET.tostring(template, encoding="unicode"), 128))
+    for size in (16, 32, 64, 128, 256, 512):
+        app_icon = png(render(drawings["inkling"], size))
+        outputs[client / "branding" / f"inkling-{size}.png"] = app_icon
+        if size == 128:
+            outputs[icons / "icon.png"] = app_icon
     if args.preview_dir:
         outputs[args.preview_dir / "contact-sheet.png"] = contact_sheet(drawings, artifacts)
         outputs[args.preview_dir / "preview.html"] = preview_html(artifacts, drawings)

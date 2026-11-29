@@ -25,8 +25,7 @@ button:disabled, select:disabled, input:disabled { cursor: default; opacity: .55
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px }
 a { color: var(--accent); text-underline-offset: 3px }
 .toolbar { flex: none; display: flex; align-items: center; gap: 15px; padding: 8px clamp(10px,2.6vw,28px); min-height: 54px; background: var(--surface); border-bottom: 1px solid var(--border) }
-.brand, .brand picture { display: flex; align-items: center }
-.brand { font-size: 20px; font-weight: 720; letter-spacing: -.06em; gap: 6px }
+.brand { display: flex; align-items: center; font-size: 20px; font-weight: 720; letter-spacing: -.06em; gap: 6px }
 .toolbar nav { min-width: 0; flex: 1; overflow-x: auto; scrollbar-width: thin }
 #tabs { display: flex; gap: 2px; padding: 3px; width: max-content }
 #tabs button { border: 0; background: transparent; min-height: 34px; padding: 6px 9px; font-size: 13px; color: var(--muted); white-space: nowrap }
