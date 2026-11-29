@@ -49,6 +49,15 @@ async fn installed_codex_retries_provider_blocks_once_and_preserves_deliberate_b
             (
                 StatusCode::BAD_REQUEST,
                 "application/json",
+                r#"{"error":{"message":"Invalid 'input[27].id': string too long. Expected a string with maximum length 64, but got a string with length 16291 instead.","type":"invalid_request_error","code":"string_above_max_length","param":"input[27].id"}}"#,
+            ),
+            json!("other"),
+            Outcome::Resume,
+        ),
+        (
+            (
+                StatusCode::BAD_REQUEST,
+                "application/json",
                 r#"{"error":{"type":"server_error","message":"We’re currently experiencing high demand, which may cause temporary errors."}}"#,
             ),
             json!("other"),

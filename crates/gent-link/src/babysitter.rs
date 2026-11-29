@@ -80,6 +80,7 @@ fn validation_failure(code: Option<&str>, message: &str, param: Option<&str>) ->
             | "missing_required_parameter"
             | "invalid_parameter"
             | "invalid_value"
+            | "string_above_max_length"
             | "unsupported_value"
             | "invalid_type"
             | "invalid_json"
@@ -200,6 +201,12 @@ mod tests {
                 "invalid_request_error",
                 "Invalid request payload",
                 serde_json::json!(56959),
+                Failure::RequestPayload,
+            ),
+            (
+                "string_above_max_length",
+                "Invalid 'input[27].id': string too long. Expected a string with maximum length 64, but got a string with length 16291 instead.",
+                serde_json::json!("input[27].id"),
                 Failure::RequestPayload,
             ),
             (
