@@ -73,6 +73,88 @@ pub(in crate::wake::codex::ordinary::proof) fn foreground_start(
             && start.payload.turn_id.as_deref() == Some(turn))
 }
 
+// Codex can compact before it records the first user input. The checkpoint
+// retains the original admission. Its replacement history is model context,
+// so only inspect the native attribution and the rows outside the checkpoint.
+pub(in crate::wake::codex::ordinary::proof) fn compacted_start(
+    rows: &ReverseLines<'_>,
+    line: &mut Vec<u8>,
+    failed: &Failed,
+    deadline: Instant,
+) -> Result<bool> {
+    #[derive(Deserialize)]
+    struct Checkpoint {
+        resume_metadata: Resume,
+    }
+    #[derive(Deserialize)]
+    struct Resume {
+        last_started_turn_id: Uuid,
+        turn_attribution: Attribution,
+    }
+    #[derive(Deserialize)]
+    struct Snapshot {
+        full: bool,
+    }
+    let mut rows = rows.clone();
+    let turn = failed.turn.to_string();
+    let thread = &failed.thread;
+    while Instant::now() < deadline {
+        let Some(row) = Row::next(&mut rows, line)? else {
+            return Ok(false);
+        };
+        let p = row.payload;
+        if !p.within(thread, &turn) {
+            return Ok(false);
+        }
+        match (row.r#type.as_str(), p.r#type.as_deref()) {
+            ("event_msg", Some("thread_settings_applied"))
+                if p.thread_id.as_ref() == Some(thread) => {}
+            ("event_msg", Some("token_count")) => {}
+            ("turn_context", None)
+                if p.turn_id.as_ref() == Some(&turn) && p.root_turn_id.as_ref() == Some(&turn) =>
+            {
+                break;
+            }
+            _ => return Ok(false),
+        }
+    }
+    if !Row::next(&mut rows, line)?.is_some_and(|r| r.r#type == "world_state")
+        || !serde_json::from_slice::<Record<Snapshot>>(line).is_ok_and(|r| r.payload.full)
+        || !Row::next(&mut rows, line)?.is_some_and(|r| r.r#type == "compacted")
+    {
+        return Ok(false);
+    }
+    let Ok(row) = serde_json::from_slice::<Record<Checkpoint>>(line) else {
+        return Ok(false);
+    };
+    let resume = row.payload.resume_metadata;
+    let a = resume.turn_attribution;
+    if resume.last_started_turn_id != failed.turn
+        || a.turn_id != failed.turn
+        || a.root_turn_id != failed.turn
+        || a.parent_turn_id.is_some()
+        || a.initiating_agent_path.is_some()
+        || a.turn_trigger.as_deref() != Some("user")
+    {
+        return Ok(false);
+    }
+    while Instant::now() < deadline {
+        let Some(row) = Row::next(&mut rows, line)? else {
+            return Ok(false);
+        };
+        let p = &row.payload;
+        match (row.r#type.as_str(), p.r#type.as_deref()) {
+            ("event_msg", Some("task_started")) => return Ok(p.turn_id.as_ref() == Some(&turn)),
+            ("token_usage_record", _)
+            | ("event_msg", Some("token_count"))
+            | ("response_item", Some("reasoning" | "message"))
+                if row.work(thread, &turn) => {}
+            _ => return Ok(false),
+        }
+    }
+    Ok(false)
+}
+
 fn declared_start(
     rows: &mut ReverseLines<'_>,
     line: &mut Vec<u8>,

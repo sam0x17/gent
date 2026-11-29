@@ -302,7 +302,7 @@ fn prove_turn(
     let mut pending_input = None::<ForegroundInput>;
     let mut paired_message = false;
     let mut opening_context = false;
-    let mut declared_at_start = false;
+    let mut verified_opening = false;
     while Instant::now() < deadline && rows.previous(&mut line)? {
         if blocked && !babysit::rollout::ordinary_work(&line, &failed.thread, &turn)? {
             return Ok(None);
@@ -357,7 +357,7 @@ fn prove_turn(
                 && failed.handoff_parent
                 && inputs.len() > 1
             {
-                declared_at_start =
+                verified_opening =
                     handoff::foreground_start(&rows, &mut line, &failed.thread, &turn);
             }
             if legacy && record.r#type == "response_item" && legacy::unpaired_user(&line)? {
@@ -387,6 +387,20 @@ fn prove_turn(
                 | "thread_goal_cleared",
             ) => return Ok(None),
             Some("item_completed") => {
+                if next_is_message
+                    && inputs.len() > 1
+                    && !descendant
+                    && !blocked
+                    && failed.handoff_parent
+                    && p.thread_id.as_ref() == Some(&failed.thread)
+                    && p.turn_id.as_ref() == Some(&turn)
+                    && p.item
+                        .as_ref()
+                        .is_some_and(|item| item.r#type == "ContextCompaction")
+                {
+                    verified_opening =
+                        handoff::compacted_start(&rows, &mut line, failed, deadline)?;
+                }
                 let Some(item) = p.item.filter(|item| item.r#type == "UserMessage") else {
                     continue;
                 };
@@ -621,7 +635,7 @@ fn prove_turn(
                     && failed.handoff_parent
                     && a.turn_trigger.as_deref() == Some("user")
                     && header.payload.history_mode.as_deref() == Some("paginated")
-                    && (next_is_context || declared_at_start)
+                    && (next_is_context || verified_opening)
                     && !ambiguous
                     && sources.len() == additional_client_ids.len() + 1
                     && proven.len() == sources.len()

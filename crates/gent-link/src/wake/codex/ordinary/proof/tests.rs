@@ -363,3 +363,55 @@ fn mixed_goal_foreground_work_yields_to_native_decisions_and_thread_messages() -
     }
     Ok(())
 }
+
+#[test]
+fn mixed_foreground_keeps_user_admission_after_native_compaction() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let clients = [Uuid::new_v4(), Uuid::new_v4()];
+    let (failed, mut rows) = mixed_foreground(dir.path(), &clients);
+    let expected = mixed_origin(&failed, &rows)?;
+    assert!(matches!(expected, Some(ChatOrigin::ForegroundInputs(_))));
+    let turn = failed.turn;
+    let thread = &failed.thread;
+    let attribution = rows[1]["payload"]["turn_attribution"].clone();
+    rows.splice(2..2, [
+        json!({"type":"event_msg","payload":{"type":"token_count"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","internal_chat_message_metadata_passthrough":{"turn_id":turn}}}),
+        json!({"type":"token_usage_record","payload":{"thread_id":thread,"turn_id":turn,"root_turn_id":turn}}),
+        json!({"type":"compacted","payload":{"resume_metadata":{"last_started_turn_id":turn,"turn_attribution":attribution}}}),
+        json!({"type":"world_state","payload":{"full":true,"state":{}}}),
+    ]);
+    rows.splice(8..8, [
+        json!({"type":"event_msg","payload":{"type":"thread_settings_applied","thread_id":thread}}),
+        json!({"type":"event_msg","payload":{"type":"token_count"}}),
+        json!({"type":"event_msg","payload":{"type":"item_completed","thread_id":thread,"turn_id":turn,"item":{"type":"ContextCompaction","id":"compact"}}}),
+    ]);
+    assert_eq!(mixed_origin(&failed, &rows)?, expected);
+    for (index, path, value) in [
+        (
+            5,
+            "/payload/resume_metadata/last_started_turn_id",
+            json!(Uuid::new_v4()),
+        ),
+        (
+            5,
+            "/payload/resume_metadata/turn_attribution/turn_trigger",
+            json!("goal"),
+        ),
+        (6, "/payload/full", json!(false)),
+        (8, "/payload/thread_id", json!(Uuid::new_v4())),
+        (10, "/payload/turn_id", json!(Uuid::new_v4())),
+        (3, "/payload/role", json!("user")),
+    ] {
+        let mut changed = rows.clone();
+        *changed[index].pointer_mut(path).unwrap() = value;
+        assert!(
+            !matches!(
+                mixed_origin(&failed, &changed)?,
+                Some(ChatOrigin::ForegroundInputs(_))
+            ),
+            "{path}"
+        );
+    }
+    Ok(())
+}
