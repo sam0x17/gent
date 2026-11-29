@@ -84,7 +84,7 @@ async fn connected_v4_peers_upgrade_without_old_envelopes_overwriting_capabiliti
                 .db
                 .query_row("SELECT version FROM wire_peers", [], |r| r.get::<_, u8>(0))
                 .unwrap(),
-            crate::messages::wire::CURRENT
+            crate::messages::wire::CURRENT_CAPABILITY
         );
     }
     let sent = pair.send(vec![]).unwrap();
@@ -118,7 +118,7 @@ async fn lower_wire_records_neither_replace_nor_refresh_a_fresh_higher_capabilit
         session.timestamp = saved + elapsed;
         session.confirm_wire_version(peer, 4).unwrap();
         let expected = if elapsed <= 90 {
-            crate::messages::wire::CURRENT
+            crate::messages::wire::CURRENT_CAPABILITY
         } else {
             4
         };
@@ -158,7 +158,7 @@ async fn negotiated_codecs_preserve_old_queue_new_messages_files_and_restarts() 
                 .db
                 .query_row("SELECT version FROM wire_peers", [], |r| r.get::<_, u8>(0))
                 .unwrap(),
-            crate::messages::wire::CURRENT
+            crate::messages::wire::CURRENT_CAPABILITY
         );
     }
     let file = FilePart {

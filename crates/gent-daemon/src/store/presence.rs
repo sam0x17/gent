@@ -121,11 +121,12 @@ impl StoreSession<'_> {
             {
                 self.db.execute("INSERT OR IGNORE INTO presence_requests VALUES(?1)", [peer])?;
             }
-            if self.wire_version(peer)? == crate::messages::wire::CURRENT {
+            if self.wire_version(peer)? == crate::messages::wire::CURRENT_CAPABILITY {
                 // A freshly negotiated peer understands this single proof,
                 // which confirms presence, wire version and activity together.
                 // Unknown/expired peers still receive every compatible reply.
-                let supported = wire::acknowledgement(challenge, crate::messages::wire::CURRENT);
+                let supported =
+                    wire::acknowledgement(challenge, crate::messages::wire::CURRENT_CAPABILITY);
                 return self.queue(
                     peer,
                     event_id(peer, supported, true),
@@ -224,6 +225,9 @@ impl StoreSession<'_> {
         let issued = saved.issued_at.context("presence issue time is missing")?;
         ensure!(issued <= self.timestamp, "presence clock moved backward");
         let fresh = self.timestamp - issued <= RESPONSE_WINDOW;
+        if fresh {
+            self.rename_capability(peer, codec.unwrap_or(1), &key)?;
+        }
         // An expired response releases the old probe but supplies no freshness.
         // The next sync pass issues a new challenge immediately. This recovers
         // an offline node without periodically adding probes to its backlog.
@@ -432,7 +436,7 @@ impl StoreSession<'_> {
                 json!({"id":id,"name":member.name,"can_configure":member.can_configure,
                 "hosted_by":member.hosted_by,"transport":transport,
                 "is_owner":owner.as_ref().map(|owner| owner == id),
-                "wire_version":if host==self.identity.node.id() {crate::messages::wire::CURRENT} else {self.wire_version(host)?},
+                "wire_version":if host==self.identity.node.id() {crate::messages::wire::CURRENT_CAPABILITY} else {self.wire_version(host)?},
                 "data_link":paired,"status":status,"revision":self.state.checkpoint().revision,
                 "last_seen":verified,"presence":{"reason":reason,"observed_at":self.timestamp,
                 "probe_started_at":issued,"last_timeout_at":failed,"response_window_seconds":RESPONSE_WINDOW,

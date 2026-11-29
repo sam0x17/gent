@@ -1703,3 +1703,6 @@ async fn attachment_grants_reject_substitution_and_downloads_resume_with_current
     assert!(pair.stores[1].file_received(&id, 0, &chunks[0]).is_err());
     assert!(pair.agent(1, AgentOp::FileExport { file_id: id }).is_err());
 }
+
+#[path = "chat_rename_tests.rs"]
+mod chat_rename_tests;

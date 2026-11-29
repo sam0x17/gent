@@ -11,6 +11,7 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 pub(crate) mod board_grant;
 pub(crate) mod board_html;
+mod chat_rename;
 mod file_chunks;
 mod helper_routes;
 mod helper_service;
@@ -76,6 +77,7 @@ pub(crate) struct Direct {
     files: pull::Pool,
     boards: pull::Pool,
     grants: pull::Pool,
+    renames: pull::Pool,
     metrics: Arc<Metrics>,
 }
 impl Drop for Direct {
@@ -119,6 +121,7 @@ impl Direct {
                 file_chunks::ALPN.to_vec(),
                 board_html::ALPN.to_vec(),
                 board_grant::ALPN.to_vec(),
+                chat_rename::ALPN.to_vec(),
             ])
             .transport_config(
                 QuicTransportConfig::builder()
@@ -171,6 +174,7 @@ impl Direct {
             files: pull::Pool::default(),
             boards: pull::Pool::default(),
             grants: pull::Pool::default(),
+            renames: pull::Pool::default(),
             metrics,
         });
         let weak = Arc::downgrade(&transport);
@@ -443,6 +447,11 @@ async fn listen(
                         conn.close(1u32.into(), b"unrecognized node");
                     } else if conn.alpn() == quic::ALPN {
                         pool.install(local_id, conn, false, store, metrics, None);
+                    } else if conn.alpn() == chat_rename::ALPN {
+                        if let Ok(_grant) = grant_limit.try_acquire() {
+                            let _ = chat_rename::serve(&conn,store).await;
+                        }
+                        conn.close(0u32.into(),b"rename session ended");
                     } else if conn.alpn() == board_grant::ALPN {
                         if let Ok(_grant) = grant_limit.try_acquire() {
                             let _ = board_grant::serve(&conn, store).await;

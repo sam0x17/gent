@@ -21,6 +21,7 @@ mod activity;
 mod administration;
 mod agents;
 mod babysitter;
+pub(crate) mod chat_rename;
 mod configuration;
 mod message_dates;
 mod notifications;
@@ -89,6 +90,7 @@ pub struct Store {
     owner_hash: String,
     stats_cache: Option<stats_sync::Ranking>,
     stats_poll: Option<stats_sync::Poll>,
+    pub(crate) rename_wakeup: Arc<Notify>,
     pub(crate) sync_wakeup: Arc<Notify>,
     pub(crate) sync_health: Arc<crate::sync::health::Health>,
 }
@@ -177,6 +179,7 @@ impl Store {
         work::schema(&db)?;
         wake::schema(&db)?;
         presence::schema(&db)?;
+        chat_rename::schema(&db)?;
         directory::schema(&db)?;
         activity::schema(&db)?;
         wire::schema(&db)?;
@@ -249,6 +252,7 @@ impl Store {
             config,
             owner_hash,
             identity,
+            rename_wakeup: Arc::default(),
             sync_wakeup: Arc::new(Notify::new()),
             sync_health: Arc::default(),
             board_transport: Default::default(),
@@ -447,6 +451,13 @@ impl Store {
             state,
             timestamp,
         };
+        let rename = matches!(
+            &request,
+            Request::Owner {
+                action: OwnerOp::RenameAgent { .. },
+                ..
+            }
+        );
         let owner_request = matches!(&request, Request::Owner { .. });
         let refresh_nodes = matches!(
             &request,
@@ -512,6 +523,9 @@ impl Store {
             }
         };
         tx.commit()?;
+        if rename && value["state"] == "queued" {
+            self.rename_wakeup.notify_one();
+        }
         if refresh_nodes
             && value.as_array().is_some_and(|nodes| {
                 nodes
@@ -570,6 +584,11 @@ impl Store {
                 .db
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
             configuration::pending::recover(&tx, self.identity.node.id())?;
+            chat_rename::clean(
+                &tx,
+                requests::clock(&tx, now())?,
+                &self.identity.state(&tx)?,
+            )?;
             encrypted::ordered::storage::clean(&tx, false)?;
             tx.commit()?;
         }
@@ -1080,12 +1099,7 @@ impl StoreSession<'_> {
                 agent_id,
                 name,
                 expected_generation,
-            } => {
-                self.rename_agent(&agent_id, &name, expected_generation)?;
-                let mut details = self.agent_details(&agent_id)?;
-                details["state"] = json!("applied");
-                Ok(details)
-            }
+            } => self.request_rename(&agent_id, &name, expected_generation),
             OwnerOp::FilesStatus => self.files_status(),
             OwnerOp::FilesClean { dry_run } => self.files_clean(dry_run),
             OwnerOp::HistoryStatus => self.history_status(),

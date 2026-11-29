@@ -412,6 +412,16 @@ pub fn start(store: SharedStore) -> Result<Option<JoinHandle<()>>> {
                 None
             }
         };
+        let mut management = tokio::task::JoinSet::new();
+        if let Some(direct) = direct.clone() {
+            let shared = store.clone();
+            let rename_wakeup = shared
+                .lock()
+                .expect("store lock poisoned")
+                .rename_wakeup
+                .clone();
+            management.spawn(async move { direct.rename_worker(shared, rename_wakeup).await });
+        }
         loop {
             let next = tokio::select! {
                 () = run(store.clone(), relay.clone(), wakeup.clone(), direct.clone(), health.clone()) => return,

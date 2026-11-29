@@ -473,6 +473,42 @@ async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_id
         .as_str()
         .unwrap()
         .to_owned();
+    // The carrier can stage an owner edit, but only its checkpoint commitment
+    // lets it return an applied receipt or publish the new label.
+    let endpoints = super::chat_rename_tests::endpoints(&mut pair).unwrap();
+    let rename = |name: &str, generation: u64| OwnerOp::RenameAgent {
+        agent_id: original.clone(),
+        name: name.into(),
+        expected_generation: generation,
+    };
+    let generation =
+        call(&mut pair.stores[0], AgentOp::Identity).unwrap()["registration_generation"]
+            .as_u64()
+            .unwrap();
+    assert_eq!(
+        pair.owner(1, rename("Committed on carrier", generation))
+            .unwrap()["state"],
+        "queued"
+    );
+    let delivered = super::chat_rename_tests::dispatch(&pair, 1).unwrap();
+    use crate::store::chat_rename::Decision;
+    assert_eq!(
+        pair.stores[0]
+            .serve_rename(endpoints[1], &delivered)
+            .unwrap(),
+        Decision::Waiting
+    );
+    pair.pump();
+    assert_ne!(
+        pair.owner(
+            1,
+            OwnerOp::Agent {
+                agent_id: original.clone()
+            }
+        )
+        .unwrap()["name"],
+        "Committed on carrier"
+    );
     let checkpoint =
         crate::store::hosted::snapshot::export(pair.homes[0].path(), child.id()).unwrap();
     owner(
@@ -483,6 +519,26 @@ async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_id
             node_id: child.id().into(),
             revision: checkpoint.revision,
         },
+    );
+    let applied = pair.stores[0]
+        .serve_rename(endpoints[1], &delivered)
+        .unwrap();
+    assert_eq!(applied, Decision::Applied);
+    pair.stores[1]
+        .finish_rename(endpoints[0], &delivered, applied)
+        .unwrap();
+    pair.pump();
+    assert_eq!(
+        pair.owner(1, rename("Speculative remote edit", generation + 1))
+            .unwrap()["state"],
+        "queued"
+    );
+    let speculative = super::chat_rename_tests::dispatch(&pair, 1).unwrap();
+    assert_eq!(
+        pair.stores[0]
+            .serve_rename(endpoints[1], &speculative)
+            .unwrap(),
+        Decision::Waiting
     );
     let committed_identity = call(&mut pair.stores[0], AgentOp::Identity).unwrap();
     call(
@@ -580,7 +636,18 @@ async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_id
     let old = pair.stores[0].network_session(&pair.stores[0].db, state);
     assert_eq!(
         old.stored_registration(&original).unwrap().name,
-        committed_identity["agent"]["name"]
+        "Committed on carrier"
+    );
+    assert_eq!(
+        pair.owner(1, rename("Speculative remote edit", generation + 1))
+            .unwrap()["state"],
+        "unconfirmed"
+    );
+    assert_eq!(
+        pair.stores[0]
+            .serve_rename(endpoints[1], &speculative)
+            .unwrap(),
+        Decision::Unconfirmed
     );
     let next = |store: &mut Store, action| {
         store.execute(Request::HostedAgent {

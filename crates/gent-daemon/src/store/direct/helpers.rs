@@ -327,7 +327,7 @@ impl StoreSession<'_> {
             && super::super::network::active_peer(&self.state, node, key, self.timestamp).is_ok()
     }
 
-    pub(super) fn endpoint_binding(
+    pub(in crate::store) fn endpoint_binding(
         &self,
         endpoint: EndpointId,
         fresh: bool,

@@ -263,6 +263,24 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
             header(&mut output, "Chats (1)")?;
             writeln!(output)?;
             agent(&mut output, &details)?;
+            match value["state"].as_str() {
+                Some("queued") => writeln!(output, "  Rename queued for the hosting node.")?,
+                Some("rejected") => writeln!(
+                    output,
+                    "  Rename rejected: {}",
+                    visible(
+                        value["reason"]
+                            .as_str()
+                            .unwrap_or("Hosting node declined the change.")
+                    )
+                )?,
+                Some("unconfirmed") => writeln!(
+                    output,
+                    "  Hosting node has not confirmed the rename. Refresh Chats."
+                )?,
+                Some("applied") => writeln!(output, "  Rename applied.")?,
+                _ => {}
+            }
             if let Some(generation) = value["registration_generation"].as_u64() {
                 writeln!(output, "  Registration generation: {generation}")?;
             }

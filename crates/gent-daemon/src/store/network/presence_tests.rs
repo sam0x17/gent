@@ -26,7 +26,7 @@ async fn negotiated_peers_reply_once_and_expired_capabilities_restore_compatibil
     reply(
         &pair,
         0,
-        wire::acknowledgement(first, crate::messages::wire::CURRENT),
+        wire::acknowledgement(first, crate::messages::wire::CURRENT_CAPABILITY),
     )
     .unwrap();
     let peer = pair.stores[1].identity.node.id().to_owned();
@@ -71,7 +71,7 @@ async fn wire_capabilities_require_fresh_matching_proofs() {
     reply(
         &pair,
         0,
-        wire::acknowledgement(first, crate::messages::wire::CURRENT + 1),
+        wire::acknowledgement(first, crate::messages::wire::CURRENT_CAPABILITY + 1),
     )
     .unwrap();
     assert_eq!(count(&pair, 0, "wire_peers"), 0);

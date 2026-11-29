@@ -63,7 +63,11 @@ impl StoreSession<'_> {
 
     pub(super) fn directory(&self, who: Option<&Agent>) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
-        let local_editor = who.is_none() && self.require_local_membership().is_ok();
+        let rename_hosts = if who.is_none() && self.require_local_membership().is_ok() {
+            self.rename_hosts()?
+        } else {
+            BTreeSet::new()
+        };
         for mut agent in self.all_agents()? {
             let mut published_generation = None;
             if self.db.query_row(
@@ -90,7 +94,15 @@ impl StoreSession<'_> {
             )?;
             if !cleared {
                 let mut entry = self.directory_entry(agent, who.is_none())?;
-                if local_editor && !entry.retired && self.local_node(&entry.agent.node_id) {
+                if who.is_none() {
+                    entry.rename_request = self.latest_rename(&entry.agent.id)?;
+                }
+                if !entry.retired
+                    && self
+                        .state
+                        .transport_host(&entry.agent.node_id)
+                        .is_ok_and(|host| rename_hosts.contains(host))
+                {
                     let generation = match published_generation {
                         Some(generation) => generation,
                         None => self.registration_generation(&entry.agent)?,

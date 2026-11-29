@@ -494,7 +494,7 @@ async fn session_restart_retries_the_exact_batch_until_the_reader_signs_its_hist
     assert_eq!(inbox[0]["id"], message["message_id"]);
 }
 
-fn pump(stores: &[Arc<Mutex<Store>>; 2]) {
+pub(super) fn pump(stores: &[Arc<Mutex<Store>>; 2]) {
     for _ in 0..100 {
         let mut progress = false;
         for i in 0..2 {

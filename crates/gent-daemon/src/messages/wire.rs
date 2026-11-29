@@ -14,7 +14,11 @@ pub const DASHBOARD_VERSION: u8 = 9;
 pub const NODE_RENAME_VERSION: u8 = 10;
 pub const MESSAGE_DATES_VERSION: u8 = 11;
 pub const PUBLICATION_VERSION: u8 = 12;
+pub const CHAT_RENAME_VERSION: u8 = 13;
+// Capability 13 advertises a separate QUIC ALPN. Ordered record versions
+// remain unchanged in both directions, including after either peer rolls back.
 pub const CURRENT: u8 = PUBLICATION_VERSION;
+pub const CURRENT_CAPABILITY: u8 = CHAT_RENAME_VERSION;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -27,6 +31,7 @@ pub const NEGOTIATED: &[u8] = &[
     NODE_RENAME_VERSION,
     MESSAGE_DATES_VERSION,
     PUBLICATION_VERSION,
+    CHAT_RENAME_VERSION,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

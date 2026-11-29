@@ -56,7 +56,7 @@ impl StoreSession<'_> {
             "remote_ready":self.remote_ready()?}))
     }
 
-    pub(super) fn authorize_remote_unregister(&self, origin: &str) -> Result<()> {
+    pub(super) fn authorize_registration_admin(&self, origin: &str) -> Result<()> {
         let member = self
             .state
             .state()
@@ -73,7 +73,7 @@ impl StoreSession<'_> {
                 } else {
                     self.configuration_writer().is_ok_and(|id| id == origin)
                 },
-            "remote unregistration requires cluster administration"
+            "remote registration changes require cluster administration"
         );
         Ok(())
     }
@@ -109,7 +109,7 @@ impl StoreSession<'_> {
             self.unregister_local(id, generation)?;
             return Ok(json!({"revoked":true}));
         }
-        self.authorize_remote_unregister(self.identity.node.id())?;
+        self.authorize_registration_admin(self.identity.node.id())?;
         let event = gent_crypto::scoped_id(
             b"gent/unregister-chat/v1\0",
             &[host.as_bytes(), id.as_bytes(), &generation.to_be_bytes()],

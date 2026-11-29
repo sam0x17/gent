@@ -427,7 +427,7 @@ impl StoreSession<'_> {
                 self.dashboard_receive(&agent.id, revision, board, html.as_deref())
             }
             Event::UnregisterChat { agent, generation } => {
-                self.authorize_remote_unregister(peer)?;
+                self.authorize_registration_admin(peer)?;
                 self.unregister_local(&agent.to_string(), generation)
             }
             Event::Direct { address } => self.receive_direct(peer, address),

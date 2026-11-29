@@ -231,7 +231,7 @@ async fn live_activation_adopts_a_lost_decision_and_completes_pending_edits_with
         assert!(
             store
                 .network_session(&store.db, state)
-                .authorize_remote_unregister(retired)
+                .authorize_registration_admin(retired)
                 .is_err()
         );
     }
