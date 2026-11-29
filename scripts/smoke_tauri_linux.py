@@ -10,50 +10,14 @@ import shutil
 import socket
 import subprocess
 import tempfile
-import time
 
 import pyatspi
 
+from desktop_directory_fixture import exercise_nodes, exercise_chats
+from desktop_webkit_fixture import click, find, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
 from desktop_tray_fixture import TrayHost
 from mcp_client import Client
-
-
-def wait_for(process, read, description, timeout=30):
-    until = time.monotonic() + timeout
-    while time.monotonic() < until:
-        if process.poll() is not None:
-            raise RuntimeError(f"Gent Desktop exited with {process.returncode} before {description}")
-        result = read()
-        if result:
-            print("verified", description, flush=True)
-            return result
-        time.sleep(.15)
-    raise RuntimeError(f"Timed out waiting for {description}")
-
-
-def find(role, text, *, exact=False, root=None, showing=True):
-    def matches(item):
-        if role is not None and item.getRole() != role:
-            return False
-        name = item.name or ""
-        if not name and "Text" in item.get_interfaces():
-            name = item.queryText().getText(0, -1)
-        return (name == text if exact else text in name) and (not showing or item.getState().contains(pyatspi.STATE_SHOWING))
-    return pyatspi.findDescendant(pyatspi.Registry.getDesktop(0) if root is None else root, matches)
-
-
-def click(process, role, text, *, exact=False, scroll=False):
-    item = wait_for(process, lambda: find(role, text, exact=exact, showing=not scroll), text)
-    if scroll:
-        item.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-    if "Action" in item.get_interfaces() and item.queryAction().nActions and item.queryAction().doAction(0):
-        return
-    component = item.queryComponent()
-    component.scrollTo(pyatspi.SCROLL_ANYWHERE)
-    bounds = component.getExtents(pyatspi.DESKTOP_COORDS)
-    subprocess.run(["xdotool", "mousemove", str(bounds.x + bounds.width // 2),
-                    str(bounds.y + bounds.height // 2), "click", "1"], check=True)
 
 
 def boards(process, cli, env, publisher, agent):
@@ -98,58 +62,6 @@ def boards(process, cli, env, publisher, agent):
     wait_for(process, lambda: find(None, "No chats have published a dashboard."), "last board deleted", timeout=45)
     assert publisher.call("gent_dashboard_get")[0] == {"revision":3, "board":None}
     assert publisher.call("gent_inbox")[0] == []
-
-
-def rename(process, cli, env, node, name):
-    def names():
-        rows = json.loads(subprocess.check_output([*cli, "--json", "nodes"], env=env))
-        return {row["id"]: row["name"] for row in rows}
-
-    before = names()
-    node_id = node["id"]
-    table = wait_for(process, lambda: find(pyatspi.ROLE_TABLE, "Cluster nodes", exact=True, showing=False), "Status node table")
-    # The UUID column can be outside the horizontal viewport. Activate the radio in its row.
-    cell = wait_for(process, lambda: find(pyatspi.ROLE_TABLE_CELL, node_id, root=table, exact=True, showing=False),
-                    "node ID in Status")
-    radio = pyatspi.findDescendant(cell.parent, lambda item: item.getRole() == pyatspi.ROLE_RADIO_BUTTON)
-    assert radio is not None, f"Missing selector for node {node_id}"
-    radio.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-    assert radio.queryAction().doAction(0), f"Could not select node {node_id}"
-    wait_for(process, lambda: radio.getState().contains(pyatspi.STATE_CHECKED), "selected node radio")
-
-    def open_dialog():
-        click(process, pyatspi.ROLE_PUSH_BUTTON, "Rename node", scroll=True)
-        dialog = wait_for(process, lambda: find(pyatspi.ROLE_DIALOG, "Rename node", exact=True), "rename dialog")
-        wait_for(process, lambda: find(pyatspi.ROLE_PARAGRAPH, node_id, root=dialog),
-                 "rename dialog for " + node_id)
-        return dialog
-
-    open_dialog()
-    click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True)
-    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, "Rename node", exact=True), "cancelled rename")
-    assert names() == before
-
-    dialog = open_dialog()
-    entry = wait_for(process, lambda: find(pyatspi.ROLE_ENTRY, "New node name", root=dialog), "rename field")
-    assert entry.queryText().getText(0, -1) == before[node_id]
-    # AT-SPI can activate a background window's controls; XTest sends typing to X11's focused window.
-    window, = subprocess.check_output(
-        ["xdotool", "search", "--onlyvisible", "--name", "^Gent Desktop$"], text=True).splitlines()
-    subprocess.run(["xdotool", "windowactivate", "--sync", window, "windowfocus", "--sync", window],
-                   check=True, timeout=5)
-    assert entry.queryComponent().grabFocus()
-    wait_for(process, lambda: entry.getState().contains(pyatspi.STATE_FOCUSED), "focused rename field")
-    subprocess.run(["xdotool", "key", "ctrl+a"], check=True)
-    subprocess.run(["xdotool", "type", name], check=True)
-    # XTest queues keystrokes independently of WebKit's accessibility actions.
-    wait_for(process, lambda: entry.queryText().getText(0, -1) == name, "complete rename field: " + name)
-    subprocess.run(["xdotool", "key", "Return"], check=True)
-    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, "Rename node", exact=True), "submitted rename")
-    expected = {**before, node_id: name}
-    try:
-        wait_for(process, lambda: names() == expected, "confirmed rename to " + name)
-    except RuntimeError as error:
-        raise AssertionError(f"Expected node names {expected!r}, got {names()!r}") from error
 
 
 def first_run(cli, home, env):
@@ -232,10 +144,9 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
     try:
         boards(process, cli, env, publisher, agent)
         click(process, pyatspi.ROLE_PAGE_TAB, "Status")
-        for member, name in zip(nodes, ["WebKit owner", "WebKit remote", "WebKit hosted"], strict=True):
-            rename(process, cli, env, member, name)
+        exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
-        wait_for(process, lambda: find(pyatspi.ROLE_TABLE_CELL, agent["name"]), "registered publisher in Chats")
+        exercise_chats(process, cli, env, home, agent)
         settings = wait_for(process, lambda: find(pyatspi.ROLE_PAGE_TAB, "Settings"), "WebKit Settings tab")
         assert settings.queryAction().doAction(0)
         option = "Continue ordinary chats after provider errors"

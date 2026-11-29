@@ -40,6 +40,11 @@ pub(super) enum Action {
     RemoveNode {
         id: Uuid,
     },
+    RenameChat {
+        id: Uuid,
+        name: String,
+        previous_name: String,
+    },
     Unregister {
         id: Uuid,
     },
@@ -69,7 +74,7 @@ impl Action {
             | Self::RenameNode { .. }
             | Self::RemoveNode { .. }
             | Self::NodeRole { .. } => "nodes",
-            Self::Unregister { .. } => "chats",
+            Self::RenameChat { .. } | Self::Unregister { .. } => "chats",
             Self::SetRule { .. } => "permissions",
             _ => "cluster",
         }
@@ -181,6 +186,23 @@ impl Action {
                 .await?;
                 return change_result(&result);
             }
+            Self::RenameChat {
+                id,
+                name,
+                previous_name,
+            } => {
+                let id = id.to_string();
+                let chat = crate::agent::show(home, id.clone()).await?;
+                anyhow::ensure!(
+                    chat["name"] == previous_name,
+                    "Chat name changed. Refresh Chats before renaming."
+                );
+                let generation = chat["registration_generation"]
+                    .as_u64()
+                    .context("missing registration generation")?;
+                crate::agent::rename(home, id, name, Some(generation)).await?;
+                "Chat renamed.".into()
+            }
             Self::Unregister { id } => {
                 let result = owner(
                     home,
@@ -275,7 +297,9 @@ fn role_field() -> Value {
 
 pub(super) fn directory_actions(chats: bool) -> Value {
     if chats {
-        return json!([{"kind":"unregister","title":"Unregister chat…","row":true,
+        return json!([{"kind":"rename_chat","title":"Rename chat…","row":true,"submit":"Rename",
+            "fields":[{"key":"name","title":"New chat name"}]},
+            {"kind":"unregister","title":"Unregister chat…","row":true,"destructive":true,"submit":"Unregister chat",
         "confirm":"Unregister this conversation? Its Gent binding will lose access. The conversation stays in its host app."}]);
     }
     json!([{"kind":"invite","title":"Add node…","submit":"Create invitation",
@@ -285,7 +309,7 @@ pub(super) fn directory_actions(chats: bool) -> Value {
         "fields":[{"key":"name","title":"New node name"}]},
         {"kind":"node_role","title":"Change role…","row":true,"submit":"Change role","fields":[role_field()],
         "hint":"Admin nodes can change cluster configuration and permissions."},
-        {"kind":"remove_node","title":"Remove node…","row":true,
+        {"kind":"remove_node","title":"Remove node…","row":true,"destructive":true,"submit":"Remove node",
         "confirm":"Remove this node from membership and revoke its cluster access?"}])
 }
 

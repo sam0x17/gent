@@ -1,0 +1,128 @@
+"""Exercise row actions on disposable nodes and chat bindings through WebKit."""
+import json
+import subprocess
+
+import pyatspi
+
+from desktop_webkit_fixture import click, find, wait_for
+from mcp_client import Client
+
+
+def directory(cli, env, command):
+    rows = json.loads(subprocess.check_output([*cli, "--json", command], env=env))
+    return {row["id"]: (row["name"], row.get("revoked", False)) for row in rows}
+
+
+def open_dialog(process, kind, target, current_name, *, remove=False):
+    table = "Registered chats" if kind == "chat" else "Cluster nodes"
+    verb = {"chat": "Unregister chat", "node": "Remove node"}[kind] if remove else "Rename " + kind
+    def row():
+        root = find(pyatspi.ROLE_TABLE, table, exact=True, showing=False)
+        if root:
+            cell = find(pyatspi.ROLE_TABLE_CELL, target, root=root, exact=True, showing=False)
+            if cell:
+                return cell.parent
+    tr = wait_for(process, row, "row for " + target)
+    assert not pyatspi.findDescendant(tr, lambda item: item.getRole() == pyatspi.ROLE_RADIO_BUTTON)
+    label = (verb if remove else "More actions for") + f" {current_name} ({target})"
+    control = find(None, label, root=tr, exact=True, showing=False)
+    assert control, label
+    control.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    assert control.queryAction().doAction(0)
+    if not remove:
+        click(process, pyatspi.ROLE_MENU_ITEM, verb + "…", exact=True)
+    dialog = wait_for(process, lambda: find(pyatspi.ROLE_DIALOG, verb, exact=True), verb)
+    identity = find(pyatspi.ROLE_PARAGRAPH, target, root=dialog)
+    assert identity and current_name in identity.queryText().getText(0, -1)
+    return dialog
+
+
+def cancel(process, verb):
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True)
+    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, verb, exact=True), "cancelled " + verb)
+
+
+def rename(process, cli, env, kind, target, name):
+    command = "nodes" if kind == "node" else "agents"
+    before = directory(cli, env, command)
+    old = before[target][0]
+    verb = "Rename " + kind
+    open_dialog(process, kind, target, old)
+    cancel(process, verb)
+    assert directory(cli, env, command) == before
+    dialog = open_dialog(process, kind, target, old)
+    entry = find(pyatspi.ROLE_ENTRY, "New " + kind + " name", root=dialog)
+    assert entry.queryText().getText(0, -1) == old
+    # AT-SPI can activate a background window's controls; XTest sends typing to X11's focused window.
+    window, = subprocess.check_output(
+        ["xdotool", "search", "--onlyvisible", "--name", "^Gent Desktop$"], text=True).splitlines()
+    subprocess.run(["xdotool", "windowactivate", "--sync", window, "windowfocus", "--sync", window],
+                   check=True, timeout=5)
+    assert entry.queryComponent().grabFocus()
+    wait_for(process, lambda: entry.getState().contains(pyatspi.STATE_FOCUSED), "focused rename field")
+    subprocess.run(["xdotool", "key", "ctrl+a"], check=True)
+    subprocess.run(["xdotool", "type", name], check=True)
+    # XTest queues keystrokes independently of WebKit's accessibility actions.
+    wait_for(process, lambda: entry.queryText().getText(0, -1) == name, "complete rename field: " + name)
+    subprocess.run(["xdotool", "key", "Return"], check=True)
+    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, verb, exact=True), "submitted rename")
+    expected = {**before, target: (name, False)}
+    wait_for(process, lambda: directory(cli, env, command) == expected, "confirmed rename to " + name)
+
+
+def exercise_nodes(process, cli, env, nodes):
+    remote = nodes[1]
+    trigger = wait_for(process, lambda: find(None, f"More actions for {remote['name']} ({remote['id']})",
+                                              exact=True, showing=False), "remote node menu trigger")
+    trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    assert trigger.queryComponent().grabFocus()
+    subprocess.run(["xdotool", "key", "Down"], check=True)
+    def focused_item(label):
+        item = find(pyatspi.ROLE_MENU_ITEM, label, exact=True)
+        return item and item.getState().contains(pyatspi.STATE_FOCUSED)
+    wait_for(process, lambda: focused_item("Rename node…"), "keyboard-opened row menu")
+    subprocess.run(["xdotool", "key", "End"], check=True)
+    wait_for(process, lambda: focused_item("Change role…"), "keyboard row role action")
+    subprocess.run(["xdotool", "key", "Escape"], check=True)
+    wait_for(process, lambda: trigger.getState().contains(pyatspi.STATE_FOCUSED), "focus returned to row")
+    for member, name in zip(nodes, ["WebKit owner", "WebKit remote", "WebKit hosted"], strict=True):
+        rename(process, cli, env, "node", member["id"], name)
+    owner, remote, _ = nodes
+    assert not find(None, f"Remove node WebKit owner ({owner['id']})", exact=True, showing=False)
+    before = directory(cli, env, "nodes")
+    target = remote["id"]
+    open_dialog(process, "node", target, "WebKit remote", remove=True)
+    cancel(process, "Remove node")
+    assert directory(cli, env, "nodes") == before
+    open_dialog(process, "node", target, "WebKit remote", remove=True)
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Remove node", exact=True)
+    del before[target]
+    wait_for(process, lambda: directory(cli, env, "nodes") == before, "only remote fixture node removed")
+
+
+def exercise_chats(process, cli, env, home, publisher):
+    # Give the disposable target the publisher's label, so selecting by name would be unsafe.
+    client = Client([*cli, "mcp", "serve", "--binding", home / "directory-test.key"])
+    try:
+        target = client.call("gent_register", {"name":publisher["name"], "provider":"generic-mcp"})[0]["agent"]["id"]
+        assert target != publisher["id"]
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
+        name = "Renamed WebKit chat"
+        rename(process, cli, env, "chat", target, name)
+        before = directory(cli, env, "agents")
+        open_dialog(process, "chat", target, name, remove=True)
+        cancel(process, "Unregister chat")
+        assert directory(cli, env, "agents") == before
+        open_dialog(process, "chat", target, name, remove=True)
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Unregister chat", exact=True)
+        before[target] = (name, True)
+        wait_for(process, lambda: directory(cli, env, "agents") == before, "only target binding revoked")
+        wait_for(process, lambda: not find(pyatspi.ROLE_TABLE_CELL, target, exact=True, showing=False),
+                 "unregistered chat left the active directory")
+        client.call("gent_identity", error=True)
+        click(process, pyatspi.ROLE_CHECK_BOX, "Show inactive chats")
+        wait_for(process, lambda: find(pyatspi.ROLE_TABLE_CELL, target, exact=True, showing=False),
+                 "revoked registration retained in inactive inventory")
+        assert not find(None, f"Unregister chat {name} ({target})", exact=True, showing=False)
+    finally:
+        client.close()

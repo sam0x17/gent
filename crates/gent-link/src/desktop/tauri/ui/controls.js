@@ -7,7 +7,13 @@ window.gentUI = (() => {
     if (className) node.className = className;
     return node;
   }
-  function notice(id, message, error = false) {
+  let bridgeSequence = 0, lastBridgeResult = 0;
+  function notice(id, message, error = false, sequence) {
+    if (id === "bridge-error") {
+      const order = sequence ?? ++bridgeSequence;
+      if (order < lastBridgeResult) return;
+      lastBridgeResult = order;
+    }
     const field = byId(id);
     delete field.dataset.readError;
     field.textContent = message || "";
@@ -24,8 +30,12 @@ window.gentUI = (() => {
     }
   }
   function send(request) {
-    return window.gent.send(request).catch(() => {
-      notice("bridge-error", "Gent Desktop could not reach its supervisor.", true);
+    const sequence = ++bridgeSequence;
+    return window.gent.send(request).then(reply => {
+      notice("bridge-error", "", false, sequence);
+      return reply;
+    }, () => {
+      notice("bridge-error", "Gent Desktop could not reach its supervisor.", true, sequence);
       throw new Error("Supervisor unavailable");
     });
   }
@@ -92,49 +102,43 @@ window.gentUI = (() => {
     byId("dialog-form").onsubmit = event => event.preventDefault();
     dialog.showModal(); input.focus(); input.select();
   }
-  const bars = new Map();
   let managing = null;
-  function available(spec, row) {
-    if (!spec.row) return true;
-    if (!row || ["Revoked", "Retired"].includes(row.state)) return false;
-    if (["remove_node","node_role"].includes(spec.kind)) return row.state !== "local" && row.role !== "Owner";
-    return true;
+  function manageButton(title, run, style) {
+    const control = button(title, event => { if (!managing) run(event); }, style);
+    control.dataset.manage = "";
+    control.setAttribute("aria-disabled",String(!!managing));
+    return control;
   }
   function updateActions() {
-    for (const { container, specs, selected } of bars.values()) {
-      specs.forEach((spec, i) => { container.children[i].disabled = !!managing || !available(spec, selected()); });
-    }
+    for (const control of document.querySelectorAll("button[data-manage]")) control.setAttribute("aria-disabled",String(!!managing));
   }
-  function setActions(page, specs = [], selected = () => null) {
-    const container = byId(page + "-actions");
-    const previous = bars.get(page);
-    if (previous && JSON.stringify(previous.specs) === JSON.stringify(specs)) {
-      previous.selected = selected; updateActions(); return;
-    }
-    bars.set(page, { container, specs, selected });
-    function open(spec) {
-      const row = spec.row ? bars.get(page).selected() : null;
-      if (managing || !available(spec,row)) return;
-      const action = { ...spec.values, kind: spec.kind };
-      if (row) action.id = row.id;
-      const run = extra => {
-        managing = page; updateActions();
-        notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
-        request("manage", {action:{...action,...extra}}).catch(() => {
-          managing = null; updateActions(); notice(page + "-notice", "Request could not be sent.", true);
-        });
-      };
-      const fields = (spec.fields || []).map(f => {
-        if (f.key === "role" && row) return {...f,value:row.role === "Admin" ? "admin" : "member"};
-        return {...f,value:row?.[f.key]};
+  function openAction(page, spec, row) {
+    if (managing || (spec.row && !row?.actions.includes(spec.kind))) return;
+    const action = {...spec.values, kind:spec.kind};
+    if (row) action.id = row.id;
+    if (spec.kind === "rename_chat") action.previous_name = row.name;
+    const run = values => {
+      managing = page; updateActions();
+      notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
+      request("manage", {action:{...action,...values}}).catch(() => {
+        managing = null; updateActions(); notice(page + "-notice", "Request could not be sent.", true);
       });
-      if (!fields.length && !spec.confirm) { run({}); return; }
-      const title = spec.title.replace(/…$/, "");
-      present(title, fields, spec.submit || title, run,
-        [row && row.name + "\n" + row.id, spec.confirm || spec.hint], !!spec.confirm);
-    }
-    container.replaceChildren(...specs.map(spec => button(spec.title, () => open(spec))));
-    updateActions();
+    };
+    const fields = (spec.fields || []).map(field => ({
+      ...field, value:field.key === "role" && row ? (row.role === "Admin" ? "admin" : "member") : row?.[field.key]
+    }));
+    if (!fields.length && !spec.confirm) { run({}); return; }
+    const title = spec.title.replace(/…$/, "");
+    present(title, fields, spec.submit || title, run,
+      [row && row.name + "\n" + row.id, spec.confirm || spec.hint], !!spec.confirm);
+  }
+  const bars = new Map();
+  function setActions(page, specs = []) {
+    const key = JSON.stringify(specs);
+    if (bars.get(page) === key) return;
+    bars.set(page,key);
+    byId(page + "-actions").replaceChildren(...specs.map(spec =>
+      manageButton(spec.title, () => openAction(page,spec))));
   }
   function completed(reply) {
     if (reply.page === managing) managing = null;
@@ -152,68 +156,140 @@ window.gentUI = (() => {
     });
     return a;
   }
+  let menu = null, opener = null;
+  function closeMenu(restore = false) {
+    if (!menu) return;
+    const trigger = opener;
+    menu.remove(); menu = null; opener = null;
+    trigger.setAttribute("aria-expanded","false");
+    trigger.removeAttribute("aria-controls");
+    if (restore) trigger.focus({preventScroll:true});
+  }
+  function showMenu(trigger, specs, page, row, last = false) {
+    if (managing) return;
+    if (trigger === opener) { closeMenu(true); return; }
+    closeMenu();
+    opener = trigger;
+    menu = el("div",null,"directory-menu");
+    menu.id = "directory-menu";
+    menu.setAttribute("role","menu"); menu.setAttribute("aria-label",trigger.getAttribute("aria-label"));
+    for (const spec of specs) {
+      const item = button(spec.title, () => { closeMenu(true); openAction(page,spec,row); });
+      item.setAttribute("role","menuitem"); item.tabIndex = -1;
+      menu.append(item);
+    }
+    trigger.setAttribute("aria-expanded","true");
+    trigger.setAttribute("aria-controls",menu.id);
+    trigger.closest(".page").append(menu);
+    const rect = trigger.getBoundingClientRect();
+    menu.style.left = Math.max(4,Math.min(innerWidth-menu.offsetWidth-4,rect.right-menu.offsetWidth)) + "px";
+    menu.style.top = (rect.bottom+menu.offsetHeight+4 <= innerHeight ? rect.bottom+2 : Math.max(4,rect.top-menu.offsetHeight-2)) + "px";
+    (last ? menu.lastElementChild : menu.firstElementChild).focus({preventScroll:true});
+    menu.onkeydown = event => {
+      const items = [...menu.children], i = items.indexOf(document.activeElement);
+      const positions = {ArrowDown:(i+1)%items.length,ArrowUp:(i+items.length-1)%items.length,Home:0,End:items.length-1};
+      if (event.key in positions) { event.preventDefault(); items[positions[event.key]].focus(); }
+      else if (event.key === "Escape") { event.preventDefault(); closeMenu(true); }
+      else if (event.key === "Tab") closeMenu(true);
+    };
+  }
+  function outside(event) {
+    if (menu && !menu.contains(event.target) && !opener.contains(event.target)) closeMenu();
+  }
+  document.addEventListener("pointerdown",outside);
+  document.addEventListener("focusin",outside);
+  document.addEventListener("scroll",() => { if (menu) closeMenu(true); },true);
+  window.addEventListener("resize",() => closeMenu(true));
+
   function directory(page, columns) {
     const outer = byId(page + "-directory");
-    const tools = el("div", null, "directory-tools"), filter = el("input"), count = el("span", null, "directory-count");
-    const wrap = el("div", null, "table-wrap"), table = el("table"), head = table.createTHead().insertRow();
-    const tbody = table.createTBody(), empty = el("p", null, "empty");
-    const actions = el("div", null, "actions"), status = el("p", null, "notice"), detail = el("p", null, "muted");
-    let rows = [], selected = null, sort = null, descending = false, initialized = false;
+    const tools = el("div",null,"directory-tools"), filter = el("input"), count = el("span",null,"directory-count");
+    const wrap = el("div",null,"table-wrap"), table = el("table"), head = table.createTHead().insertRow();
+    const tbody = table.createTBody(), empty = el("p",null,"empty");
+    const actions = el("div",null,"actions"), status = el("p",null,"notice");
+    const inactive = el("label"), includeInactive = el("input");
+    let rows = [], specs = [], sort = null, descending = false, lastReply;
     filter.type = "search"; filter.placeholder = "Filter " + page; filter.setAttribute("aria-label",filter.placeholder);
     actions.id = page + "-actions"; status.id = page + "-notice"; status.setAttribute("role","status");
     table.setAttribute("aria-label", page === "nodes" ? "Cluster nodes" : "Registered chats");
     wrap.tabIndex = 0; wrap.setAttribute("role","region"); wrap.setAttribute("aria-label",table.getAttribute("aria-label"));
-    tools.append(filter, count); wrap.append(table, empty); outer.append(tools,wrap,actions,detail,status);
-    const choice = () => rows.find(r => r.id === selected);
-    function select(id) {
-      selected = id;
-      for (const tr of tbody.rows) {
-        const radio = tr.querySelector("input");
-        tr.dataset.selected = String(radio.value === id); radio.checked = radio.value === id;
+    tools.append(filter);
+    if (page === "chats") {
+      includeInactive.type = "checkbox";
+      inactive.append(includeInactive," Show inactive chats"); inactive.hidden = true; tools.append(inactive);
+      includeInactive.onchange = draw;
+    }
+    tools.append(count,actions); wrap.append(table,empty); outer.append(tools,wrap,status);
+
+    function rowControls(tr,row) {
+      const cell = tr.insertCell(); cell.className = "directory-actions";
+      const eligible = specs.filter(spec => row.actions?.includes(spec.kind));
+      const label = row.name + " (" + row.id + ")";
+      const more = eligible.filter(spec => !spec.destructive);
+      if (more.length) {
+        const trigger = manageButton("⋯",() => showMenu(trigger,more,page,row),"row-action");
+        trigger.setAttribute("aria-label","More actions for " + label);
+        trigger.title = "More actions for " + row.name;
+        trigger.dataset.control = "menu"; trigger.setAttribute("aria-haspopup","menu");
+        trigger.setAttribute("aria-expanded","false");
+        trigger.onkeydown = event => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          event.preventDefault(); showMenu(trigger,more,page,row,event.key === "ArrowUp");
+        };
+        cell.append(trigger);
       }
-      detail.textContent = choice()?.status_detail || ""; detail.hidden = !detail.textContent;
-      updateActions();
+      const remove = eligible.find(spec => spec.destructive);
+      if (remove) {
+        const control = manageButton("×",() => { control.focus(); openAction(page,remove,row); },"row-action remove");
+        const verb = remove.title.replace(/…$/,"");
+        control.title = verb + " · " + row.name;
+        control.dataset.control = remove.kind;
+        control.setAttribute("aria-label",verb + " " + label); cell.append(control);
+      }
     }
     function draw() {
+      const active = menu && tbody.contains(opener) ? opener : document.activeElement;
+      const focusId = active.closest("tr")?.dataset.id, focusControl = active.dataset.control;
+      if (menu && tbody.contains(opener)) closeMenu();
       const query = filter.value.trim().toLocaleLowerCase();
-      const shown = rows.filter(row => columns.some(([k]) => String(row[k] ?? "").toLocaleLowerCase().includes(query)));
+      const current = page === "chats" && !includeInactive.checked ? rows.filter(row => row.state === "Registered") : rows;
+      const shown = current.filter(row => columns.some(([k]) => String(row[k] ?? "").toLocaleLowerCase().includes(query)));
       if (sort) shown.sort((a,b) => String(a[sort] ?? "").localeCompare(String(b[sort] ?? ""),undefined,{numeric:true}) * (descending ? -1 : 1));
-      const focus = document.activeElement?.closest("tbody") === tbody ? document.activeElement.value : null;
+      let restore;
       tbody.replaceChildren();
       for (const row of shown) {
-        const tr = tbody.insertRow();
-        columns.forEach(([key],i) => {
-          const cell = tr.insertCell(), value = row[key] || "—";
-          if (i === 0) {
-            const label = el("label"), radio = el("input");
-            radio.type = "radio"; radio.name = page + "-selection"; radio.value = row.id;
-            radio.addEventListener("change", () => select(row.id));
-            label.append(radio, document.createTextNode(value)); cell.append(label);
-            if (row.id === focus) radio.focus({preventScroll:true});
-          } else cell.textContent = value;
+        const tr = tbody.insertRow(); tr.dataset.id = row.id;
+        for (const [key] of columns) {
+          const cell = tr.insertCell(); cell.textContent = row[key] || "—";
           if (key === "id") cell.className = "identifier";
-        });
-        if (row.status_detail) tr.title = row.status_detail;
-        tr.addEventListener("click", event => { if (!getSelection()?.toString() && !event.target.closest("label,input")) select(row.id); });
+          if (key === "state" && row.status_detail) cell.append(el("small",row.status_detail,"row-detail"));
+        }
+        rowControls(tr,row);
+        if (row.id === focusId && focusControl) {
+          restore = [...tr.querySelectorAll("button")].find(b => b.dataset.control === focusControl);
+        }
       }
-      select(shown.some(r => r.id===selected) ? selected : null);
-      count.textContent = shown.length + " of " + rows.length + " " + page;
+      if (focusId && focusControl) (restore || filter).focus({preventScroll:true});
+      inactive.hidden = !rows.some(row => row.state !== "Registered");
+      count.textContent = shown.length + " of " + current.length + " " + page;
       empty.textContent = query ? "No matching " + page + "." : "No " + page + " to show.";
       empty.hidden = !!shown.length;
-      for (const th of head.cells) th.setAttribute("aria-sort", th.dataset.key === sort ? (descending ? "descending" : "ascending") : "none");
+      for (const th of head.querySelectorAll("[data-key]")) th.setAttribute("aria-sort", th.dataset.key === sort ? (descending ? "descending" : "ascending") : "none");
     }
     columns.forEach(([key,title]) => {
       const th = el("th"); th.scope="col"; th.dataset.key=key;
       th.append(button(title,() => { descending = sort === key && !descending; sort=key; draw(); }));
       head.append(th);
     });
+    const actionHead = el("th","Actions","directory-actions"); actionHead.scope = "col"; head.append(actionHead);
     filter.addEventListener("input",draw);
     return reply => {
-      if (!initialized || JSON.stringify(rows)!==JSON.stringify(reply.rows || [])) {
-        rows=reply.rows || []; initialized=true; draw();
+      const key = JSON.stringify([reply.rows,reply.actions]);
+      if (key !== lastReply) {
+        rows = reply.rows || []; specs = (reply.actions || []).filter(s => s.row);
+        setActions(page,(reply.actions || []).filter(s => !s.row)); draw(); lastReply = key;
       }
-      setActions(page, reply.actions || [], choice);
-      readNotice(status.id, reply.error);
+      readNotice(status.id,reply.error);
     };
   }
   return {byId,el,notice,readNotice,send,request,button,present,closeDialog,setActions,completed,external,directory};

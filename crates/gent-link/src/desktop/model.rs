@@ -35,9 +35,17 @@ fn presence_detail(reason: &str) -> &str {
     }
 }
 
+pub(super) fn can_manage_nodes(members: &[Value]) -> bool {
+    members.iter().any(|member| {
+        member["status"] == "local"
+            && (member["is_owner"] == true || member["can_configure"] == true)
+    })
+}
+
 /// Membership determines which rows may be managed. Sync observations only
 /// describe native peers and may outlive a removal or a hosted carrier change.
 fn node_rows(members: &[Value], sync: &Value) -> Vec<Value> {
+    let admin = can_manage_nodes(members);
     let names: HashMap<_, _> = members
         .iter()
         .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str()?)))
@@ -69,7 +77,15 @@ fn node_rows(members: &[Value], sync: &Value) -> Vec<Value> {
             } else {
                 "Member"
             };
+            let mut actions = Vec::new();
+            if admin {
+                actions.push("rename_node");
+                if node["status"] != "local" && role != "Owner" {
+                    actions.extend(["node_role", "remove_node"]);
+                }
+            }
             let mut row = json!({
+                "actions": actions,
                 "id": node["id"], "name": node["name"], "state": node["status"],
                 "role": role, "host": host,
                 "directory": peer.and_then(|id| directory.get(id)),
@@ -200,10 +216,10 @@ mod tests {
         assert_eq!(
             gui["nodes"]["rows"],
             json!([
-                {"id":"local","name":"Laptop","state":"local","role":"Owner","host":null,"directory":null,"route":null},
-                {"id":"web","name":"Claude","state":"hosted","role":"Member","host":"Laptop","directory":null,"route":null},
-                {"id":"other","name":"Studio","state":"disconnected","role":"Member","host":null,"directory":null,"route":null},
-                {"id":"peer","name":"Studio","state":"connected","role":"Admin","host":null,"directory":"matched","route":"Relay WebSocket"}
+                {"actions":["rename_node"],"id":"local","name":"Laptop","state":"local","role":"Owner","host":null,"directory":null,"route":null},
+                {"actions":["rename_node","node_role","remove_node"],"id":"web","name":"Claude","state":"hosted","role":"Member","host":"Laptop","directory":null,"route":null},
+                {"actions":["rename_node","node_role","remove_node"],"id":"other","name":"Studio","state":"disconnected","role":"Member","host":null,"directory":null,"route":null},
+                {"actions":["rename_node","node_role","remove_node"],"id":"peer","name":"Studio","state":"connected","role":"Admin","host":null,"directory":"matched","route":"Relay WebSocket"}
             ])
         );
         status["members"][1]["presence"]["reason"] = "awaiting_fresh_round_trip".into();

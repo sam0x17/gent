@@ -1,0 +1,11 @@
+.directory-tools .actions:empty { display: none }
+.directory-actions { position: sticky; right: 0; width: 1%; text-align: end; white-space: nowrap }
+td.directory-actions { background: var(--surface); padding-block: 3px }
+th.directory-actions { background: var(--quiet) }
+.directory-actions .row-action { border-color: transparent; min-width: 34px; padding: 2px 6px; font-size: 19px; line-height: 1 }
+.directory-actions .remove:enabled:hover { color: var(--error) }
+.row-detail { display: block; color: var(--muted); font-size: 12px; min-width: 9em }
+.directory-menu { position: fixed; z-index: 10; min-width: 150px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 15px #0003 }
+.directory-menu button { display: block; width: 100%; border: 0; text-align: start }
+.directory-menu button:focus-visible { background: var(--tint); outline-offset: -2px }
+button[data-manage][aria-disabled=true] { opacity: .55; cursor: default }

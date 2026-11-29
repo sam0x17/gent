@@ -103,7 +103,13 @@ async fn set(home: &Path, key: Preference, enabled: bool) -> Result<()> {
     }
 }
 
-fn chats(value: Value) -> Result<Value> {
+fn chats(value: Value, members: &[Value]) -> Result<Value> {
+    let local: std::collections::HashSet<_> = members
+        .iter()
+        .filter(|node| node["status"] == "local" || node["status"] == "hosted")
+        .filter_map(|node| node["id"].as_str())
+        .collect();
+    let admin = super::model::can_manage_nodes(members);
     let mut entries: Vec<Entry> = serde_json::from_value(value)?;
     entries.sort_by_cached_key(|entry| {
         let dates = entry.message_dates;
@@ -129,7 +135,16 @@ fn chats(value: Value) -> Result<Value> {
             } else {
                 "Registered"
             };
+            let mut actions = Vec::new();
+            if state == "Registered" {
+                if local.contains(chat.node_id.as_str()) {
+                    actions.extend(["rename_chat", "unregister"]);
+                } else if admin {
+                    actions.push("unregister");
+                }
+            }
             json!({
+                "actions":actions,
                 "name": chat.name,
                 "node": entry.node_name.unwrap_or(chat.node_id),
                 "provider": chat.provider,
@@ -182,9 +197,13 @@ impl Pages {
         match request {
             Request::Cluster => super::admin::cluster(home),
             Request::Permissions => super::admin::permissions(home).await,
-            Request::Chats => Ok(
-                json!({"rows":chats(owner(home, OwnerOp::Agents).await?)?, "actions":super::admin::directory_actions(true)}),
-            ),
+            Request::Chats => {
+                let nodes = owner(home, OwnerOp::Nodes).await?;
+                let members = nodes.as_array().context("invalid cluster node directory")?;
+                Ok(
+                    json!({"rows":chats(owner(home, OwnerOp::Agents).await?, members)?, "actions":super::admin::directory_actions(true)}),
+                )
+            }
             Request::Settings => Ok(json!({"values":settings(home)?})),
             Request::Set { key, enabled } => {
                 set(home, key, enabled).await?;
@@ -383,15 +402,18 @@ mod tests {
         };
         let mut undated_gent = row("5", "Old Gent", None, Some(900));
         undated_gent["has_gent_messages"] = true.into();
-        let rows = chats(json!([
-            undated_gent,
-            row("9", "Unknown", None, None),
-            row("4", "A", None, Some(400)),
-            row("3", "Z", Some(30), Some(999)),
-            row("2", "beta", Some(35), None),
-            row("8", "Recent", None, Some(800)),
-            row("1", "Beta", Some(35), Some(100)),
-        ]))
+        let rows = chats(
+            json!([
+                undated_gent,
+                row("9", "Unknown", None, None),
+                row("4", "A", None, Some(400)),
+                row("3", "Z", Some(30), Some(999)),
+                row("2", "beta", Some(35), None),
+                row("8", "Recent", None, Some(800)),
+                row("1", "Beta", Some(35), Some(100)),
+            ]),
+            &[],
+        )
         .unwrap();
         let ids: Vec<_> = rows
             .as_array()
@@ -403,10 +425,37 @@ mod tests {
     }
 
     #[test]
+    fn chat_actions_follow_the_host_and_local_administration_grant() {
+        let mut members = vec![
+            json!({"id":"native","status":"local","can_configure":false}),
+            json!({"id":"web","status":"hosted"}),
+            json!({"id":"other","status":"connected"}),
+        ];
+        let entries: Vec<_> = ["native","web","other"].iter().map(|id| {
+            json!({"id":id,"name":"same","node_id":id,"provider":"test","last_seen":1,"revoked":false})
+        }).collect();
+        for admin in [false, true] {
+            members[0]["can_configure"] = admin.into();
+            let rows = chats(json!(entries), &members).unwrap();
+            for row in rows.as_array().unwrap() {
+                let expected = if row["id"] != "other" {
+                    json!(["rename_chat", "unregister"])
+                } else if admin {
+                    json!(["unregister"])
+                } else {
+                    json!([])
+                };
+                assert_eq!(row["actions"], expected);
+            }
+        }
+    }
+
+    #[test]
     fn chat_inventory_includes_retired_chats() {
         let old = json!({"id":"c","name":"Old","node_id":"remote","provider":"codex","last_seen":1,"revoked":false,"retired":true});
-        let chat = &chats(json!([old])).unwrap()[0];
+        let chat = &chats(json!([old]), &[]).unwrap()[0];
         assert_eq!(chat["state"], "Retired");
+        assert_eq!(chat["actions"], json!([]));
         assert_eq!(chat["node"], "remote");
     }
 }
