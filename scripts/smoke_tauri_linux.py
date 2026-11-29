@@ -20,6 +20,39 @@ from desktop_tray_fixture import TrayHost
 from mcp_client import Client
 
 
+def stacked_restore(process, cli, home):
+    def hide_buttons():
+        return pyatspi.findAllDescendants(pyatspi.Registry.getDesktop(0), lambda item:
+            item.getRole() == pyatspi.ROLE_PUSH_BUTTON and item.name == "Hide dashboard")
+
+    with ExitStack() as cleanup:
+        for name in ("North", "South"):
+            owner = Client([*cli, "mcp", "serve", "--binding", home / f"board-{name}.key"])
+            cleanup.callback(owner.close)
+            owner.call("gent_register", {"name":name, "provider":"generic-mcp"})
+            owner.call("gent_dashboard_publish", {"expected_revision":0, "title":name, "html":f"<p>{name}</p>"})
+            cleanup.callback(owner.call, "gent_dashboard_delete", {"expected_revision":1})
+        wait_for(process, lambda: len(hide_buttons()) == 3, "three board rows", timeout=45)
+        first, second, last = hide_buttons()
+        adjacent = pyatspi.findAncestor(second, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE)
+        update = find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update", root=adjacent, exact=True, showing=False)
+        first.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+        assert first.queryComponent().grabFocus()
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        wait_for(process, lambda: update.getState().contains(pyatspi.STATE_FOCUSED), "hide kept focus on the next board")
+        summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True, showing=False),
+                           "one hidden board")
+        summary.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+        article = pyatspi.findAncestor(last, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE)
+        board = article.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        footer = summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        assert board.y + board.height <= footer.y and abs(board.x - footer.x) <= 1
+        assert summary.queryComponent().grabFocus()
+        subprocess.run(["xdotool", "key", "Return", "Tab", "Return"], check=True)
+        wait_for(process, lambda: len(hide_buttons()) == 3, "restored board in stack")
+    wait_for(process, lambda: len(hide_buttons()) == 1, "removed temporary boards", timeout=45)
+
+
 def restore_offline(process, home, choice_name):
     click(process, pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard")
     summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True), "last hidden board")
@@ -75,6 +108,7 @@ def boards(process, cli, home, env, publisher, agent):
     action, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "focused action after publication")
     assert action["recipient"] == agent["id"] and action["text"].endswith("Review batch 2.")
     publisher.call("gent_ack", {"message_id":action["id"]})
+    stacked_restore(process, cli, home)
     hide = find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", exact=True)
     assert hide.queryComponent().grabFocus()
     subprocess.run(["xdotool", "key", "Return"], check=True)
@@ -82,13 +116,26 @@ def boards(process, cli, home, env, publisher, agent):
     summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True), "restore menu")
     example = wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Example dashboard", exact=True), "example board")
     article = pyatspi.findAncestor(example, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE)
+    article.queryComponent().scrollTo(pyatspi.SCROLL_TOP_EDGE)
+    document = pyatspi.findAncestor(summary, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+    viewport = document.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     board = article.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     footer = summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     assert board.height > 0 and footer.height > 0 and board.y + board.height <= footer.y
+    assert footer.y + footer.height <= viewport.y + viewport.height + 1
+    assert abs(footer.x - board.x) <= 1, "Restore should start at the board's left edge"
     wait_for(process, lambda: summary.getState().contains(pyatspi.STATE_FOCUSED), "restore focused after hide")
     subprocess.run(["xdotool", "key", "Return", "Tab"], check=True)
     choice = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, title + " · " + agent["name"]), "hidden publisher")
     wait_for(process, lambda: choice.getState().contains(pyatspi.STATE_FOCUSED), "keyboard restore choice")
+    # Opening the disclosure adds content below the board. The board keeps its height,
+    # and scrolling back to its heading moves the disclosure out of the viewport.
+    assert article.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).height == board.height
+    opened_y = summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y
+    example.queryComponent().scrollTo(pyatspi.SCROLL_TOP_EDGE)
+    wait_for(process, lambda: summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y > opened_y,
+             "Restore scrolled with the board")
+    choice.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     subprocess.run(["xdotool", "key", "Return"], check=True)
     wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Second observed result"), "restored document")
     update = find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update", exact=True)

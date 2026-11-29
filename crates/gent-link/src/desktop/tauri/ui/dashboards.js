@@ -227,6 +227,7 @@ window.gentDashboards = (() => {
     }
     if (reply.error || reply.notice) report(reply.error || reply.notice, !!reply.error);
     const hide = document.activeElement?.closest(".board-hide");
+    const rowIndex = hide ? Array.from(list.children).indexOf(hide.closest(".board-card")) : -1;
     if (Array.isArray(reply.rows)) {
       // An account switch can replace the whole view in lieu of a refresh acknowledgment.
       if (reply.pro_required || (reply.error && !reply.rows.length && !reply.stale)) refreshing.clear();
@@ -239,6 +240,7 @@ window.gentDashboards = (() => {
         summary.textContent = reply.all_hidden ? "All dashboards are hidden." : "No chats have published a dashboard.";
       }
       summary.hidden = !summary.textContent;
+      list.classList.toggle("all-hidden", !!reply.all_hidden && !!reply.example && !reply.rows.length);
       renderRows(reply.example && !reply.rows.length ? [reply.example] : reply.rows);
     } else if (reply.stale && !stale) {
       stale = true;
@@ -252,7 +254,11 @@ window.gentDashboards = (() => {
       }
     }
     if (Array.isArray(reply.hidden)) setHidden(reply.hidden);
-    if (hide && !hide.isConnected && !restore.hidden) restore.querySelector("summary").focus();
+    if (rowIndex >= 0 && !hide.isConnected && !restore.hidden) {
+      const adjacent = list.children[Math.min(rowIndex, list.children.length - 1)];
+      const control = adjacent?.querySelector(".board-bar button:enabled") || restore.querySelector("summary");
+      control.focus();
+    }
   }
 
   function mount(container) {
@@ -265,7 +271,9 @@ window.gentDashboards = (() => {
     summary.hidden = restore.hidden = retry.hidden = true;
     report("Loading dashboards…");
     list = el("div", null, "board-list");
-    container.replaceChildren(summary, feedback, retry, list, restore);
+    const bay = el("div", null, "board-bay");
+    bay.append(list, restore);
+    container.replaceChildren(summary, feedback, retry, bay);
   }
 
   function visible(next) {
