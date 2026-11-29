@@ -50,6 +50,7 @@ pub enum Failure {
     Connection,
     ToolSchema,
     RequestPayload,
+    HostError,
 }
 impl Failure {
     pub fn label(self) -> &'static str {
@@ -59,6 +60,7 @@ impl Failure {
             Self::Connection => "a connection error",
             Self::ToolSchema => "a provider tool-schema error",
             Self::RequestPayload => "a provider request-format error",
+            Self::HostError => "a host-reported error",
         }
     }
 }

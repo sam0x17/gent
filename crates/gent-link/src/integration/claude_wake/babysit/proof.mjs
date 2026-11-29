@@ -197,9 +197,11 @@ await tick();
 assert.equal(store.size,0);
 assert.equal(prompts.length,1);
 await turn();
-await failure('authentication_failed');
 await failure('rate_limit',{agent_id:'child'});
 assert.equal(store.size,0);
+await failure('future_provider_error',{error_details:'Synthetic terminal failure'});
+assert.equal([...store.values()][0].reason,'host_error');
+await human();
 
 // Old releases stored raw details at v1. Migration must never replay them.
 store.set('gent-babysitter/v1/'+session,{details:'private text'});

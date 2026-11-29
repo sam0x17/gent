@@ -331,10 +331,7 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
             code,
             details,
         } => {
-            let reason = crate::babysitter::classify(&code, &details);
-            if let Some(reason) = reason
-                && !home.join("babysitter-disabled").try_exists()?
-            {
+            if !home.join("babysitter-disabled").try_exists()? {
                 // Claude 2.1.325's retained guard cannot identify the sender of a
                 // bare "please continue". Only a goal supplies an admissible action.
                 // See scripts/prove_claude_chat_admission.py for the native probe.
@@ -342,7 +339,8 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
                     babysit::capture(directory, &input.session_id, &path, started_ms, observed_ms)?
                         .map(|source| babysit::Record {
                             turn,
-                            reason,
+                            reason: crate::babysitter::classify(&code, &details)
+                                .unwrap_or(gent_protocol::notifications::Failure::HostError),
                             failed_at: observed_ms / 1000,
                             source,
                         });

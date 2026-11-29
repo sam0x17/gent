@@ -8,6 +8,9 @@ async fn delayed_background_completions_are_scoped_to_their_owning_turns() -> Re
     let node = Node::start().await?;
     for case in [
         "resume",
+        "active goal with new error",
+        "new error with queued input",
+        "new error with different rollout",
         "foreign thread",
         "current turn",
         "failed turn background work",
@@ -53,7 +56,17 @@ async fn delayed_background_completions_are_scoped_to_their_owning_turns() -> Re
         state.goal["updatedAt"] = json!(end);
         state.turn["startedAt"] = json!(start);
         state.turn["completedAt"] = json!(end);
-        state.turn["error"] = json!({"message":PAYLOAD,"codexErrorInfo":"other"});
+        let (message, code) = if case.contains("new error") {
+            state.goal["status"] = json!("active");
+            state.goal["updatedAt"] = json!(start - 1);
+            if case == "new error with queued input" {
+                state.queue = vec![json!({"id": Uuid::now_v7()})];
+            }
+            ("Synthetic failure", "futureProviderError")
+        } else {
+            (PAYLOAD, "other")
+        };
+        state.turn["error"] = json!({"message":message,"codexErrorInfo":code});
         let event = |payload: Value| json!({"type":"event_msg","payload":payload});
         let mut rows = vec![json!({"type":"session_meta","payload":{"id":thread}})];
         rows.push(event(
@@ -77,7 +90,7 @@ async fn delayed_background_completions_are_scoped_to_their_owning_turns() -> Re
         rows.push(event(
             json!({"type":"task_complete","turn_id":turn,"started_at":start,
             "completed_at":end + i64::from(case == "mismatched completion"),
-            "error":{"message":PAYLOAD,"codex_error_info":"other"}}),
+            "error":{"message":message,"codex_error_info":if case == "new error with different rollout" {"other"} else {code}}}),
         ));
         let receipt = |delay: i64, turn: Uuid, item: Value| {
             let time = chrono::DateTime::from_timestamp(end + delay, 0).unwrap();
@@ -179,7 +192,10 @@ async fn delayed_background_completions_are_scoped_to_their_owning_turns() -> Re
         let observed = exercise(&node, state, after, false, 2).await?;
         assert_eq!(
             observed.resumes,
-            usize::from(matches!(case, "resume" | "failed turn background work")),
+            usize::from(matches!(
+                case,
+                "resume" | "failed turn background work" | "active goal with new error"
+            )),
             "{case}"
         );
         assert_eq!(observed.notices, observed.resumes, "{case}");

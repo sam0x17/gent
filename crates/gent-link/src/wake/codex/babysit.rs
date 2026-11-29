@@ -38,6 +38,11 @@ struct Stall {
 }
 
 pub(super) fn terminal_failure(last: &Value) -> Option<Failure> {
+    // Ordinary chats opt in to retries for the known provider failures.
+    goal_failure(last).filter(|reason| *reason != Failure::HostError)
+}
+
+fn goal_failure(last: &Value) -> Option<Failure> {
     // An interrupted turn can retain an earlier provider error after the user
     // cancels. Only the terminal failed state attributes the stop to the error.
     let error = &last["error"];
@@ -51,6 +56,9 @@ pub(super) fn terminal_failure(last: &Value) -> Option<Failure> {
         _ => return None,
     };
     let message = error["message"].as_str()?;
+    if !error["additionalDetails"].is_null() && !error["additionalDetails"].is_string() {
+        return None;
+    }
     classify(code, message)
         .or_else(|| {
             let details = error["additionalDetails"]
@@ -62,6 +70,7 @@ pub(super) fn terminal_failure(last: &Value) -> Option<Failure> {
             let http = &error["codexErrorInfo"]["httpConnectionFailed"];
             (http["httpStatusCode"].as_u64() == Some(503)).then_some(Failure::Capacity)
         })
+        .or(Some(Failure::HostError))
 }
 
 async fn stalled(host: &mut Host, thread: &str) -> Result<Option<Stall>> {
@@ -93,14 +102,6 @@ async fn stalled(host: &mut Host, thread: &str) -> Result<Option<Stall>> {
     {
         return Ok(None);
     }
-    let path = if goal.status == "blocked" {
-        let Some(path) = meta["path"].as_str() else {
-            return Ok(None);
-        };
-        Some(PathBuf::from(path))
-    } else {
-        None
-    };
     let Some(candidate) = history::candidate(host, &goal).await? else {
         return Ok(None);
     };
@@ -110,9 +111,12 @@ async fn stalled(host: &mut Host, thread: &str) -> Result<Option<Stall>> {
     let failed_at = last["completedAt"]
         .as_i64()
         .context("missing completion time")?;
-    let rollout = if let Some(path) = path {
+    let rollout = if goal.status == "blocked" || reason == Failure::HostError {
+        let Some(path) = meta["path"].as_str() else {
+            return Ok(None);
+        };
         let Some((evidence, _)) =
-            rollout::Evidence::read(path, goal.clone(), candidate, false).await?
+            rollout::Evidence::read(path.into(), goal.clone(), candidate, false).await?
         else {
             return Ok(None);
         };
@@ -143,7 +147,7 @@ pub(super) async fn inspect(
         return Ok(());
     };
     let mut direct = Vec::new();
-    let response = if let Some(evidence) = &stall.rollout {
+    if let Some(evidence) = &stall.rollout {
         let Some(inputs) = evidence.confirm(&stall.goal).await? else {
             return Ok(());
         };
@@ -151,6 +155,8 @@ pub(super) async fn inspect(
         if !confirmed_inputs(home, credential, thread, &direct).await? {
             return Ok(());
         }
+    }
+    let response = if stall.goal.status == "blocked" {
         crate::wake::verified_blocked_claim(
             home,
             credential,

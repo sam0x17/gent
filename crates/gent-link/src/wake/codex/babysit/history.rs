@@ -99,7 +99,7 @@ pub(super) async fn candidate(host: &mut Host, goal: &Goal) -> Result<Option<Can
                 return Ok(None);
             }
             newer_start = Some(times.started);
-            if let Some(reason) = terminal_failure(turn) {
+            if let Some(reason) = goal_failure(turn) {
                 let failure = Failed {
                     turn: turn.clone(),
                     reason,
@@ -124,7 +124,9 @@ pub(super) async fn candidate(host: &mut Host, goal: &Goal) -> Result<Option<Can
                     _ => false,
                 };
                 if !eligible
-                    || (blocked && !queue_checked && !queue_empty(host, goal, deadline).await?)
+                    || ((blocked || reason == Failure::HostError)
+                        && !queue_checked
+                        && !queue_empty(host, goal, deadline).await?)
                 {
                     return Ok(None);
                 }
@@ -158,7 +160,7 @@ pub(super) async fn candidate(host: &mut Host, goal: &Goal) -> Result<Option<Can
                                 && !ids.contains(&t.id))
                             .then_some(())?;
                             Some(Failed {
-                                reason: terminal_failure(prior)?,
+                                reason: goal_failure(prior)?,
                                 turn: prior.clone(),
                             })
                         })

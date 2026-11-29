@@ -17,7 +17,7 @@ On your first machine, choose **Create a cluster** and sign in with GitHub. Anyo
 
 Automatic updates are on by default. To pause them on this machine, run `gent update disable` or turn off **Automatically update Gent** in Gent Desktop’s **Settings**. While paused, Gent still applies an explicit cluster switch between Stable and Beta once. Run `gent update enable` to resume routine updates.
 
-Free includes Babysitter on Stable and Beta. After a recognized provider failure, it can resume a goal in a managed Codex or Claude Code chat. You can also opt in to recovery for ordinary Codex chats.
+Free includes Babysitter on Stable and Beta. It can resume a goal when Codex or Claude Code reports a terminal error, including a new error code. You can also opt in to recovery for ordinary Codex chats after recognized provider failures.
 
 Pro costs $8 USD per month for one person and adds chat dashboards. You can enroll multiple active nodes in a cluster, up to the protocol’s technical limits. Run `gent auth billing` on a signed-in machine to review your plan and see whether checkout is available. [Plans and pricing](https://gent.link/pricing)
 
