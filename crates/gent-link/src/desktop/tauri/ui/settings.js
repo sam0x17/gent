@@ -14,25 +14,36 @@ window.gentSettings = (() => {
   ];
   const switches = new Map(), edit = button("Edit full configuration…", () => perform("edit"));
   const channel = el("select"), retry = button("Retry request", () => channelRequest("retry_release_channel"));
+  const apply = button("Switch channel", () => {
+    if (!apply.disabled) channelRequest("set_release_channel",{channel:channel.value});
+  });
   const channelNotice = el("p",null,"muted");
-  let channelView = {}, channelBusy = false, values = {}, busy = false, draft = false;
+  const feedback = byId("settings-notice");
+  let channelView = {}, channelBusy = false, values = null, busy = null, draft = false, enrolled;
+  let requestFocus;
   function sync() {
     for (const [key, box] of switches) {
-      if (!busy) box.checked = values[key] === true;
-      box.disabled = busy || typeof values[key] !== "boolean";
+      if (!busy) box.checked = values?.[key] === true;
+      box.disabled = !!busy || typeof values?.[key] !== "boolean";
     }
-    edit.disabled = busy;
-    for (const id of ["discard","save","publish","config-text"]) byId(id).disabled = busy;
+    edit.disabled = !!busy || !values || enrolled === false;
+    for (const id of ["discard","save","publish","config-text"]) byId(id).disabled = !!busy;
     editor.hidden = !draft; form.hidden = draft;
   }
   function perform(op, fields) {
     if (busy) return;
-    busy = true; sync(); notice("settings-notice","");
+    requestFocus = document.activeElement;
+    busy = op; sync(); notice("settings-notice","");
+    if (op === "set") switches.get(fields.key).closest(".preference").after(feedback);
+    else if (op === "settings") form.before(feedback);
+    else if (op === "edit") edit.after(feedback);
+    else editor.after(feedback);
     request(op,fields).catch(() => receive({error:"Request could not be sent."}));
   }
   function syncChannel() {
-    channel.value = channelView.current || "";
     channel.disabled = channelBusy || !["stable","beta"].includes(channelView.current) || !channelView.can_set;
+    apply.hidden = !channelView.can_set;
+    apply.disabled = channel.disabled || !["stable","beta"].includes(channel.value) || channel.value === channelView.current;
     retry.hidden = !channelView.retry; retry.disabled = channelBusy;
   }
   function channelRequest(op, fields) {
@@ -43,7 +54,8 @@ window.gentSettings = (() => {
   }
   function receiveChannel(reply) {
     channelBusy = false;
-    if (Object.hasOwn(reply,"current")) channelView = reply;
+    channelView = Object.hasOwn(reply,"current") ? reply : {pending:channelView.pending};
+    channel.value = channelView.current || "";
     channelNotice.textContent = reply.notice || reply.error || "";
     syncChannel();
   }
@@ -59,13 +71,15 @@ window.gentSettings = (() => {
         const section=el("div",null,"preference"), label=el("label","Cluster release channel");
         channel.id="release-channel"; label.htmlFor=channel.id;
         label.append(el("span","Switching requests one update per node, even when automatic updates are paused.","muted"));
-        channel.append(new Option("Unavailable",""),new Option("Stable","stable"),new Option("Beta","beta"));
+        const unavailable = new Option("Unavailable",""); unavailable.disabled = true;
+        channel.append(unavailable,new Option("Stable","stable"),new Option("Beta","beta"));
         channel.addEventListener("change",() => {
-          const choice = channel.value;
-          if (["stable","beta"].includes(choice) && choice !== channelView.current) channelRequest("set_release_channel",{channel:choice});
+          syncChannel();
+          channelNotice.textContent = apply.disabled ? channelView.notice || "" : "Current channel: "+channelView.current+".";
         });
         channelNotice.setAttribute("role","status");
-        section.append(label,channel,retry); card.append(section,channelNotice);
+        const controls=el("div",null,"actions"); controls.append(channel,apply,retry);
+        section.append(label,controls); card.append(section,channelNotice);
       }
     }
     if (title==="Network") card.append(el("p","Network changes take effect when the daemon restarts.","muted"));
@@ -78,17 +92,30 @@ window.gentSettings = (() => {
     perform("save",{text:text.value,publish:true});
   },["Publish these shared settings to the cluster?"],true);
   function receive(reply) {
-    busy = false;
+    const operation = busy, wasDraft = draft;
+    const keepFocus = document.activeElement === requestFocus || document.activeElement === document.body;
+    busy = null;
+    if (operation === "settings" && reply.error) values = null;
     if (reply.values) values = reply.values;
     if (typeof reply.document === "string") { draft = true; text.value = reply.document; }
     else if (!reply.error && (reply.saved || !reply.values)) { draft = false; text.value = ""; }
     sync();
     notice("settings-notice",reply.error || reply.notice,!!reply.error);
-    if (typeof reply.document === "string" && !byId("settings").hidden) text.focus();
+    if (keepFocus && !byId("settings").hidden) {
+      if (!wasDraft && draft) text.focus();
+      else if (wasDraft && !draft) edit.focus();
+      else if (operation !== "settings" && requestFocus && byId("settings").contains(requestFocus)) requestFocus.focus({preventScroll:true});
+      if (operation === "set" && reply.error) feedback.scrollIntoView({block:"nearest"});
+    }
+    requestFocus = null;
   }
   function load() {
     if (!draft) { perform("settings"); channelRequest("release_channel"); }
   }
   sync();syncChannel();
-  return {receive,receiveChannel,load,poll() { if (!draft && channelView.pending) channelRequest("release_channel"); }};
+  return {receive,receiveChannel,load,enrollment(value) {
+    enrolled = value;
+    byId("settings-setup").hidden = value;
+    sync();
+  },poll() { if (!draft && channelView.pending) channelRequest("release_channel"); }};
 })();

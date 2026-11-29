@@ -54,6 +54,7 @@
       </div>
     </section>
     <section id="settings" class="page" hidden><header class="page-head"><h1>Settings</h1></header>
+      <p id="settings-setup" class="notice" hidden>Set up this node on the Status tab to change its settings.</p>
       <div id="preferences"></div>
       <section id="editor" class="card" hidden><h2><label for="config-text">Full configuration</label></h2>
         <p class="muted">Save locally writes config.toml. Publishing also submits node and cluster names and policy to the cluster.</p>
@@ -71,10 +72,10 @@
     <section id="about" class="page" hidden>
       <header class="page-head"><h1>About</h1></header><section class="card about-identity">
         <img src="inkling.svg" alt="Gent logo" width="84" height="84">
-        <div><h2>Gent Desktop</h2><p id="about-detail" class="lines"></p><a id="gent-site" href="https://gent.link">gent.link</a></div>
+        <div><h2>Gent Desktop</h2><p id="about-detail" class="lines">Loading release information…</p><a id="gent-site" href="https://gent.link">gent.link</a></div>
       </section>
-      <section class="card" id="release" hidden><h2 id="release-heading"></h2><p class="lines" id="release-notes"></p></section>
       <div id="about-actions" class="actions"></div><p id="about-notice" role="status" class="notice" hidden></p>
+      <section class="card" id="release" hidden><h2 id="release-heading"></h2><p class="lines" id="release-notes"></p></section>
     </section>
   </main>
   <dialog id="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="dialog-body"></div><div id="dialog-buttons" class="actions"></div></form></dialog>

@@ -88,6 +88,7 @@ td.identifier { font: 12px/1.4 ui-monospace,monospace; overflow-wrap: anywhere; 
 .about-identity { display: flex; align-items: center; gap: 20px }
 .about-identity img { display: block }
 .about-identity h2 { font-size: 24px }
+#about-actions:not(:empty) { margin-bottom: 14px }
 #release-notes { margin-top: 12px; line-height: 1.6 }
 dialog { border: 1px solid var(--border); border-radius: 12px; padding: 20px; color: var(--text); background: var(--surface); width: min(440px, calc(100% - 28px)); max-height: 88vh; overflow: auto; box-shadow: 0 12px 50px #0003 }
 dialog::backdrop { background: #16161680 }

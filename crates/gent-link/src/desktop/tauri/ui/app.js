@@ -3,7 +3,7 @@
   const settings = window.gentSettings, dashboards = window.gentDashboards;
   const names = ["Dashboard","Status","Chats","Stats","Settings","Permissions","About"];
   const tabs = new Map(), reads = new Set(), reread = new Set();
-  let current = "dashboard", visible = false, lastStatus, enrolled, statusBusy = false;
+  let current = "dashboard", visible = false, lastStatus, enrolled, statusOp = null, queuedAction = null;
   let lastStatusRead = null, statusQueued = false, statsOp = null, liveQueued = false;
   const nodes = directory("nodes", [["name","Node"],["state","Status"],["role","Role"],["directory","Directory"],["route","Last transport"],["host","Hosted by"],["id","Node ID"]]);
   const chats = directory("chats", [["name","Chat"],["node","Node"],["provider","Provider"],["state","Registration"],["id","Chat ID"]]);
@@ -44,17 +44,22 @@
     });
   }
   function service(action="refresh") {
-    if (statusBusy) { if (action==="refresh") statusQueued=true; return; }
+    if (statusOp) {
+      if (action==="refresh") statusQueued=true;
+      else if (statusOp==="refresh" && !queuedAction) { queuedAction=action; daemonButtons(); }
+      return;
+    }
     lastStatusRead = Date.now();
-    statusBusy=true; daemonButtons();
-    send(action).catch(() => { statusBusy=false; daemonButtons(); });
+    statusOp=action; daemonButtons();
+    send(action).catch(() => snapshot({error:"Could not read daemon status. Refresh to try again."}));
   }
   function daemonButtons() {
     const m=lastStatus || {};
     const stop=!!(m.running || m.can_stop);
+    const busy=!!queuedAction || (statusOp !== null && statusOp !== "refresh");
     byId("daemon-toggle").textContent=stop ? "Stop daemon" : "Start daemon";
-    byId("daemon-toggle").disabled=statusBusy || !(stop ? m.can_stop : m.can_start);
-    byId("daemon-restart").disabled=statusBusy || !m.can_stop;
+    byId("daemon-toggle").disabled=busy || !(stop ? m.can_stop : m.can_start);
+    byId("daemon-restart").disabled=busy || !m.can_stop;
   }
   byId("daemon-toggle").onclick=() => service(lastStatus?.can_stop ? "stop" : "start");
   byId("daemon-restart").onclick=() => service("restart");
@@ -90,25 +95,29 @@
     if (visible && current!=="status") service();
   }
   function snapshot(m) {
-    statusBusy=false;
+    statusOp=null;
+    const action=queuedAction; queuedAction=null;
     notice("status-error",m.error,!!m.error);
-    if ("state" in m) {
+    if ("state" in m || m.error) {
       lastStatus=m;
       if (typeof m.enrolled==="boolean" && enrolled!==m.enrolled) {
-        enrolled=m.enrolled; byId("account-card").open=!enrolled;
+        enrolled=m.enrolled; settings.enrollment(enrolled); byId("account-card").open=!enrolled;
       }
       byId("health").hidden=!enrolled; byId("node-directory").hidden=!enrolled;
       byId("status-title").textContent=enrolled===false ? "Set up this node" : "Status";
       byId("local-node").textContent=m.node ? "Local node · "+m.node : "";
       byId("cluster-name").textContent=m.cluster || "Cluster";
-      byId("daemon-state").textContent="Daemon "+String(m.state).toLowerCase();
+      byId("daemon-state").textContent="Daemon "+String(m.state || "status unavailable").toLowerCase();
       byId("daemon-state").dataset.running=String(!!m.running);
       for (const [element,key] of [["sync","sync"],["queue","queue"],["chat-count","chats"]]) byId(element).textContent=m[key] ?? "—";
       byId("connection").textContent=m.connection || ""; byId("connection").hidden=!m.connection;
-      if (m.nodes) nodes(m.nodes);
+      if (m.nodes || m.error) nodes(m.nodes || {rows:[],actions:[]});
     }
     daemonButtons();
-    if (statusQueued && visible) { statusQueued=false; service(); }
+    if (action && visible && current==="status" && (action==="start" ? m.can_start : m.can_stop)) {
+      statusQueued=false;
+      service(action);
+    } else if (statusQueued && visible) { statusQueued=false; service(); }
     else statusQueued=false;
   }
   function statsTable(id,caption,columns,rows,emptyText) {
@@ -143,7 +152,13 @@
     byId("senders").hidden=radio.value!=="senders"; byId("reports").hidden=radio.value!=="reports";
   };
 
+  let aboutContent;
   function about(m) {
+    setActions("about",m.actions);
+    readNotice("about-notice", m.error);
+    const content=JSON.stringify([m.detail,m.version,m.revision,m.revision_url,m.latest_release,m.error]);
+    if (content === aboutContent) return;
+    aboutContent=content;
     const repo="https://github.com/sam0x17/gent", release=m.error ? {} : m.latest_release || {};
     const version=typeof release.version==="string" ? release.version.replace(/^v/,"") : "";
     const releaseUrl=/^[0-9][0-9A-Za-z.+-]{0,127}$/.test(version) && release.url===repo+"/releases/tag/v"+version ? release.url : null;
@@ -163,8 +178,6 @@
     const heading=byId("release-heading"); heading.textContent=notes ? "Release notes" : "Latest release";
     if (version) heading.append(" ",external("v"+version,releaseUrl));
     byId("release-notes").textContent=notes;
-    setActions("about",m.actions);
-    readNotice("about-notice", m.error);
   }
   byId("gent-site").replaceWith(external("gent.link","https://gent.link"));
   function receive(event) {
@@ -208,7 +221,7 @@
   window.addEventListener("gent-message",receive);
   setInterval(() => {
     if (visible && current==="settings") settings.poll();
-    if (!statusBusy && (visible || (lastStatusRead !== null && Date.now() - lastStatusRead >= 60000))) service();
+    if (!statusOp && (visible || (lastStatusRead !== null && Date.now() - lastStatusRead >= 60000))) service();
   },15000);
   if (window.gent) window.gent.ready().catch(() => notice("bridge-error","Could not connect to Gent Desktop.",true));
   else notice("bridge-error","Open this window from Gent Desktop to connect to the supervisor.",true);

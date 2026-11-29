@@ -74,6 +74,9 @@ def first_run(cli, home, env):
         for title in ("Resume goals after provider failures", "Continue ordinary chats after provider errors"):
             box = wait_for(process, lambda: find(pyatspi.ROLE_CHECK_BOX, title), title)
             assert not box.getState().contains(pyatspi.STATE_ENABLED)
+        wait_for(process, lambda: find(None, "Set up this node on the Status tab"), "first-run settings guidance")
+        editor = find(pyatspi.ROLE_PUSH_BUTTON, "Edit full configuration", showing=False)
+        assert editor and not editor.getState().contains(pyatspi.STATE_ENABLED)
         assert not (home / "config.toml").exists()
         with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
             control.sendto(b"quit", str(home / "auth/desktop/desktop.sock"))
@@ -162,6 +165,27 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         assert checkbox.getState().contains(pyatspi.STATE_CHECKED)
         assert checkbox.queryAction().doAction(0)
         wait_for(process, lambda: not (home / "babysitter-ordinary-enabled").exists(), "setting removal")
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Edit full configuration", scroll=True)
+        cancel = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True), "config editor")
+        cancel.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+        assert cancel.queryComponent().grabFocus() and cancel.queryAction().doAction(0)
+        def editor_button():
+            return find(pyatspi.ROLE_PUSH_BUTTON, "Edit full configuration", showing=False)
+        wait_for(process, lambda: editor_button() and editor_button().getState().contains(pyatspi.STATE_FOCUSED),
+                 "focus returned to configuration editor button")
+
+        # Make a read fail after an authoritative success. The CLI and daemon own this same fixture.
+        config = home / "config.toml"
+        config.chmod(0o644)
+        try:
+            click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
+            wait_for(process, lambda: find(None, "record must be private", showing=False), "settings read error")
+            assert not editor_button().getState().contains(pyatspi.STATE_ENABLED)
+            assert not find(pyatspi.ROLE_CHECK_BOX, option, showing=False).getState().contains(pyatspi.STATE_ENABLED)
+        finally:
+            config.chmod(0o600)
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
+        wait_for(process, switch, "preference editing restored")
         click(process, pyatspi.ROLE_PAGE_TAB, "Stats")
         wait_for(process, lambda: find(None, "Accepted sends"), "cluster traffic statistics")
         click(process, pyatspi.ROLE_PAGE_TAB, "About")
