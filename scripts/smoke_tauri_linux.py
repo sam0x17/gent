@@ -21,9 +21,14 @@ from mcp_client import Client
 
 
 def stacked_restore(process, cli, home):
-    def hide_buttons():
-        return pyatspi.findAllDescendants(pyatspi.Registry.getDesktop(0), lambda item:
-            item.getRole() == pyatspi.ROLE_PUSH_BUTTON and item.name == "Hide dashboard")
+    hide = find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", exact=True)
+    gallery = pyatspi.findAncestor(hide, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE).parent
+
+    # Board documents have separate WebKit accessibility trees that disappear on deletion.
+    # Count just the gallery's direct article children, without descending into those documents.
+    def cards(count):
+        articles = [item for item in gallery if item.getRole() == pyatspi.ROLE_ARTICLE]
+        return articles if len(articles) == count else None
 
     with ExitStack() as cleanup:
         for name in ("North", "South"):
@@ -32,25 +37,23 @@ def stacked_restore(process, cli, home):
             owner.call("gent_register", {"name":name, "provider":"generic-mcp"})
             owner.call("gent_dashboard_publish", {"expected_revision":0, "title":name, "html":f"<p>{name}</p>"})
             cleanup.callback(owner.call, "gent_dashboard_delete", {"expected_revision":1})
-        wait_for(process, lambda: len(hide_buttons()) == 3, "three board rows", timeout=45)
-        first, second, last = hide_buttons()
-        adjacent = pyatspi.findAncestor(second, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE)
-        update = find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update", root=adjacent, exact=True, showing=False)
-        first.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-        assert first.queryComponent().grabFocus()
+        first, second, last = wait_for(process, lambda: cards(3), "three board rows", timeout=45)
+        hide = find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", root=first, exact=True, showing=False)
+        update = find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update", root=second, exact=True, showing=False)
+        hide.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+        assert hide.queryComponent().grabFocus()
         subprocess.run(["xdotool", "key", "Return"], check=True)
         wait_for(process, lambda: update.getState().contains(pyatspi.STATE_FOCUSED), "hide kept focus on the next board")
         summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True, showing=False),
                            "one hidden board")
         summary.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-        article = pyatspi.findAncestor(last, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE)
-        board = article.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        board = last.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
         footer = summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
         assert board.y + board.height <= footer.y and abs(board.x - footer.x) <= 1
         assert summary.queryComponent().grabFocus()
         subprocess.run(["xdotool", "key", "Return", "Tab", "Return"], check=True)
-        wait_for(process, lambda: len(hide_buttons()) == 3, "restored board in stack")
-    wait_for(process, lambda: len(hide_buttons()) == 1, "removed temporary boards", timeout=45)
+        wait_for(process, lambda: cards(3), "restored board in stack")
+    wait_for(process, lambda: cards(1), "removed temporary boards", timeout=45)
 
 
 def restore_offline(process, home, choice_name):
