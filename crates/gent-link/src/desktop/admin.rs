@@ -324,16 +324,38 @@ fn selector_key(selector: &Selector) -> String {
 }
 
 pub(super) async fn permissions(home: &Path) -> Result<Value> {
-    let snapshot = owner(home, OwnerOp::PermissionRules).await?;
+    anyhow::ensure!(
+        config::path(home).try_exists()?,
+        "Set up this node in Status to view cluster permissions."
+    );
+    let snapshot = match owner(home, OwnerOp::PermissionRules).await {
+        Err(error) if error.to_string() == "invalid request" => {
+            anyhow::bail!("Update the local daemon to view cluster permissions.")
+        }
+        result => result?,
+    };
     let nodes = owner(home, OwnerOp::Nodes).await?;
     let chats = owner(home, OwnerOp::Agents).await?;
+    permission_view(snapshot, nodes, chats)
+}
+
+fn permission_view(snapshot: Value, nodes: Value, chats: Value) -> Result<Value> {
     let mut choices = vec![
+        [String::new(), "Choose chats…".to_owned()],
         ["*".to_owned(), "All chats".to_owned()],
         ["same-node".into(), "Chats on the same node".into()],
     ];
-    for node in nodes.as_array().context("invalid node directory")? {
+    let nodes = nodes.as_array().context("invalid node directory")?;
+    let read_only = nodes.iter().any(|n| {
+        n["status"] == "local"
+            && n.get("is_owner").is_some()
+            && n["is_owner"] != true
+            && n["can_configure"] == false
+    });
+    for node in nodes {
         if let (Some(id), Some(name)) = (node["id"].as_str(), node["name"].as_str()) {
-            choices.push([format!("node:{id}"), format!("Node · {name}")]);
+            let short_id: String = id.chars().take(8).collect();
+            choices.push([format!("node:{id}"), format!("Node · {name} · {short_id}")]);
         }
     }
     for group in snapshot["groups"]
@@ -360,6 +382,17 @@ pub(super) async fn permissions(home: &Path) -> Result<Value> {
         }
     }
     let rules: Vec<Rule> = serde_json::from_value(snapshot["rules"].clone())?;
+    // A rule can outlive its directory entry. Keep its scope selectable so
+    // Inherit can remove the same actor/peer override.
+    let mut known: std::collections::HashSet<_> =
+        choices.iter().map(|[key, _]| key.clone()).collect();
+    for selector in rules.iter().flat_map(|r| [&r.actor, &r.peer]) {
+        let key = selector_key(selector);
+        if known.insert(key.clone()) {
+            let label = format!("Existing rule · {key}");
+            choices.push([key, label]);
+        }
+    }
     let labels: std::collections::HashMap<_, _> = choices.iter().map(|[k, v]| (k, v)).collect();
     let name = |s: &Selector| {
         let key = selector_key(s);
@@ -368,10 +401,14 @@ pub(super) async fn permissions(home: &Path) -> Result<Value> {
     let lines: Vec<_> = rules
         .iter()
         .map(|r| {
+            let relationship = match r.permission {
+                Permission::Send => "Send to",
+                Permission::Receive => "Receive from",
+                Permission::Enumerate => "Discover",
+            };
             format!(
-                "{:?} {:?}   {} → {}",
+                "{:?} · {} · {relationship} {}",
                 r.effect,
-                r.permission,
                 name(&r.actor),
                 name(&r.peer)
             )
@@ -382,11 +419,64 @@ pub(super) async fn permissions(home: &Path) -> Result<Value> {
     } else {
         lines.join("\n")
     };
+    if read_only {
+        return Ok(json!({"title":"Cluster permissions","actions":[],
+            "detail":format!("This node has read-only access to cluster permissions.\n\n{detail}")}));
+    }
     Ok(
         json!({"title":"Cluster permissions","detail":detail,"actions":[{"kind":"set_rule","title":"Edit permission…",
         "submit":"Apply rule","hint":"This replaces the selected rule across the cluster. Inherit removes that override. Any other matching deny still applies.",
-        "fields":[{"key":"actor","title":"From","choices":choices},{"key":"peer","title":"To","choices":choices},
-        {"key":"permission","title":"Permission","choices":[["send","Send"],["receive","Receive"],["enumerate","Discover"]]},
-        {"key":"decision","title":"Decision","choices":[["deny","Deny"],["allow","Allow"],["inherit","Inherit"]]}]}]}),
+        "fields":[{"key":"actor","title":"Acting chats","choices":choices},{"key":"peer","title":"Peer chats","choices":choices},
+        {"key":"permission","title":"Permission","choices":[["send","Send to peer"],["receive","Receive from peer"],["enumerate","Discover peer"]]},
+        {"key":"decision","title":"Decision","choices":[["","Choose a decision…"],["deny","Deny"],["allow","Allow"],["inherit","Inherit"]]}]}]}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_receive_rule_names_its_peer_and_remains_editable_after_the_chat_leaves() {
+        let former_chat = Uuid::new_v4().to_string();
+        let snapshot = json!({"groups": [], "rules": [Rule {
+            actor: Selector::All,
+            peer: Selector::Agent(former_chat.clone()),
+            permission: Permission::Receive,
+            effect: Effect::Deny,
+        }]});
+        let page = permission_view(snapshot, json!([]), json!([])).unwrap();
+        let label = format!("Existing rule · {former_chat}");
+        assert_eq!(
+            page["detail"],
+            format!("Deny · All chats · Receive from {label}")
+        );
+        let fields = page["actions"][0]["fields"].as_array().unwrap();
+        for field in fields {
+            if field["key"] != "permission" {
+                assert_eq!(field["choices"][0][0], "");
+            }
+            if field["key"] == "peer" {
+                assert!(
+                    field["choices"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!([former_chat, label]))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_messaging_only_node_can_read_the_rules() {
+        let nodes = json!([{"status":"local","is_owner":null,"can_configure":false}]);
+        let page = permission_view(json!({"rules":[]}), nodes, json!([])).unwrap();
+        assert_eq!(page["actions"], json!([]));
+        assert!(
+            page["detail"]
+                .as_str()
+                .unwrap()
+                .contains("No explicit permission rules.")
+        );
+    }
 }

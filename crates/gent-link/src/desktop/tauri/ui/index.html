@@ -47,8 +47,8 @@
         <section class="card"><h2>Cluster activity</h2><p id="coverage" class="lines"></p></section>
         <div class="split"><section class="card"><h2>Outbound messages</h2><p id="outbound" class="lines"></p></section><section class="card"><h2>Babysitter</h2><p id="babysitter" class="lines"></p></section></div>
         <fieldset class="segmented"><legend class="sr-only">Stats breakdown</legend>
-          <label><input type="radio" name="breakdown" value="senders" checked>Top 10 sending chats</label>
-          <label><input type="radio" name="breakdown" value="reports">Node reports</label>
+          <label><input type="radio" name="breakdown" value="senders" aria-controls="senders" checked><span>Top 10 sending chats</span></label>
+          <label><input type="radio" name="breakdown" value="reports" aria-controls="reports"><span>Node reports</span></label>
         </fieldset>
         <div id="senders"></div><div id="reports" hidden></div>
       </div>
@@ -65,9 +65,10 @@
     </section>
     <section id="permissions" class="page" hidden>
       <header class="page-head"><h1>Permissions</h1></header><section class="card">
-        <h2 id="permissions-title">Cluster permissions</h2><p id="permissions-detail" class="lines"></p>
-        <div id="permissions-actions" class="actions"></div></section>
-      <p id="permissions-notice" class="notice" role="status" hidden></p>
+        <h2 id="permissions-title">Cluster permissions</h2>
+        <div id="permissions-actions" class="actions"></div>
+        <p id="permissions-notice" class="notice" role="status" hidden></p>
+        <p id="permissions-detail" class="lines">Loading rules…</p></section>
     </section>
     <section id="about" class="page" hidden>
       <header class="page-head"><h1>About</h1></header><section class="card about-identity">

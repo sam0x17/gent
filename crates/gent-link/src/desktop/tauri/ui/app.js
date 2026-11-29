@@ -41,6 +41,7 @@
     request(page).catch(() => {
       reads.delete(page);
       reread.delete(page);
+      if (page==="permissions") permissions({error:"Could not load cluster permissions."});
     });
   }
   function service(action="refresh") {
@@ -67,7 +68,7 @@
     if (statsOp) { if (live && statsOp==="stats") liveQueued=true; return; }
     statsOp=live ? "refresh_stats" : "stats";
     notice("stats-notice",live ? "Requesting current reports from cluster nodes…" : "Loading stats…");
-    request(statsOp).catch(() => { statsOp=null; liveQueued=false; notice("stats-notice","Could not load stats.",true); });
+    request(statsOp).catch(() => { liveQueued=false; stats({error:"Could not load cluster stats."}); });
   }
   function load(live=false) {
     if (!visible) return;
@@ -138,6 +139,13 @@
     }
     wrap.append(table); outer.replaceChildren(wrap);
   }
+  function permissions(m) {
+    byId("permissions-title").textContent=m.title || "Cluster permissions";
+    byId("permissions-detail").textContent=m.detail || "";
+    setActions("permissions",m.error ? [] : m.actions);
+    readNotice("permissions-notice", m.error);
+  }
+
   function stats(m) {
     statsOp=null;
     notice("stats-notice",m.error || m.notice,!!m.error); byId("stats-content").hidden=!!m.error;
@@ -206,11 +214,7 @@
       case "settings": settings.receive(m); break;
       case "release_channel": settings.receiveChannel(m); break;
       case "stats": stats(m); break;
-      case "permissions":
-        byId("permissions-title").textContent=m.title || "Cluster permissions";
-        byId("permissions-detail").textContent=m.detail || ""; setActions("permissions",m.actions);
-        readNotice("permissions-notice", m.error);
-        break;
+      case "permissions": permissions(m); break;
       case "about": about(m); break;
     }
     if (reread.delete(m.page)) read(m.page);
