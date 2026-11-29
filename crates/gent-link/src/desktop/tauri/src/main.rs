@@ -48,9 +48,13 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Gent Desktop", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status, &separator, &open, &settings, &quit])?;
-    TrayIconBuilder::new()
-        .icon_templated(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
-        .tooltip("Gent Desktop")
+    #[cfg(target_os = "macos")]
+    let tray = TrayIconBuilder::new().icon_templated(Image::from_bytes(include_bytes!(
+        "../icons/tray-template.png"
+    ))?);
+    #[cfg(not(target_os = "macos"))]
+    let tray = TrayIconBuilder::new().icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?);
+    tray.tooltip("Gent Desktop")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id().as_ref() {
             "open" => present(app, None),

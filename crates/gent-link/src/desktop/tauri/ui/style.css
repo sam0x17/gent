@@ -1,15 +1,15 @@
 :root {
   color-scheme: light dark;
-  --bg: #f5f6f2; --surface: #fff; --quiet: #edf0e9; --text: #202822;
-  --muted: #535f55; --border: #ccd3c9; --accent: #265d41; --tint: #e0eddf;
+  --bg: #f6f6f6; --surface: #fff; --quiet: #eee; --text: #242424;
+  --muted: #595959; --border: #d1d1d1; --accent: #265d41; --tint: #e0eddf;
   --on-accent: #fff; --error: #983b2c; --focus: #2869a1;
   font: 14px/1.48 Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   background: var(--bg); color: var(--text);
 }
 @media (prefers-color-scheme:dark) {
-  :root { --bg: #181d1a; --surface: #212824; --quiet: #2b342e; --text: #edf1ea;
-    --muted: #b0beb2; --border: #435047; --accent: #a9d8ad; --tint: #304735;
-    --on-accent: #172b1d; --error: #ffb5a6; --focus: #86bbef; }
+  :root { --bg: #191919; --surface: #242424; --quiet: #303030; --text: #efefef;
+    --muted: #bbb; --border: #494949; --accent: #a9d8ad; --tint: #304735;
+    --on-accent: #18261b; --error: #ffb5a6; --focus: #86bbef; }
 }
 * { box-sizing: border-box }
 [hidden] { display: none !important }
@@ -91,7 +91,7 @@ td.identifier { font: 12px/1.4 ui-monospace,monospace; overflow-wrap: anywhere; 
 .about-identity h2 { font-size: 24px }
 #release-notes { margin-top: 12px; line-height: 1.6 }
 dialog { border: 1px solid var(--border); border-radius: 12px; padding: 20px; color: var(--text); background: var(--surface); width: min(440px, calc(100% - 28px)); max-height: 88vh; overflow: auto; box-shadow: 0 12px 50px #0003 }
-dialog::backdrop { background: #121b1680 }
+dialog::backdrop { background: #16161680 }
 dialog .actions { justify-content: flex-end; margin-top: 18px }
 #dialog-body p, .field { margin-top: 12px }
 .field { display: grid; gap: 4px }

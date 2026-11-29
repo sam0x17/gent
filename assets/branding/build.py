@@ -246,6 +246,12 @@ def main() -> None:
     artifacts, drawings = build()
     verify(artifacts, drawings)
     outputs = {HERE / name: data for name, data in artifacts.items()}
+    # AppKit uses only alpha for menu-bar templates. Leave the face transparent
+    # so the outline and eyes remain visible when macOS tints the artwork.
+    template = ET.fromstring(drawings["inkling-tray"])
+    template.find(".//*[@id='body']").set("fill", "none")
+    icons = HERE.parents[1] / "crates/gent-link/src/desktop/tauri/icons"
+    outputs[icons / "tray-template.png"] = png(render(ET.tostring(template, encoding="unicode"), 128))
     if args.preview_dir:
         outputs[args.preview_dir / "contact-sheet.png"] = contact_sheet(drawings, artifacts)
         outputs[args.preview_dir / "preview.html"] = preview_html(artifacts, drawings)

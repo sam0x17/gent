@@ -54,7 +54,8 @@ window.gentDashboards = (() => {
     node.append(header, body, actions);
     const card = {node, title, chat, body, actions, row, source: null, frame: null};
     if (row.agent) {
-      card.update = describedButton("Request dashboard update", "Refresh", () => ownerRefresh(card));
+      card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
+      card.update.append(document.querySelector("#refresh svg").cloneNode(true));
       const hide = describedButton("Hide dashboard", "×", () => {
         request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
       });
