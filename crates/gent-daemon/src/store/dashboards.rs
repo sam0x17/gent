@@ -21,6 +21,11 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     CREATE TRIGGER IF NOT EXISTS dashboard_forget_peer AFTER DELETE ON network_links BEGIN DELETE FROM dashboard_sent WHERE peer=OLD.peer;
         DELETE FROM metadata WHERE key='dashboard_discovery:' || OLD.peer; END;
     CREATE TRIGGER IF NOT EXISTS dashboard_forget_agent AFTER DELETE ON agents BEGIN DELETE FROM dashboard_sent WHERE agent=OLD.id; END;")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS dashboard_times(
+        agent TEXT PRIMARY KEY REFERENCES dashboards(agent) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, updated_at INTEGER NOT NULL CHECK(updated_at BETWEEN 1 AND 253402300799));
+        CREATE TRIGGER IF NOT EXISTS dashboard_time_clear AFTER UPDATE OF revision ON dashboards
+        WHEN OLD.revision != NEW.revision BEGIN DELETE FROM dashboard_times WHERE agent=OLD.agent; END;")?;
     static_html::schema(&tx)?;
     publication::schema(&tx)?;
     grants::schema(&tx)?;
@@ -207,7 +212,19 @@ impl StoreSession<'_> {
             WHERE node=?2 AND revision>durable ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision",
             params![who.id,who.node_id])?;
         self.save_board(&who.id, revision, board, Some(fingerprint))?;
+        if board.is_some() {
+            self.save_board_time(&who.id, revision, self.timestamp)?;
+        }
         Ok(revision)
+    }
+
+    fn save_board_time(&self, agent: &str, revision: u64, updated_at: i64) -> Result<()> {
+        self.db.execute(
+            "INSERT INTO dashboard_times(agent,revision,updated_at) VALUES(?1,?2,?3)
+            ON CONFLICT(agent) DO NOTHING",
+            params![agent, revision, updated_at],
+        )?;
+        Ok(())
     }
 
     fn sync_board(&self) -> Result<()> {
@@ -245,6 +262,7 @@ impl StoreSession<'_> {
         revision: u64,
         board: Option<Board>,
         html: Option<&str>,
+        updated_at: Option<i64>,
     ) -> Result<()> {
         ensure!(
             (1..=MAX_REGISTRATION_GENERATION).contains(&revision),
@@ -275,6 +293,12 @@ impl StoreSession<'_> {
             ensure!(old == board, "conflicting dashboard revision");
         }
         if revision >= current
+            && board.is_some()
+            && let Some(at) = updated_at
+        {
+            self.save_board_time(agent, revision, at)?;
+        }
+        if revision >= current
             && let (Some(digest), Some(html)) = (digest, html)
         {
             self.save_publication(agent, revision, digest, html)?;
@@ -293,10 +317,11 @@ impl StoreSession<'_> {
             .keys()
             .filter(|node| self.local_node(node))
             .collect();
-        let send_publications =
-            self.wire_version(peer)? >= crate::messages::wire::PUBLICATION_VERSION;
+        let version = self.wire_version(peer)?;
+        let send_publications = version >= crate::messages::wire::PUBLICATION_VERSION;
         let mut query=self.db.prepare("SELECT d.agent,d.revision,d.body,
-            EXISTS(SELECT 1 FROM network_events e WHERE e.id=s.event) AS pending, p.html FROM dashboards d
+            EXISTS(SELECT 1 FROM network_events e WHERE e.id=s.event) AS pending, p.html, t.updated_at FROM dashboards d
+            LEFT JOIN dashboard_times t ON t.agent=d.agent AND t.revision=d.revision
             LEFT JOIN dashboard_publications p ON ?4 AND p.agent=d.agent AND p.revision=d.revision
             JOIN agents a ON a.id=d.agent LEFT JOIN dashboard_sent s ON s.peer=?1 AND s.agent=d.agent
             WHERE a.node_id IN (SELECT value FROM json_each(?2)) AND a.revoked=0
@@ -312,11 +337,14 @@ impl StoreSession<'_> {
                         r.get::<_, Option<String>>(2)?,
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<String>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
                     ))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (index, (id, revision, body, pending, html)) in records.into_iter().enumerate() {
+        for (index, (id, revision, body, pending, html, updated_at)) in
+            records.into_iter().enumerate()
+        {
             if index == 8 || pending {
                 self.defer_dashboard_sync(peer)?;
                 break;
@@ -328,7 +356,11 @@ impl StoreSession<'_> {
                 revision,
                 board: body.map(|s| serde_json::from_str(&s)).transpose()?,
             };
-            let event_id = uuid::Uuid::new_v4();
+            // The authenticated fragment ID carries the source publication time.
+            // Older clients treat it as opaque and can still read the queued board.
+            let event_id = updated_at.map_or_else(uuid::Uuid::new_v4, |at| {
+                uuid::Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, at as u64, 0))
+            });
             // queue() also installs hosted durability gates. Its optional
             // work must not roll back the chat mutation or incoming proof.
             self.db.execute_batch("SAVEPOINT dashboard_event")?;
@@ -358,7 +390,8 @@ impl StoreSession<'_> {
         require_pro(self.home, &self.config, "Dashboard access")?;
         let members = self.state.state().nodes.keys().collect::<Vec<_>>();
         let mut query = self.db.prepare(
-            "SELECT a.id,a.name,d.revision,d.body,h.file,h.sha256,a.node_id FROM dashboards d
+            "SELECT a.id,a.name,d.revision,d.body,h.file,h.sha256,a.node_id,t.updated_at FROM dashboards d
+            LEFT JOIN dashboard_times t ON t.agent=d.agent AND t.revision=d.revision
             LEFT JOIN dashboard_html h ON h.agent=d.agent AND h.revision=d.revision
             JOIN agents a ON a.id=d.agent WHERE d.body IS NOT NULL AND a.revoked=0
             AND a.node_id IN (SELECT value FROM json_each(?2)) AND a.id>?1
@@ -404,7 +437,7 @@ impl StoreSession<'_> {
             {
                 remote.entry(host.into()).or_default().push(agent.clone());
             }
-            rows.push(json!({"agent":agent,"chat":row.get::<_,String>(1)?,"revision":row.get::<_,u64>(2)?,"board":board}));
+            rows.push(json!({"agent":agent,"chat":row.get::<_,String>(1)?,"revision":row.get::<_,u64>(2)?,"updated_at":row.get::<_,Option<i64>>(7)?,"board":board}));
         }
         let mut page = json!({"rows":rows,"next":next});
         if !remote.is_empty() {

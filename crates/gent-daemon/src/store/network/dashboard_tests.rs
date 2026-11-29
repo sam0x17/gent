@@ -67,13 +67,24 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
         expected_revision: 0,
         board,
     };
-    for _ in 0..2 {
-        assert_eq!(pair.agent(1, define.clone()).unwrap()["revision"], 1);
-    }
+    let published_at = now() + 30;
+    let advance = |pair: &Pair, index: usize, at| {
+        pair.stores[index]
+            .db
+            .execute("UPDATE request_clock SET floor=?1", [at])
+            .unwrap();
+    };
+    advance(&pair, 1, published_at);
+    assert_eq!(pair.agent(1, define.clone()).unwrap()["revision"], 1);
+    // Delay both the exact retry and delivery. Neither clock supplies the date.
+    advance(&pair, 1, published_at + 3);
+    advance(&pair, 0, published_at + 5);
+    assert_eq!(pair.agent(1, define.clone()).unwrap()["revision"], 1);
     pair.pump();
     let published = pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap();
     let card = &published["rows"][0];
     assert_eq!(card["board"]["title"], "Training");
+    assert_eq!(card["updated_at"], published_at);
     let id = card["agent"].as_str().unwrap().to_owned();
     // A new conversation takes the same display name after the card was published.
     let successor_key = config::secret();
@@ -145,11 +156,19 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
         expected_revision: 1,
         values: BTreeMap::from([("trend".into(), v)]),
     };
+    assert_eq!(
+        pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap()["rows"][0]["updated_at"],
+        published_at
+    );
     assert!(pair.agent(1, update(json!(["bad"]))).is_err());
     assert_eq!(pair.agent(1, update(json!([0.25]))).unwrap()["revision"], 2);
     assert!(pair.agent(1, define).is_err());
     pair.pump();
     pair.reopen(0);
+    assert_eq!(
+        pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap()["rows"][0]["updated_at"],
+        published_at + 3
+    );
     assert_eq!(
         pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap()["rows"][0]["board"]["widgets"]
             [0]["value"],

@@ -403,7 +403,12 @@ impl StoreSession<'_> {
         }
         Ok(())
     }
+    #[cfg(test)]
     fn import_event(&mut self, peer: &str, event: Event) -> Result<()> {
+        self.import_record(peer, Uuid::new_v4(), event)
+    }
+
+    fn import_record(&mut self, peer: &str, id: Uuid, event: Event) -> Result<()> {
         self.timestamp = requests::clock(self.db, self.timestamp)?;
         // A reply and its queue entry can drain before the next advertisement
         // pass. Remember actual incoming demand for an aged return address.
@@ -424,7 +429,12 @@ impl StoreSession<'_> {
                 html,
             } => {
                 self.import_registration(peer, &agent)?;
-                self.dashboard_receive(&agent.id, revision, board, html.as_deref())
+                let updated_at = id
+                    .get_timestamp()
+                    .filter(|_| id.get_version_num() == 7)
+                    .map(|stamp| stamp.to_unix().0 as i64)
+                    .filter(|time| (1..=253402300799).contains(time));
+                self.dashboard_receive(&agent.id, revision, board, html.as_deref(), updated_at)
             }
             Event::UnregisterChat { agent, generation } => {
                 self.authorize_registration_admin(peer)?;
@@ -1060,7 +1070,7 @@ impl Store {
                             &record.event,
                             record.authority.revision,
                         )? {
-                            session.import_event(&peer, record.event)?;
+                            session.import_record(&peer, id, record.event)?;
                         }
                         if let Some(snapshot) = record.directory {
                             session.confirm_wire_version(&peer, record.version)?;

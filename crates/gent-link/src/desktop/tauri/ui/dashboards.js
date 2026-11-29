@@ -13,9 +13,32 @@ window.gentDashboards = (() => {
     feedback.classList.toggle("error", error);
   }
 
+  let clock = new Intl.DateTimeFormat(undefined, {dateStyle: "medium", timeStyle: "short"});
+
+  function updateTime(card) {
+    const seconds = card.row.updated_at;
+    const date = new Date(seconds * 1000);
+    if (Number.isSafeInteger(seconds) && seconds > 0 && Number.isFinite(date.getTime())) {
+      card.time.dateTime = date.toISOString();
+      card.time.textContent = "Updated " + clock.format(date);
+    } else {
+      card.time.removeAttribute("datetime");
+      card.time.textContent = "Update time unavailable";
+    }
+  }
+
+  async function readClock() {
+    const cycle = await window.gent.hourCycle?.().catch(() => null);
+    const options = {dateStyle: "medium", timeStyle: "short"};
+    if (cycle === "h12" || cycle === "h23") options.hourCycle = cycle;
+    clock = new Intl.DateTimeFormat(undefined, options);
+    for (const card of cards.values()) if (card.row.agent) updateTime(card);
+  }
+
   function refresh() {
     if (!shown || reading) return;
     reading = true;
+    void readClock();
     retry.disabled = true;
     request("dashboard").catch(() => {
       reading = false;
@@ -56,6 +79,8 @@ window.gentDashboards = (() => {
     node.append(header, body, actions);
     const card = {node, title, chat, body, actions, row, source: null, frame: null};
     if (row.agent) {
+      card.time = el("time", null, "board-updated");
+      heading.append(card.time);
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
       card.update.append(document.querySelector("#refresh svg").cloneNode(true));
       const hide = describedButton("Hide dashboard", "×", () => {
@@ -153,6 +178,7 @@ window.gentDashboards = (() => {
     card.row = row;
     card.title.textContent = row.board.title;
     card.chat.textContent = row.chat;
+    if (card.time) updateTime(card);
     if (card.update) card.update.disabled = refreshing.has(row.agent) || stale;
     const widgets = row.agent ? (row.board.widgets || []).filter(w => w.kind === "button") : [];
     updateActions(card, widgets);

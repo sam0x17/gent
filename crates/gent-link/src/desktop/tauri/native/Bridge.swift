@@ -15,6 +15,19 @@ private final class NotificationPresentation: NSObject, UNUserNotificationCenter
 private let presentation = NotificationPresentation()
 private var delivery: NativeNotifications?
 
+@_cdecl("gent_mac_hour_cycle")
+public func hourCycle() -> Int32 {
+    let pattern = DateFormatter.dateFormat(fromTemplate: "j", options: 0, locale: .autoupdatingCurrent) ?? ""
+    var quoted = false
+    for c in pattern {
+        if c == "'" { quoted.toggle() }
+        if quoted { continue }
+        if c == "h" || c == "K" { return 12 }
+        if c == "H" || c == "k" { return 24 }
+    }
+    return 0
+}
+
 @_cdecl("gent_mac_size_tray_item")
 public func sizeTrayItem(_ pointer: UnsafeRawPointer) {
     let item = Unmanaged<NSStatusItem>.fromOpaque(pointer).takeUnretainedValue()

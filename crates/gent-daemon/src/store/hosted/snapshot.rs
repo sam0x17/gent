@@ -26,6 +26,7 @@ const TABLES: &[(&str, &str)] = &[
     ),
     ("wake_dispatches", "agent IN wa"),
     ("dashboards", "agent IN wa"),
+    ("dashboard_times", "agent IN wa"),
     ("dashboard_publications", "agent IN wa"),
     ("dashboard_grants", "agent IN wa"),
     ("file_objects", "id IN wf"),
@@ -174,21 +175,29 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
     );
     // V10 and older carriers reject unknown checkpoint tables. Keep their
     // checkpoint readable during rollout; new carriers can index its messages.
-    let portable_dates: bool = tx.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM network_links l LEFT JOIN wire_peers w
-        ON w.peer=l.peer AND w.peer_key=l.peer_key WHERE COALESCE(w.version,0)<?1)",
-        [crate::messages::wire::MESSAGE_DATES_VERSION],
+    let min_capability: u8 = tx.query_row(
+        "SELECT COALESCE(MIN(COALESCE(w.version,0)),?1) FROM network_links l LEFT JOIN wire_peers w
+        ON w.peer=l.peer AND w.peer_key=l.peer_key",
+        [crate::messages::wire::CURRENT_CAPABILITY],
         |r| r.get(0),
     )?;
     let mut tables = BTreeMap::new();
     for &(table, predicate) in TABLES {
-        if table == "chat_message_dates" && !portable_dates {
+        if (table == "chat_message_dates"
+            && min_capability < crate::messages::wire::MESSAGE_DATES_VERSION)
+            || (table == "dashboard_times"
+                && min_capability < crate::messages::wire::DASHBOARD_TIME_VERSION)
+        {
             continue;
         }
         let names = columns(&tx, table)?;
         if matches!(
             table,
-            "dashboards" | "dashboard_publications" | "dashboard_grants" | "chat_message_dates"
+            "dashboards"
+                | "dashboard_times"
+                | "dashboard_publications"
+                | "dashboard_grants"
+                | "chat_message_dates"
         ) && names.is_empty()
         {
             continue;
@@ -203,7 +212,11 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
             .collect::<rusqlite::Result<Vec<_>>>()?;
         if matches!(
             table,
-            "dashboards" | "dashboard_publications" | "dashboard_grants" | "chat_message_dates"
+            "dashboards"
+                | "dashboard_times"
+                | "dashboard_publications"
+                | "dashboard_grants"
+                | "chat_message_dates"
         ) && rows.is_empty()
         {
             continue;
@@ -321,7 +334,11 @@ pub(in crate::store) fn restore(
         source.execute_batch(&ddl)?;
         if matches!(
             table,
-            "dashboards" | "dashboard_publications" | "dashboard_grants" | "chat_message_dates"
+            "dashboards"
+                | "dashboard_times"
+                | "dashboard_publications"
+                | "dashboard_grants"
+                | "chat_message_dates"
         ) && !snapshot.tables.contains_key(table)
         {
             continue;
@@ -398,7 +415,10 @@ pub(in crate::store) fn restore(
         }
     }
     for &(table, _) in &TABLES[2..] {
-        if matches!(table, "dashboard_publications" | "dashboard_grants") {
+        if matches!(
+            table,
+            "dashboard_times" | "dashboard_publications" | "dashboard_grants"
+        ) {
             // Imported and checked against the portable board in the same transaction.
             continue;
         }

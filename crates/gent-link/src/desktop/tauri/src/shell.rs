@@ -108,6 +108,28 @@ pub(crate) async fn gent_board(
     window.state::<Boards>().prepare(value, scripts)
 }
 
+#[cfg(target_os = "linux")]
+fn hour_cycle() -> Option<&'static str> {
+    use webkit2gtk::gio::{Settings, SettingsSchemaSource, prelude::*};
+    let schema = SettingsSchemaSource::default()?.lookup("org.gnome.desktop.interface", true)?;
+    if !schema.has_key("clock-format") {
+        return None;
+    }
+    let settings = Settings::new_full(&schema, None::<&webkit2gtk::gio::SettingsBackend>, None);
+    let gnome = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .split(':')
+        .any(|v| v.eq_ignore_ascii_case("gnome") || v.eq_ignore_ascii_case("unity"));
+    if !gnome && settings.user_value("clock-format").is_none() {
+        return None;
+    }
+    match settings.string("clock-format").as_str() {
+        "12h" => Some("h12"),
+        "24h" => Some("h23"),
+        _ => None,
+    }
+}
+
 #[tauri::command]
 pub(crate) fn gent_bridge(
     window: WebviewWindow,
@@ -125,6 +147,10 @@ pub(crate) fn gent_bridge(
             }
             Ok(None)
         }
+        #[cfg(target_os = "macos")]
+        "hour_cycle" => Ok(crate::macos::hour_cycle().map(str::to_owned)),
+        #[cfg(target_os = "linux")]
+        "hour_cycle" => Ok(hour_cycle().map(str::to_owned)),
         "send" => protocol::send(&value).map(|()| None),
         "release_board" => {
             window

@@ -396,6 +396,25 @@ pub(super) fn dashboards(parent: &Connection, source: &Connection, child: &str) 
             ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision,body=excluded.body,mutation=excluded.mutation",
             params![id,revision,body,mutation])?;
     }
+    if source.table_exists(None, "dashboard_times")? {
+        let mut times = source.prepare("SELECT t.agent,t.revision,t.updated_at,d.revision FROM dashboard_times t
+            JOIN agents a ON a.id=t.agent LEFT JOIN dashboards d ON d.agent=t.agent AND d.body IS NOT NULL
+            WHERE a.node_id=?1")?;
+        let mut rows = times.query([child])?;
+        while let Some(row) = rows.next()? {
+            let id: &str = row.get_ref(0)?.as_str()?;
+            let revision: u64 = row.get(1)?;
+            ensure!(
+                Some(revision) == row.get::<_, Option<u64>>(3)?,
+                "hosted dashboard timestamp revision mismatch"
+            );
+            parent.execute(
+                "INSERT INTO dashboard_times(agent,revision,updated_at) VALUES(?1,?2,?3)
+                ON CONFLICT(agent) DO NOTHING",
+                params![id, revision, row.get::<_, i64>(2)?],
+            )?;
+        }
+    }
     if source.table_exists(None, "dashboard_publications")? {
         let mut query = source.prepare(
             "SELECT p.agent,p.revision,p.sha256,p.html,d.revision,d.body
