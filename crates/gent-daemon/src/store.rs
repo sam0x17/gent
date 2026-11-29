@@ -414,7 +414,8 @@ impl Store {
                     | OwnerOp::WebDeliveryDemand { .. }
                     | OwnerOp::NodeRemovals { .. }
                     | OwnerOp::WakePendingAgents { .. }
-                    | OwnerOp::WakeDirectTurnEvidence { .. },
+                    | OwnerOp::WakeDirectTurnEvidence { .. }
+                    | OwnerOp::WakeDirectTurnInputs { .. },
                 ..
             }
         ) || matches!(
@@ -1131,6 +1132,20 @@ impl StoreSession<'_> {
             } => {
                 let who = self.native_supervisor_agent(&agent_credential, thread_id)?;
                 self.direct_turn_evidence(&who, thread_id, turn, completed_relay)
+            }
+            OwnerOp::WakeDirectTurnInputs {
+                agent_credential,
+                thread_id,
+                turn,
+            } => {
+                let who = self.native_supervisor_agent(&agent_credential, thread_id)?;
+                Ok(json!(self.direct_inputs(
+                    &who,
+                    thread_id,
+                    turn,
+                    false,
+                    gent_protocol::babysitter::MAX_CHAT_INPUTS
+                )?))
             }
             OwnerOp::BabysitterVerifiedBlockedClaim {
                 agent_credential,

@@ -163,7 +163,7 @@ impl Evidence {
                     receipt_turns.remove(&Uuid::parse_str(&t.times.id)?);
                     // A direct host admission can look identical to a human
                     // turn at task_started. Replay it from the same boundary,
-                    // then verify its sole native input against Gent's journal.
+                    // then verify its native delivery receipts against Gent's journal.
                     let mut retry = rows.clone();
                     if !queued::confirm(
                         &mut rows,
@@ -184,8 +184,9 @@ impl Evidence {
                         if !admissions.bound() {
                             return Ok(None);
                         }
+                        let first_input = direct.len();
                         let source = if t.failure.is_some() {
-                            queued::Source::Foreground
+                            queued::Source::Foreground(&mut direct)
                         } else {
                             queued::Source::Direct(&mut direct)
                         };
@@ -200,10 +201,9 @@ impl Evidence {
                         )? {
                             return Ok(None);
                         }
-                        if t.failure.is_none()
-                            && !direct.last().is_some_and(|input| {
-                                admissions.clients.insert(input.client.clone())
-                            })
+                        if !direct[first_input..]
+                            .iter()
+                            .all(|input| admissions.clients.insert(input.client.clone()))
                         {
                             return Ok(None);
                         }

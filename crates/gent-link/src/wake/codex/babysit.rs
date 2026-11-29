@@ -225,7 +225,37 @@ pub(super) async fn confirmed_inputs(
     thread: &str,
     inputs: &[rollout::DirectInput],
 ) -> Result<bool> {
+    let mut turns = std::collections::BTreeMap::<_, Vec<_>>::new();
     for input in inputs {
+        turns.entry(input.turn).or_default().push(input);
+    }
+    for (turn, group) in turns {
+        let [input] = group.as_slice() else {
+            use gent_protocol::{OwnerOp, wake::DirectTurnEvidence};
+            if group.iter().any(|i| i.completed_relay) {
+                return Ok(false);
+            }
+            let result = crate::owner(
+                home,
+                OwnerOp::WakeDirectTurnInputs {
+                    agent_credential: credential.into(),
+                    thread_id: Uuid::parse_str(thread)?,
+                    turn,
+                },
+            )
+            .await?;
+            let records: Vec<DirectTurnEvidence> = serde_json::from_value(result)?;
+            if records.len() != group.len()
+                || !group.iter().all(|input| {
+                    records
+                        .iter()
+                        .any(|r| r.attempt_id == input.client && r.input_hash == input.hash)
+                })
+            {
+                return Ok(false);
+            }
+            continue;
+        };
         let evidence = crate::wake::direct_turn_evidence(
             home,
             credential,

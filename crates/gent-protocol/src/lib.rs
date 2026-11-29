@@ -858,6 +858,12 @@ pub enum OwnerOp {
         thread_id: uuid::Uuid,
         turn: uuid::Uuid,
     },
+    /// Corroborate the complete set of finished Gent inputs to one Codex turn.
+    WakeDirectTurnInputs {
+        agent_credential: String,
+        thread_id: uuid::Uuid,
+        turn: uuid::Uuid,
+    },
     /// The bound supervisor has corroborated the blocked goal and native history.
     BabysitterVerifiedBlockedClaim {
         agent_credential: String,

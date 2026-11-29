@@ -15,45 +15,69 @@ impl StoreSession<'_> {
         turn: uuid::Uuid,
         completed_relay: bool,
     ) -> Result<Value> {
+        Ok(json!(
+            self.direct_inputs(who, thread, turn, completed_relay, 1)?
+                .pop()
+        ))
+    }
+
+    pub(in crate::store) fn direct_inputs(
+        &self,
+        who: &Agent,
+        thread: uuid::Uuid,
+        turn: uuid::Uuid,
+        completed_relay: bool,
+        limit: usize,
+    ) -> Result<Vec<DirectTurnEvidence>> {
         ensure!(!turn.is_nil(), "invalid native turn");
-        let thread = thread.to_string();
+        let target = WakeTarget::Codex {
+            thread_id: thread.to_string(),
+        };
         let turn = turn.to_string();
+        // Include disputed submissions. Filtering by target or finished state here
+        // could silently hide an additional input when comparing the whole set.
         let mut query = self.db.prepare(
             "SELECT message_id FROM wake_dispatches WHERE agent=?1
-             AND json_extract(payload,'$.target.host')='codex'
-             AND json_extract(payload,'$.target.thread_id')=?2
-             AND json_type(payload,'$.direct')='object'
-             AND (json_extract(payload,'$.submission_id')=?3
-                  OR json_extract(payload,'$.direct.turn_id')=?3) LIMIT 2",
+             AND (?4 OR (json_extract(payload,'$.target.host')='codex'
+                  AND json_extract(payload,'$.target.thread_id')=?5 AND json_type(payload,'$.direct')='object'))
+             AND (json_extract(payload,'$.submission_id')=?2
+                  OR json_extract(payload,'$.direct.turn_id')=?2) LIMIT ?3",
         )?;
-        let mut rows = query.query(params![who.id, thread, turn])?;
-        let Some(row) = rows.next()? else {
-            return Ok(Value::Null);
-        };
-        let message: String = row.get(0)?;
-        if rows.next()?.is_some() {
-            return Ok(Value::Null);
+        let mut rows = query.query(params![
+            who.id,
+            turn,
+            limit + 1,
+            limit > 1,
+            thread.to_string()
+        ])?;
+        let mut inputs = Vec::new();
+        while let Some(row) = rows.next()? {
+            if inputs.len() == limit {
+                return Ok(Vec::new());
+            }
+            let message: String = row.get(0)?;
+            let record = self.wake_record(&message)?.context(UNAVAILABLE)?;
+            let Some(direct) = record.direct else {
+                return Ok(Vec::new());
+            };
+            if record.agent != who.id
+                || record.target != target
+                || direct.turn_id.as_ref() != Some(&turn)
+                || record.state != WakeState::Submitted
+                || record.submission_id.as_ref() != Some(&turn)
+                || record.inbox_seen_at.is_none()
+                || record.updated_at > self.timestamp
+                || (!completed_relay && !direct.finished)
+                || (completed_relay && !self.completed_relay(&message, &who.id)?)
+            {
+                return Ok(Vec::new());
+            }
+            inputs.push(DirectTurnEvidence {
+                attempt_id: record.attempt_id,
+                input_hash: direct.input_hash,
+            });
         }
-        let record = self.wake_record(&message)?.context(UNAVAILABLE)?;
-        let Some(direct) = record.direct else {
-            return Ok(Value::Null);
-        };
-        if record.agent != who.id
-            || record.target != (WakeTarget::Codex { thread_id: thread })
-            || direct.turn_id.as_ref() != Some(&turn)
-            || record.state != WakeState::Submitted
-            || record.submission_id.as_ref() != Some(&turn)
-            || record.inbox_seen_at.is_none()
-            || record.updated_at > self.timestamp
-            || (!completed_relay && !direct.finished)
-            || (completed_relay && !self.completed_relay(&message, &who.id)?)
-        {
-            return Ok(Value::Null);
-        }
-        Ok(json!(DirectTurnEvidence {
-            attempt_id: record.attempt_id,
-            input_hash: direct.input_hash
-        }))
+        Ok(inputs)
     }
 
     // A steer shares its native turn with another input. The collector leaves

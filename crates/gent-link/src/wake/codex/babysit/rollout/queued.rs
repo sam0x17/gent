@@ -72,8 +72,8 @@ fn passive_tool(name: &str) -> bool {
 pub(super) enum Source<'a> {
     Queue(&'a mut queued_exec::Queue, Option<&'a Completed>),
     Drained(&'a mut queued_exec::Queue),
-    Foreground,                       // terminal recognized failure
-    Direct(&'a mut Vec<DirectInput>), // completed, needs a matching journal entry
+    Foreground(&'a mut Vec<DirectInput>), // terminal provider failure
+    Direct(&'a mut Vec<DirectInput>),     // completed, needs a matching journal entry
 }
 
 fn has_decision(meta: &ItemMeta) -> bool {
@@ -182,7 +182,7 @@ impl Admission {
             "CommandExecution" => {
                 self.work(started_ms);
                 (item.status.as_deref() == Some("completed")
-                    || !foreground && item.status.as_deref() == Some("failed"))
+                    || item.status.as_deref() == Some("failed"))
                     && item.id.is_some_and(|id| !id.is_empty())
                     && matches!(
                         item.source.as_deref(),
@@ -194,7 +194,7 @@ impl Admission {
                 item.status.as_deref() == Some("completed")
                     && item.id.is_some_and(|id| !id.is_empty())
             }
-            "Extension" if !foreground && item.kind.as_deref() == Some("clock.sleep") => {
+            "Extension" if item.kind.as_deref() == Some("clock.sleep") => {
                 item.duration_ms.is_some()
                     && item.id.is_some_and(|id| {
                         self.outputs.get(&id).is_some_and(|o| o.scoped_function)
@@ -273,8 +273,7 @@ impl Admission {
                     return false;
                 }
                 if self.sleeps.remove(&call) {
-                    return !foreground
-                        && scoped
+                    return scoped
                         && output.scoped_function
                         && p.r#type == "function_call"
                         && p.namespace.as_deref() == Some("clock")
@@ -387,13 +386,14 @@ pub(super) fn confirm(
     older: &HashSet<&str>,
 ) -> Result<bool> {
     let mut admission = Admission::default();
-    let foreground = matches!(source, Source::Foreground | Source::Direct(_));
+    let foreground = matches!(source, Source::Foreground(_) | Source::Direct(_));
     let drained = matches!(source, Source::Drained(_));
     let direct = matches!(source, Source::Direct(_));
     let witness = match &source {
         Source::Queue(_, prior) => *prior,
         _ => None,
     };
+    let mut pair_positions = Vec::new();
     let mut receipt_hash = None;
     let mut message_hash = None;
     let mut later_receipt = None;
@@ -485,6 +485,20 @@ pub(super) fn confirm(
             needs_tool_update = true;
             continue;
         }
+        if foreground
+            && row.r#type == "event_msg"
+            && p.r#type == "item_completed"
+            && p.item.as_ref().is_some_and(|i| i.r#type == "UserMessage")
+        {
+            if pair_positions.len() >= gent_protocol::babysitter::MAX_CHAT_INPUTS
+                || (!pair_positions.is_empty() && !admission.user_message)
+            {
+                return Ok(false);
+            }
+            pair_positions.push(position);
+            admission.user_message = false;
+            admission.user_receipt = false;
+        }
         if drained
             && row.r#type == "event_msg"
             && p.r#type == "item_completed"
@@ -533,6 +547,25 @@ pub(super) fn confirm(
                 {
                     return Ok(false);
                 }
+                if foreground && pair_positions.len() > 1 {
+                    let clean = admission.thread_result.is_none()
+                        && admission.thread_result_receipt.is_none();
+                    if !clean
+                        || !updated_at.is_some_and(|at| turn.started > at)
+                        || !(p.starts(turn, Some("user")) || p.starts(turn, None))
+                    {
+                        return Ok(false);
+                    }
+                    let Some(batch) = steer::finished_inputs(rows, &pair_positions, thread, turn)?
+                    else {
+                        return Ok(false);
+                    };
+                    match source {
+                        Source::Foreground(inputs) | Source::Direct(inputs) => inputs.extend(batch),
+                        _ => unreachable!(),
+                    }
+                    return Ok(true);
+                }
                 let admitted = match source {
                     Source::Queue(queue, _) | Source::Drained(queue) => {
                         p.starts(turn, Some("queue"))
@@ -540,7 +573,7 @@ pub(super) fn confirm(
                                 .client_id
                                 .is_some_and(|id| queue.admit(id, admission.exec, steer))
                     }
-                    Source::Foreground => p.starts(turn, Some("user")) || p.starts(turn, None),
+                    Source::Foreground(_) => p.starts(turn, Some("user")) || p.starts(turn, None),
                     Source::Direct(inputs) => {
                         let (Some(client), Some(hash)) = (admission.client_id, receipt_hash) else {
                             return Ok(false);

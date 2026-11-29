@@ -100,6 +100,9 @@ async fn newest_failed_queue_is_claimed_only_through_a_verified_mixed_suffix() -
     let node = Node::start().await?;
     for case in [
         "resume",
+        "two verified deliveries",
+        "missing delivery",
+        "extra dispatch",
         "human completion",
         "wrong journal hash",
         "wrong client",
@@ -157,13 +160,46 @@ async fn newest_failed_queue_is_claimed_only_through_a_verified_mixed_suffix() -
             start(&first, json!("goal")),
             terminal(&first),
         ];
-        rows.extend(admission(
-            &thread,
-            &second,
-            Value::Null,
-            Uuid::new_v4(),
-            "Failed foreground",
-        ));
+        let clients = [Uuid::new_v4(), Uuid::new_v4()];
+        let deliveries = matches!(
+            case,
+            "two verified deliveries" | "missing delivery" | "extra dispatch"
+        );
+        if deliveries {
+            rows.push(start(&second, Value::Null));
+            for (i, client) in clients.iter().enumerate() {
+                let mut pair = admission(&thread, &second, Value::Null, *client, RELAY);
+                pair[1]["payload"]["id"] = json!(format!("response-{i}"));
+                pair[1]["payload"]["internal_chat_message_metadata_passthrough"]["content_item_metadata"] =
+                    json!([{"provenance":{"type":"user"}}]);
+                pair[2]["payload"]["item"]["id"] = json!(format!("receipt-{i}"));
+                pair[2]["payload"]["completed_at_ms"] = json!((updated + 20 + i as i64) * 1000);
+                rows.extend(pair.into_iter().skip(1));
+            }
+            rows.push(event(json!({"type":"item_completed","thread_id":thread,"turn_id":second["id"],
+                "item":{"type":"CommandExecution","id":"command","source":"unified_exec_startup","status":"failed"}})));
+            let scope = json!({"turn_id": second["id"]});
+            rows.push(response(
+                json!({"type":"function_call","namespace":"clock","name":"sleep",
+                "call_id":"sleep","internal_chat_message_metadata_passthrough":scope}),
+            ));
+            rows.push(event(
+                json!({"type":"item_completed","thread_id":thread,"turn_id":second["id"],
+                "item":{"type":"Extension","id":"sleep","kind":"clock.sleep","durationMs":25}}),
+            ));
+            rows.push(response(
+                json!({"type":"function_call_output","call_id":"sleep",
+                "internal_chat_message_metadata_passthrough":scope}),
+            ));
+        } else {
+            rows.extend(admission(
+                &thread,
+                &second,
+                Value::Null,
+                Uuid::new_v4(),
+                "Failed foreground",
+            ));
+        }
         rows.push(terminal(&second));
         let mut body = admission(
             &thread,
@@ -228,7 +264,7 @@ async fn newest_failed_queue_is_claimed_only_through_a_verified_mixed_suffix() -
         }
         rows.push(success(&relay));
         state.turn = relay.clone();
-        state.older_turns = vec![failed.clone(), queued, second, first];
+        state.older_turns = vec![failed.clone(), queued, second.clone(), first];
         if case == "pending queue" {
             state.queue.push(json!({"id":"pending"}));
         }
@@ -249,11 +285,20 @@ async fn newest_failed_queue_is_claimed_only_through_a_verified_mixed_suffix() -
         }
         let host = host(&thread, state, after, false);
         let (_binding, registry, registered) = node.register(&host.path, &thread).await?;
+        if deliveries {
+            journal(&node, &registered, &thread, &second, clients[0], "")?;
+            if case != "missing delivery" {
+                journal(&node, &registered, &thread, &second, clients[1], "")?;
+            }
+            if case == "extra dispatch" {
+                journal(&node, &registered, &thread, &second, Uuid::new_v4(), "")?;
+            }
+        }
         if case != "human completion" {
             journal(&node, &registered, &thread, &relay, last_client, case)?;
         }
         sweep(&node.home, &registry, &mut None, Sweep::GoalsOnly).await?;
-        let allows = usize::from(case == "resume");
+        let allows = usize::from(matches!(case, "resume" | "two verified deliveries"));
         assert_eq!(
             host.requests
                 .lock()
@@ -273,10 +318,10 @@ async fn newest_failed_queue_is_claimed_only_through_a_verified_mixed_suffix() -
         )?;
         assert_eq!(
             count,
-            i64::from(case == "resume" || case == "changed journal on recheck"),
+            i64::from(allows == 1 || case == "changed journal on recheck"),
             "{case}"
         );
-        if case == "resume" {
+        if allows == 1 {
             let (id,t,reason):(String,i64,String)=db.query_row("SELECT turn,failed_at,reason FROM babysitter_attempts WHERE agent=?1 AND submitted=1",[&registered],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
             assert_eq!(failed["id"], id);
             assert_eq!(failed["completedAt"], t);

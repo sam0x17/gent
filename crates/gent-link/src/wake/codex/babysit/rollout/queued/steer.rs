@@ -1,5 +1,4 @@
-//! Verify the later of two inputs to a drained queue turn. The caller checks
-//! its client ID and text digest against the direct delivery journal.
+//! Bind a native message and its adjacent receipt before checking the delivery journal.
 use super::*;
 
 fn identity<'a>(p: &'a Event, thread: &str, turn: &Completed) -> Option<(&'a str, &'a str, i64)> {
@@ -29,6 +28,45 @@ pub(super) fn confirm(
     };
     // Revisit just the later receipt and its adjacent response. A single-input
     // queue turn incurs no additional reads or decoding of user text.
+    let Some((item, at, input)) = pair(rows, position, thread, turn, true)? else {
+        return Ok(None);
+    };
+    Ok((item != first_item && input.client != first_client && at > first_at).then_some(input))
+}
+
+pub(super) fn finished_inputs(
+    rows: &ReverseLines<'_>,
+    positions: &[u64],
+    thread: &str,
+    turn: &Completed,
+) -> Result<Option<Vec<DirectInput>>> {
+    let mut inputs = Vec::with_capacity(positions.len());
+    let mut items = HashSet::new();
+    let mut clients = HashSet::new();
+    let mut previous = None;
+    for pos in positions.iter().rev() {
+        let Some((item, at, input)) = pair(rows, *pos, thread, turn, false)? else {
+            return Ok(None);
+        };
+        if !items.insert(item)
+            || !clients.insert(input.client.clone())
+            || previous.is_some_and(|t| t > at)
+        {
+            return Ok(None);
+        }
+        previous = Some(at);
+        inputs.push(input);
+    }
+    Ok(Some(inputs))
+}
+
+fn pair(
+    rows: &ReverseLines<'_>,
+    position: u64,
+    thread: &str,
+    turn: &Completed,
+    completed_relay: bool,
+) -> Result<Option<(String, i64, DirectInput)>> {
     let mut cursor = ReverseLines {
         file: rows.file,
         floor: rows.floor,
@@ -44,11 +82,7 @@ pub(super) fn confirm(
     let Some((item, client, at)) = identity(&receipt.payload, thread, turn) else {
         return Ok(None);
     };
-    if receipt.r#type != "event_msg"
-        || item == first_item
-        || client == first_client
-        || at <= first_at
-    {
+    if receipt.r#type != "event_msg" {
         return Ok(None);
     }
     let Some(hash) = input_hash(&line, true) else {
@@ -74,10 +108,14 @@ pub(super) fn confirm(
     {
         return Ok(None);
     }
-    Ok(Some(DirectInput {
-        completed_relay: true,
-        turn: turn_id,
-        client: client.into(),
-        hash,
-    }))
+    Ok(Some((
+        item.to_owned(),
+        at,
+        DirectInput {
+            completed_relay,
+            turn: turn_id,
+            client: client.into(),
+            hash,
+        },
+    )))
 }
