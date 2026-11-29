@@ -7,7 +7,7 @@
   background: var(--bg); color: var(--text);
 }
 @media (prefers-color-scheme:dark) {
-  :root { --bg: #191919; --surface: #242424; --quiet: #303030; --text: #efefef;
+  :root { --bg: #262626; --surface: #2e2e2e; --quiet: #353535; --text: #efefef;
     --toolbar: #383838; --muted: #bbb; --border: #494949; --accent: #a9d8ad; --tint: #304735;
     --on-accent: #18261b; --error: #ffb5a6; --focus: #86bbef; }
 }
