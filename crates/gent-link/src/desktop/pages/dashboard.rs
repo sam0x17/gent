@@ -281,7 +281,7 @@ impl Page {
         {
             reply["example"] = example(&view.layout);
             reply["all_hidden"] = json!(!view.rows.is_empty());
-        } else if !self.fresh && reply.get("rows").is_some() {
+        } else if !self.fresh && (reply.get("rows").is_some() || reply.get("error").is_some()) {
             reply["stale"] = true.into();
         }
         reply

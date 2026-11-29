@@ -350,6 +350,7 @@ async fn refresh_or_preference_errors_preserve_the_last_complete_display() {
     let error = pages.respond(&home, r#"{"op":"dashboard"}"#).await;
     assert!(error["error"].is_string());
     assert!(error.get("rows").is_none() && error.get("hidden").is_none());
+    assert_eq!(error["stale"], true);
     let click =
         json!({"op":"dashboard_click","agent":other,"revision":1,"widget":"run"}).to_string();
     assert_eq!(

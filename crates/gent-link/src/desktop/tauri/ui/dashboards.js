@@ -204,6 +204,12 @@ window.gentDashboards = (() => {
       }
       summary.hidden = !summary.textContent;
       renderRows(reply.example && !reply.rows.length ? [reply.example] : reply.rows);
+    } else if (reply.stale && !stale) {
+      stale = true;
+      for (const card of cards.values()) {
+        if (card.update) card.update.disabled = true;
+        for (const action of card.actions.children) action.disabled = true;
+      }
     } else if (reply.unchanged) {
       for (const card of cards.values()) {
         if (!card.frame) renderCard(card, card.row);
@@ -217,7 +223,8 @@ window.gentDashboards = (() => {
     feedback.setAttribute("role", "status");
     restore = el("details", null, "board-restore");
     restore.append(el("summary"), el("div"));
-    summary.hidden = feedback.hidden = restore.hidden = true;
+    summary.hidden = restore.hidden = true;
+    report("Loading dashboards…");
     list = el("div", null, "board-list");
     container.replaceChildren(restore, summary, feedback, list);
   }
