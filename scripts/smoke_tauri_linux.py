@@ -104,6 +104,15 @@ def boards(process, cli, home, env, publisher, agent):
     assert message["sender"] == desktop["id"] and message["recipient"] == agent["id"]
     assert f"Board ID {agent['id']}, viewed revision 1," in message["text"]
     publisher.call("gent_ack", {"message_id":message["id"]})
+    busy = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Waiting for dashboard update"), "busy refresh")
+    assert not busy.getState().contains(pyatspi.STATE_ENABLED)
+    assert not find(None, "Update requested from the publishing chat.")
+    publisher.call("gent_reply", {"message_id":message["id"], "request_id":publisher.call("gent_request_ids")[0]["request_ids"][0],
+                                  "text":"Already current."})
+    wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update"), "same-revision completion")
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update")
+    message, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "second refresh message")
+    publisher.call("gent_ack", {"message_id":message["id"]})
     review = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Review batch"), "board action")
     assert review.queryComponent().grabFocus()
     publish(1, "Second observed result")

@@ -138,6 +138,58 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
         "Board ID {id}, viewed revision 1, request ID {request_id}"
     )));
     assert!(refresh_text.contains("update your dashboard"));
+    let pending = |pair: &mut Pair| {
+        pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap()["rows"][0]["refresh_pending"]
+            == true
+    };
+    pair.reopen(0);
+    assert!(pending(&mut pair));
+    let message = refresh_id.as_str().unwrap().to_owned();
+    pair.agent(
+        1,
+        AgentOp::Ack {
+            message_id: message.clone(),
+        },
+    )
+    .unwrap();
+    pair.pump();
+    assert!(
+        pending(&mut pair),
+        "delivery acknowledgment is not completion"
+    );
+    pair.agent(
+        1,
+        AgentOp::Reply {
+            message_id: message,
+            request_id: Uuid::now_v7().to_string(),
+            text: "Already current.".into(),
+            files: vec![],
+            file_ids: vec![],
+        },
+    )
+    .unwrap();
+    pair.pump();
+    assert!(
+        !pending(&mut pair),
+        "publisher finished without changing the revision"
+    );
+    assert_eq!(
+        pair.owner(
+            0,
+            OwnerOp::DashboardRefresh {
+                agent: id.clone(),
+                revision: 1,
+                request_id: Uuid::now_v7().to_string()
+            }
+        )
+        .unwrap()["refresh_pending"],
+        true
+    );
+    pair.owner(0, refresh(1)).unwrap();
+    assert!(
+        pending(&mut pair),
+        "retrying the first request must preserve the later request"
+    );
     for (action, expected) in [
         (AgentOp::Inbox, json!([])),
         (AgentOp::DashboardGet, json!({"revision":0,"board":null})),
@@ -173,6 +225,10 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
         pair.owner(0, OwnerOp::Dashboards { after: None }).unwrap()["rows"][0]["board"]["widgets"]
             [0]["value"],
         json!([0.25])
+    );
+    assert!(
+        !pending(&mut pair),
+        "a newer publication completes the pending update"
     );
     assert!(pair.owner(0, refresh(1)).is_err());
     pair.agent(

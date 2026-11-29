@@ -248,6 +248,7 @@ impl Page {
                 }
                 let mut reply = sent.unwrap_or_else(|e| json!({"error":e.to_string()}));
                 reply["refresh_agent"] = agent.into();
+                reply["refresh_revision"] = revision.into();
                 Ok(reply)
             }
         };
@@ -354,7 +355,7 @@ impl Page {
     }
 
     async fn action(
-        &self,
+        &mut self,
         home: &Path,
         agent: &str,
         revision: u64,
@@ -371,27 +372,41 @@ impl Page {
         );
         let agent = id.to_string();
         let request_id = Uuid::now_v7().to_string();
-        let (op, notice) = match widget {
-            Some(widget) => (
+        if let Some(widget) = widget {
+            owner(
+                home,
                 OwnerOp::DashboardClick {
                     agent,
                     revision,
                     widget,
                     request_id,
                 },
-                "Action sent to chat.",
-            ),
-            None => (
-                OwnerOp::DashboardRefresh {
-                    agent,
-                    revision,
-                    request_id,
-                },
-                "Update requested from the publishing chat.",
-            ),
-        };
-        owner(home, op).await?;
-        Ok(json!({"notice":notice}))
+            )
+            .await?;
+            return Ok(json!({"notice":"Action sent to chat."}));
+        }
+        let result = owner(
+            home,
+            OwnerOp::DashboardRefresh {
+                agent,
+                revision,
+                request_id,
+            },
+        )
+        .await?;
+        let pending = result["refresh_pending"] == true;
+        if let Some(row) = self
+            .view
+            .as_mut()
+            .and_then(|v| v.rows.iter_mut().find(|r| r.agent == id))
+        {
+            if pending {
+                row.extra.insert("refresh_pending".into(), true.into());
+            } else {
+                row.extra.remove("refresh_pending");
+            }
+        }
+        Ok(json!({"refresh_pending":pending}))
     }
 }
 

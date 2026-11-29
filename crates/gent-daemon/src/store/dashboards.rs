@@ -26,6 +26,15 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         revision INTEGER NOT NULL, updated_at INTEGER NOT NULL CHECK(updated_at BETWEEN 1 AND 253402300799));
         CREATE TRIGGER IF NOT EXISTS dashboard_time_clear AFTER UPDATE OF revision ON dashboards
         WHEN OLD.revision != NEW.revision BEGIN DELETE FROM dashboard_times WHERE agent=OLD.agent; END;")?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS dashboard_refresh_requests(
+        agent TEXT PRIMARY KEY REFERENCES dashboards(agent) ON DELETE CASCADE,
+        revision INTEGER NOT NULL, message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE);
+        CREATE VIEW IF NOT EXISTS dashboard_pending_refreshes AS
+        SELECT r.agent,r.revision,e.expires_at FROM dashboard_refresh_requests r
+        JOIN exchanges e ON e.id=r.message_id AND e.b=r.agent
+        WHERE NOT EXISTS(SELECT 1 FROM messages m
+            WHERE json_extract(m.payload,'$.exchange_id')=e.id AND m.sender=r.agent
+            AND m.recipient=e.a AND json_extract(m.payload,'$.reply_to')=r.message_id);")?;
     static_html::schema(&tx)?;
     publication::schema(&tx)?;
     grants::schema(&tx)?;
@@ -390,7 +399,9 @@ impl StoreSession<'_> {
         require_pro(self.home, &self.config, "Dashboard access")?;
         let members = self.state.state().nodes.keys().collect::<Vec<_>>();
         let mut query = self.db.prepare(
-            "SELECT a.id,a.name,d.revision,d.body,h.file,h.sha256,a.node_id,t.updated_at FROM dashboards d
+            "SELECT a.id,a.name,d.revision,d.body,h.file,h.sha256,a.node_id,t.updated_at,
+                    pending.agent IS NOT NULL FROM dashboards d
+            LEFT JOIN dashboard_pending_refreshes pending ON pending.agent=d.agent AND pending.revision=d.revision AND pending.expires_at>?3
             LEFT JOIN dashboard_times t ON t.agent=d.agent AND t.revision=d.revision
             LEFT JOIN dashboard_html h ON h.agent=d.agent AND h.revision=d.revision
             JOIN agents a ON a.id=d.agent WHERE d.body IS NOT NULL AND a.revoked=0
@@ -400,7 +411,8 @@ impl StoreSession<'_> {
         )?;
         let mut records = query.query(params![
             after.unwrap_or(""),
-            serde_json::to_string(&members)?
+            serde_json::to_string(&members)?,
+            self.timestamp
         ])?;
         let mut rows = Vec::new();
         let mut next = None;
@@ -437,7 +449,11 @@ impl StoreSession<'_> {
             {
                 remote.entry(host.into()).or_default().push(agent.clone());
             }
-            rows.push(json!({"agent":agent,"chat":row.get::<_,String>(1)?,"revision":row.get::<_,u64>(2)?,"updated_at":row.get::<_,Option<i64>>(7)?,"board":board}));
+            let mut projected = json!({"agent":agent,"chat":row.get::<_,String>(1)?,"revision":row.get::<_,u64>(2)?,"updated_at":row.get::<_,Option<i64>>(7)?,"board":board});
+            if row.get::<_, bool>(8)? {
+                projected["refresh_pending"] = true.into();
+            }
+            rows.push(projected);
         }
         let mut page = json!({"rows":rows,"next":next});
         if !remote.is_empty() {
@@ -501,13 +517,31 @@ impl StoreSession<'_> {
                 .as_str()
                 .context("desktop identity unavailable")?,
         )?;
-        self.send(
+        let mut sent = self.send(
             &sender,
             id,
             request_id,
             text,
             vec![],
             SendContext::default(),
-        )
+        )?;
+        if widget.is_none() {
+            let message = sent["message_id"]
+                .as_str()
+                .context("missing refresh message ID")?;
+            // An idempotent retry must not replace a newer request for the same board.
+            if sent["duplicate"] != true {
+                self.db.execute(
+                    "INSERT INTO dashboard_refresh_requests(agent,revision,message_id)
+                    VALUES(?1,?2,?3) ON CONFLICT(agent) DO UPDATE SET
+                    revision=excluded.revision,message_id=excluded.message_id",
+                    params![id, revision, message],
+                )?;
+            }
+            sent["refresh_pending"] = self.db.prepare(
+                "SELECT 1 FROM dashboard_pending_refreshes WHERE agent=?1 AND revision=?2 AND expires_at>?3"
+            )?.exists(params![id,revision,self.timestamp])?.into();
+        }
+        Ok(sent)
     }
 }

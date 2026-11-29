@@ -31,6 +31,11 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   flex: none; display: grid; place-items: center; width: 30px; min-height: 30px; padding: 0;
   border: 0; background: transparent; color: var(--muted);
 }
+.board-bar button[aria-busy="true"] { color: var(--muted); opacity: .55 }
+@media (prefers-reduced-motion: no-preference) {
+  .board-bar button[aria-busy="true"] svg { animation: board-refresh-spin 1.2s linear infinite }
+}
+@keyframes board-refresh-spin { to { transform: rotate(360deg) } }
 .board-bar button:enabled:hover { color: var(--text) }
 .board-bar button svg { width: 15px; height: 15px }
 .board-bar .board-hide { font-size: 17px; line-height: 1; font-weight: 400 }

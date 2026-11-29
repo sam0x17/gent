@@ -47,15 +47,37 @@ window.gentDashboards = (() => {
     });
   }
 
+  function updateRefreshButton(card) {
+    if (!card.update) return;
+    const busy = refreshing.has(card.row.agent) || card.row.refresh_pending === true;
+    card.update.disabled = stale || busy;
+    card.update.setAttribute("aria-busy", String(busy));
+    const label = busy ? "Waiting for dashboard update" : "Request dashboard update";
+    card.update.title = label;
+    card.update.setAttribute("aria-label", label);
+  }
+
+  function schedulePoll() {
+    clearTimeout(polling);
+    if (!shown) return;
+    const pending = refreshing.size || Array.from(cards.values()).some(card => card.row.refresh_pending);
+    polling = setTimeout(() => {
+      refresh();
+      schedulePoll();
+    }, pending ? 2000 : 15000);
+  }
+
   function ownerRefresh(card) {
     const {agent, revision} = card.row;
-    if (refreshing.has(agent) || stale) return;
+    if (refreshing.has(agent) || card.row.refresh_pending || stale) return;
     refreshing.add(agent);
-    card.update.disabled = true;
-    report("Requesting an update…");
+    updateRefreshButton(card);
+    report("");
+    schedulePoll();
     request("dashboard_refresh", {agent, revision}).catch(() => {
       refreshing.delete(agent);
-      card.update.disabled = stale;
+      updateRefreshButton(card);
+      schedulePoll();
       report("Could not request a dashboard update.", true);
     });
   }
@@ -179,7 +201,7 @@ window.gentDashboards = (() => {
     card.title.textContent = row.board.title;
     card.chat.textContent = row.chat;
     if (card.time) updateTime(card);
-    if (card.update) card.update.disabled = refreshing.has(row.agent) || stale;
+    updateRefreshButton(card);
     const widgets = row.agent ? (row.board.widgets || []).filter(w => w.kind === "button") : [];
     updateActions(card, widgets);
     const interactive = typeof row.board.html === "string";
@@ -247,11 +269,16 @@ window.gentDashboards = (() => {
     if (reply.refresh_agent) {
       refreshing.delete(reply.refresh_agent);
       const card = cards.get(reply.refresh_agent);
-      if (card?.update) card.update.disabled = stale;
+      if (card?.update) {
+        if (!reply.error && card.row.revision === reply.refresh_revision) {
+          card.row.refresh_pending = reply.refresh_pending === true;
+        }
+        updateRefreshButton(card);
+      }
     } else {
       reading = false;
     }
-    if (reply.error || reply.notice) report(reply.error || reply.notice, !!reply.error);
+    if (reply.error || (reply.notice && !reply.refresh_agent)) report(reply.error || reply.notice, !!reply.error);
     const hide = document.activeElement?.closest(".board-hide");
     const rowIndex = hide ? Array.from(list.children).indexOf(hide.closest(".board-card")) : -1;
     if (Array.isArray(reply.rows)) {
@@ -280,6 +307,7 @@ window.gentDashboards = (() => {
       }
     }
     if (Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    schedulePoll();
     if (rowIndex >= 0 && !hide.isConnected && !restore.hidden) {
       const adjacent = list.children[Math.min(rowIndex, list.children.length - 1)];
       const control = adjacent?.querySelector(".board-bar button:enabled") || restore.querySelector("summary");
@@ -305,11 +333,8 @@ window.gentDashboards = (() => {
   function visible(next) {
     if (next === shown) return;
     shown = next;
-    clearInterval(polling);
-    if (shown) {
-      refresh();
-      polling = setInterval(refresh, 15000);
-    }
+    if (shown) refresh();
+    schedulePoll();
   }
 
   return Object.freeze({mount, visible, receive, refresh});
