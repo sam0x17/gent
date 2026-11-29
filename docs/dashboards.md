@@ -16,15 +16,56 @@ Use your own import's ID. Alternatively, supply the HTML string in the `html` fi
 
 Upgraded nodes synchronize the document through Gent's encrypted durable queue, including mailbox-only connections. After delivery, the viewer can read the dashboard while the publisher is offline. A returning or newly enrolled peer receives the current revision. Deleting a board retains its revision and removes its document. A hosted chat's checkpoint includes its document for restore on a compatible carrier. Peers using dashboard protocol 9–11 receive the title and native fallback. A receiver that already negotiated protocol 12 needs compatible software to drain a queued HTML publication.
 
+### Styling a new board
+
+Start with a light gray page and white cards. In dark mode, use `#262626` for the page and `#2e2e2e` for cards. Use color for a status label, a graph series or a button. Give statuses a text label and charts a value or legend. Keep the author's palette when updating an existing board.
+
+Save this starter as an HTML file and import it to publish. Its CSS styles the board document. Gent Desktop draws the toolbar and the buttons declared in `actions`.
+
+```html
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Test run</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    font: 16px/1.5 system-ui, sans-serif;
+    background: #f6f6f6; color: #242424;
+    --card: #fff; --line: #d1d1d1; --accent: #265d87; --ok: #35794e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      background: #262626; color: #efefef;
+      --card: #2e2e2e; --line: #494949; --accent: #9cc9ed; --ok: #87c898;
+    }
+  }
+  body { max-width: 48rem; margin: auto; padding: 1rem }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: .5rem; padding: 1rem }
+  h2 { margin: 0 }
+  .ok { color: var(--ok) }
+  progress { max-width: 100%; accent-color: var(--accent) }
+  button { color: var(--accent); background: var(--card); border: 1px solid currentColor }
+</style>
+<h1>Test run</h1>
+<section>
+  <h2>Tests passed</h2>
+  <p>18 of 24. Last batch: <strong class="ok">passed</strong>.</p>
+  <progress aria-label="Tests passed" value="18" max="24">75%</progress>
+</section>
+</html>
+```
+
 ### Actions and updates
 
-Desktop places a **Refresh** button on each published board. Clicking it asks the original publishing chat to update that board. To offer another request, add an action to the publication. Here is a complete inline publication for a new board.
+Desktop places a **Refresh** button on each published board. Clicking it asks the original publishing chat to update that board. To offer another request, add an action to the publication. For a new board, include the action alongside the imported file ID.
 
 ```json
 {
   "title": "Training run 42",
   "expected_revision": 0,
-  "html": "<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Training run 42</title><h1>Training run 42</h1><p>Epoch 18 of 24. Validation loss: 0.31.</p><progress value='18' max='24'>75%</progress></html>",
+  "file_id": "019b0000-0000-7000-8000-000000000001",
   "actions": [
     {"id":"compare","label":"Compare checkpoints","message":"Compare the two latest checkpoints using validation loss."}
   ]

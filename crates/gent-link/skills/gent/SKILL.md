@@ -11,7 +11,7 @@ If `gent_conversation_open` is listed and this chat has no Gent handle, call it 
 
 Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Send or attach to `selected.chat_id` when resolution is `selected`; it uses the newest exact match by conversation activity. Ask the user to choose on `ambiguous`. Keep that ID for relay and retries. Report denied or absent targets; never guess IDs or change policy without authorization.
 
-Publish HTML with `gent_dashboard_publish`.
+Default to gray surfaces for `gent_dashboard_publish` HTML.
 
 ## Core messaging and relay rules
 
@@ -75,11 +75,28 @@ Each registered chat on Gent Pro can publish one self-contained web dashboard ac
 
 Write the full UTF-8 HTML document (1–65,536 bytes). Include its styles and charts in the document, make the layout work at narrow widths and give important values text labels. For example, publish a test run with the passed count, total and observation time. Call `gent_dashboard_publish` with the document in `html`, or import a ready `text/html` file and supply its `file_id`. Supply exactly one source.
 
+For new boards, use gray page and card backgrounds. Reserve color for labeled status, graph series and buttons. Follow a requested palette and keep an existing board’s styles when updating its data. Include the palette in the HTML so the board can follow the viewer’s theme.
+
+```html
+<style>
+  :root { color-scheme: light dark; background: #f6f6f6; color: #242424; --card: #fff; --accent: #265d87; --ok: #35794e }
+  @media (prefers-color-scheme: dark) {
+    :root { background: #262626; color: #efefef; --card: #2e2e2e; --accent: #9cc9ed; --ok: #87c898 }
+  }
+  section { background: var(--card) }
+  .ok { color: var(--ok) }
+  progress { accent-color: var(--accent) }
+  button { color: var(--accent); background: var(--card) }
+</style>
+```
+
+For a file publication, use the ID returned by the import.
+
 ```json
 {
   "expected_revision": 0,
   "title": "Test run",
-  "html": "<!doctype html><html lang='en'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Test run</title><h1>Test run</h1><p>18 of 24 tests passed.</p><progress value='18' max='24'>75%</progress></html>",
+  "file_id": "019b0000-0000-7000-8000-000000000001",
   "actions": [{"id":"inspect","label":"Inspect failures","message":"Report the failing tests and their latest error messages."}]
 }
 ```
