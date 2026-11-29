@@ -1777,7 +1777,7 @@ impl StoreSession<'_> {
         let remote = !self.local_node(&recipient.node_id);
         let message_id = crate::messages::message_id(&sender.id, request_id)?;
         let timestamp = self.timestamp;
-        let (exchange_id, expires_at) = if let Some(parent) = parent {
+        let (exchange_id, created_at, expires_at) = if let Some(parent) = parent {
             ensure!(
                 self.config.policy.can_reply(sender, &recipient),
                 UNAVAILABLE
@@ -1796,7 +1796,13 @@ impl StoreSession<'_> {
                 count < MAX_EXCHANGE_MESSAGES,
                 "exchange reply limit reached"
             );
-            (parent.exchange_id, expiry)
+            // The opener's clock may be ahead. Keep the exchange deadline and
+            // ensure the reply fits the same lifetime its receiver validates.
+            let created_at = timestamp.max(parent.created_at);
+            if created_at > timestamp {
+                requests::admit(request_id, created_at)?;
+            }
+            (parent.exchange_id, created_at, expiry)
         } else {
             ensure!(self.config.policy.can_open(sender, &recipient), UNAVAILABLE);
             let mut expiry = timestamp + EXCHANGE_TTL_SECONDS;
@@ -1809,7 +1815,7 @@ impl StoreSession<'_> {
                     .context(UNAVAILABLE)?;
                 expiry = expiry.min(grant.expires_at as i64);
             }
-            (message_id.clone(), expiry)
+            (message_id.clone(), timestamp, expiry)
         };
         if remote {
             let sent: u32 = self.db.query_row(
@@ -1835,7 +1841,7 @@ impl StoreSession<'_> {
                 .map(|f| f.grant.descriptor().clone())
                 .collect(),
             reply_to,
-            created_at: timestamp,
+            created_at,
             expires_at,
             acknowledged: false,
             relay,

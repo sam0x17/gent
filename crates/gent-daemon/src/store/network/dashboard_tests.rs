@@ -157,17 +157,20 @@ async fn dashboard_lifecycle_replicates_and_routes_button_to_publisher() {
         pending(&mut pair),
         "delivery acknowledgment is not completion"
     );
-    pair.agent(
-        1,
-        AgentOp::Reply {
-            message_id: message,
-            request_id: Uuid::now_v7().to_string(),
-            text: "Already current.".into(),
-            files: vec![],
-            file_ids: vec![],
-        },
-    )
-    .unwrap();
+    let reply = |request_id| AgentOp::Reply {
+        message_id: message.clone(),
+        request_id,
+        text: "Already current.".into(),
+        files: vec![],
+        file_ids: vec![],
+    };
+    // An ID still valid on the publisher's clock can expire at the reply's
+    // effective creation time. Reject it here, before promising delivery.
+    let issued = (published_at + 5 - requests::LIFETIME) as u64;
+    let old_id = Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, issued, 0));
+    let error = pair.agent(1, reply(old_id.to_string())).unwrap_err();
+    assert!(error.to_string().contains("request_id expired"));
+    pair.agent(1, reply(Uuid::now_v7().to_string())).unwrap();
     pair.pump();
     assert!(
         !pending(&mut pair),
