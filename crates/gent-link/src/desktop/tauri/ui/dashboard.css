@@ -31,6 +31,7 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-restore summary { cursor: pointer; color: var(--accent) }
 .board-restore > div, .board-actions { display: flex; flex-wrap: wrap; gap: 5px }
 .board-restore > div { padding: 4px; max-height: 25vh; overflow: auto }
+.board-restore button { max-width: 100%; overflow-wrap: anywhere }
 .board-actions:not(:empty) { padding: 4px 8px; border-top: 1px solid var(--border); max-height: 22vh; overflow-y: auto }
 @media (max-width: 500px) {
   #dashboard-content { padding: 3px }

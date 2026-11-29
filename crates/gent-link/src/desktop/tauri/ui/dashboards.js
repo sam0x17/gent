@@ -184,15 +184,28 @@ window.gentDashboards = (() => {
   }
 
   function setHidden(labels) {
-    const label = restore.querySelector("summary");
+    const label = restore.querySelector("summary"), choices = restore.lastElementChild;
+    const focused = restore.contains(document.activeElement) ? document.activeElement : null;
+    const buttons = new Map(Array.from(choices.children, b => [b.dataset.agent, b]));
+    labels.forEach(({agent, title, chat}, i) => {
+      const choice = buttons.get(agent) || button("", () => {
+        request("dashboard_restore", {agent}).then(refresh)
+          .catch(() => report("Could not restore dashboard.", true));
+      });
+      buttons.delete(agent);
+      choice.dataset.agent = agent;
+      const name = title + " · " + chat;
+      if (choice.textContent !== name) choice.textContent = name;
+      if (choices.children[i] !== choice) choices.insertBefore(choice, choices.children[i] || null);
+    });
+    for (const obsolete of buttons.values()) obsolete.remove();
     label.textContent = "Restore hidden dashboards (" + labels.length + ")";
-    const choices = restore.lastElementChild;
-    choices.replaceChildren(...labels.map(item => button(item.title + " · " + item.chat, () => {
-      request("dashboard_restore", {agent:item.agent}).then(refresh)
-        .catch(() => report("Could not restore dashboard.", true));
-    })));
     restore.hidden = !labels.length;
     if (restore.hidden) restore.open = false;
+    if (focused && (restore.hidden || focused !== document.activeElement)) {
+      if (!restore.hidden) (focused.isConnected ? focused : label).focus();
+      else (cards.get(focused.dataset.agent)?.update || document.getElementById("tab-dashboard")).focus();
+    }
   }
 
   function receive(reply) {
@@ -210,7 +223,7 @@ window.gentDashboards = (() => {
       reading = false;
     }
     if (reply.error || reply.notice) report(reply.error || reply.notice, !!reply.error);
-    if (Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    const hide = document.activeElement?.closest(".board-hide");
     if (Array.isArray(reply.rows)) {
       // An account switch can replace the whole view in lieu of a refresh acknowledgment.
       if (reply.pro_required || (reply.error && !reply.rows.length && !reply.stale)) refreshing.clear();
@@ -235,6 +248,8 @@ window.gentDashboards = (() => {
         if (!card.frame) renderCard(card, card.row);
       }
     }
+    if (Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    if (hide && !hide.isConnected && !restore.hidden) restore.querySelector("summary").focus();
   }
 
   function mount(container) {
@@ -247,7 +262,7 @@ window.gentDashboards = (() => {
     summary.hidden = restore.hidden = retry.hidden = true;
     report("Loading dashboards…");
     list = el("div", null, "board-list");
-    container.replaceChildren(restore, summary, feedback, retry, list);
+    container.replaceChildren(summary, feedback, retry, list, restore);
   }
 
   function visible(next) {
