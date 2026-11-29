@@ -66,7 +66,8 @@ def boards(process, cli, env, publisher, agent):
                 f"document.getElementById('result').textContent = {json.dumps(heading)};"
                 "</script></body></html>")
         result = publisher.call("gent_dashboard_publish", {
-            "expected_revision":revision, "title":title, "html":html})[0]
+            "expected_revision":revision, "title":title, "html":html,
+            "actions":[{"id":"review","label":"Review batch","message":f"Review batch {revision + 1}."}]})[0]
         assert result["revision"] == revision + 1 and result["agent"] == agent["id"]
         wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading), heading, timeout=45)
     click(process, pyatspi.ROLE_PAGE_TAB, "Dashboard")
@@ -79,7 +80,13 @@ def boards(process, cli, env, publisher, agent):
     assert message["sender"] == desktop["id"] and message["recipient"] == agent["id"]
     assert f"Board ID {agent['id']}, viewed revision 1," in message["text"]
     publisher.call("gent_ack", {"message_id":message["id"]})
+    review = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Review batch"), "board action")
+    assert review.queryComponent().grabFocus()
     publish(1, "Second observed result")
+    subprocess.run(["xdotool", "key", "Return"], check=True)
+    action, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "focused action after publication")
+    assert action["recipient"] == agent["id"] and action["text"].endswith("Review batch 2.")
+    publisher.call("gent_ack", {"message_id":action["id"]})
     click(process, pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard")
     wait_for(process, lambda: find(None, "All dashboards are hidden."), "hidden board")
     summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True), "restore menu")
