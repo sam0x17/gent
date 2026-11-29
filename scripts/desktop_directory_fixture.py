@@ -42,15 +42,7 @@ def cancel(process, verb):
     wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, verb, exact=True), "cancelled " + verb)
 
 
-def rename(process, cli, env, kind, target, name):
-    command = "nodes" if kind == "node" else "agents"
-    before = directory(cli, env, command)
-    old = before[target][0]
-    verb = "Rename " + kind
-    open_dialog(process, kind, target, old)
-    cancel(process, verb)
-    assert directory(cli, env, command) == before
-    dialog = open_dialog(process, kind, target, old)
+def submit_name(process, dialog, kind, old, name):
     entry = find(pyatspi.ROLE_ENTRY, "New " + kind + " name", root=dialog)
     assert entry.queryText().getText(0, -1) == old
     # AT-SPI can activate a background window's controls; XTest sends typing to X11's focused window.
@@ -65,13 +57,24 @@ def rename(process, cli, env, kind, target, name):
     # XTest queues keystrokes independently of WebKit's accessibility actions.
     wait_for(process, lambda: entry.queryText().getText(0, -1) == name, "complete rename field: " + name)
     subprocess.run(["xdotool", "key", "Return"], check=True)
-    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, verb, exact=True), "submitted rename")
+    wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, "Rename " + kind, exact=True), "submitted rename")
+
+
+def rename(process, cli, env, kind, target, name):
+    command = "nodes" if kind == "node" else "agents"
+    before = directory(cli, env, command)
+    old = before[target][0]
+    verb = "Rename " + kind
+    open_dialog(process, kind, target, old)
+    cancel(process, verb)
+    assert directory(cli, env, command) == before
+    dialog = open_dialog(process, kind, target, old)
+    submit_name(process, dialog, kind, old, name)
     expected = {**before, target: (name, False)}
     wait_for(process, lambda: directory(cli, env, command) == expected, "confirmed rename to " + name)
 
 
-def exercise_nodes(process, cli, env, nodes):
-    remote = nodes[1]
+def keyboard_menu(process, remote):
     trigger = wait_for(process, lambda: find(None, f"More actions for {remote['name']} ({remote['id']})",
                                               exact=True, showing=False), "remote node menu trigger")
     trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
@@ -85,6 +88,19 @@ def exercise_nodes(process, cli, env, nodes):
     wait_for(process, lambda: focused_item("Change role…"), "keyboard row role action")
     subprocess.run(["xdotool", "key", "Escape"], check=True)
     wait_for(process, lambda: trigger.getState().contains(pyatspi.STATE_FOCUSED), "focus returned to row")
+
+
+def exercise_nodes(process, cli, env, nodes):
+    # A narrow viewport scrolls the row before its menu opens. WebKit can
+    # deliver that scroll event after ArrowDown has already focused the menu.
+    window, = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^Gent Desktop$"], text=True).splitlines()
+    geometry = dict(line.split("=", 1) for line in subprocess.check_output(
+        ["xdotool", "getwindowgeometry", "--shell", window], text=True).splitlines())
+    subprocess.run(["xdotool", "windowsize", window, "560", "420"], check=True)
+    try:
+        keyboard_menu(process, nodes[1])
+    finally:
+        subprocess.run(["xdotool", "windowsize", window, geometry["WIDTH"], geometry["HEIGHT"]], check=True)
     for member, name in zip(nodes, ["WebKit owner", "WebKit remote", "WebKit hosted"], strict=True):
         rename(process, cli, env, "node", member["id"], name)
     owner, remote, _ = nodes
@@ -108,6 +124,19 @@ def exercise_chats(process, cli, env, home, publisher):
         assert target != publisher["id"]
         click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
         name = "Renamed WebKit chat"
+        # The label can change away and back while this dialog is open.
+        old = publisher["name"]
+        observed = open_dialog(process, "chat", target, old)
+        def host_rename(new, generation):
+            return json.loads(subprocess.check_output([*cli, "--json", "agent", "rename", target, new,
+                                                       "--expect-generation", str(generation)], env=env))
+        other = host_rename("Host edit", 1)
+        restored = host_rename(old, other["registration_generation"])
+        submit_name(process, observed, "chat", old, "Stale GUI edit")
+        wait_for(process, lambda: find(None, "registration changed;"), "stale dialog rejected after label restored")
+        assert directory(cli, env, "agents")[target] == (old, False)
+        assert restored["registration_generation"] == 3
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Refresh current page")
         rename(process, cli, env, "chat", target, name)
         before = directory(cli, env, "agents")
         open_dialog(process, "chat", target, name, remove=True)

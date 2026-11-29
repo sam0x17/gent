@@ -53,6 +53,9 @@ impl StoreSession<'_> {
                 Default::default()
             },
             retired: agent.revoked || !self.state.state().nodes.contains_key(&agent.node_id),
+            registration_generation: None,
+            can_rename: false,
+            rename_request: None,
             agent,
             node_name,
         })
@@ -60,7 +63,9 @@ impl StoreSession<'_> {
 
     pub(super) fn directory(&self, who: Option<&Agent>) -> Result<Vec<Entry>> {
         let mut entries = Vec::new();
+        let local_editor = who.is_none() && self.require_local_membership().is_ok();
         for mut agent in self.all_agents()? {
+            let mut published_generation = None;
             if self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM hosted_checkpoints WHERE node=?1)",
                 [&agent.node_id],
@@ -70,6 +75,7 @@ impl StoreSession<'_> {
                 else {
                     continue;
                 };
+                published_generation = Some(registration.generation);
                 agent.name = registration.name;
                 agent.provider = registration.provider;
                 agent.revoked = registration.revoked;
@@ -83,7 +89,16 @@ impl StoreSession<'_> {
                 |r| r.get(0),
             )?;
             if !cleared {
-                entries.push(self.directory_entry(agent, who.is_none())?);
+                let mut entry = self.directory_entry(agent, who.is_none())?;
+                if local_editor && !entry.retired && self.local_node(&entry.agent.node_id) {
+                    let generation = match published_generation {
+                        Some(generation) => generation,
+                        None => self.registration_generation(&entry.agent)?,
+                    };
+                    entry.registration_generation = Some(generation);
+                    entry.can_rename = generation < gent_protocol::MAX_REGISTRATION_GENERATION - 1;
+                }
+                entries.push(entry);
             }
         }
         entries.sort_by(|a, b| {

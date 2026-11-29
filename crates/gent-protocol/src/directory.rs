@@ -14,6 +14,16 @@ pub struct MessageDates {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RenameRequest {
+    pub request_id: uuid::Uuid,
+    pub name: String,
+    pub expected_generation: u64,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     #[serde(flatten)]
     pub agent: Agent,
@@ -23,6 +33,12 @@ pub struct Entry {
     pub last_activity_at: Option<i64>,
     #[serde(default)]
     pub retired: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registration_generation: Option<u64>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_rename: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rename_request: Option<RenameRequest>,
     #[serde(flatten)]
     pub message_dates: MessageDates,
 }
@@ -102,6 +118,9 @@ mod tests {
             node_name: Some(id.into()),
             last_activity_at: activity,
             retired: false,
+            registration_generation: None,
+            can_rename: false,
+            rename_request: None,
             message_dates: MessageDates::default(),
         }
     }

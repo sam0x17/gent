@@ -16,6 +16,8 @@ window.gentUI = (() => {
     }
     const field = byId(id);
     delete field.dataset.readError;
+    delete field.dataset.queuedRename;
+    delete field.dataset.queuedUnregister;
     field.textContent = message || "";
     field.hidden = !message;
     field.classList.toggle("error", error);
@@ -116,7 +118,7 @@ window.gentUI = (() => {
     if (managing || (spec.row && !row?.actions.includes(spec.kind))) return;
     const action = {...spec.values, kind:spec.kind};
     if (row) action.id = row.id;
-    if (spec.kind === "rename_chat") action.previous_name = row.name;
+    if (spec.kind === "rename_chat") action.expected_generation = row.generation;
     const run = values => {
       managing = page; updateActions();
       notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
@@ -130,7 +132,7 @@ window.gentUI = (() => {
     if (!fields.length && !spec.confirm) { run({}); return; }
     const title = spec.title.replace(/…$/, "");
     present(title, fields, spec.submit || title, run,
-      [row && row.name + "\n" + row.id, spec.confirm || spec.hint], !!spec.confirm);
+      [row && [row.name, row.node, row.id].filter(Boolean).join("\n"), spec.confirm || spec.hint], !!spec.confirm);
   }
   const bars = new Map();
   function setActions(page, specs = []) {
@@ -144,6 +146,8 @@ window.gentUI = (() => {
     if (reply.page === managing) managing = null;
     updateActions();
     notice(reply.page + "-notice", reply.error || reply.notice, !!reply.error);
+    if (reply.queued_rename) byId(reply.page + "-notice").dataset.queuedRename = "true";
+    if (reply.queued_unregister) byId(reply.page + "-notice").dataset.queuedUnregister = reply.queued_unregister;
     if (reply.private_code) privateCode(reply.notice || "Node invitation", reply.private_code);
   }
   function external(label, url) {
@@ -165,6 +169,22 @@ window.gentUI = (() => {
     trigger.removeAttribute("aria-controls");
     if (restore) trigger.focus({preventScroll:true});
   }
+  function positionMenu() {
+    if (!menu) return;
+    const rect = opener.getBoundingClientRect();
+    let left = Math.max(rect.left,0), right = Math.min(rect.right,innerWidth);
+    let top = Math.max(rect.top,0), bottom = Math.min(rect.bottom,innerHeight);
+    for (const frame of [opener.closest(".table-wrap"), opener.closest(".page")]) {
+      const bounds = frame.getBoundingClientRect();
+      left = Math.max(left,bounds.left+frame.clientLeft);
+      right = Math.min(right,bounds.left+frame.clientLeft+frame.clientWidth);
+      top = Math.max(top,bounds.top+frame.clientTop);
+      bottom = Math.min(bottom,bounds.top+frame.clientTop+frame.clientHeight);
+    }
+    if (right <= left || bottom <= top) { closeMenu(true); return; }
+    menu.style.left = Math.max(4, Math.min(innerWidth-menu.offsetWidth-4,right-menu.offsetWidth)) + "px";
+    menu.style.top = (bottom+menu.offsetHeight+4 <= innerHeight ? bottom+2 : Math.max(4,top-menu.offsetHeight-2)) + "px";
+  }
   function showMenu(trigger, specs, page, row, last = false) {
     if (managing) return;
     if (trigger === opener) { closeMenu(true); return; }
@@ -181,9 +201,9 @@ window.gentUI = (() => {
     trigger.setAttribute("aria-expanded","true");
     trigger.setAttribute("aria-controls",menu.id);
     trigger.closest(".page").append(menu);
-    const rect = trigger.getBoundingClientRect();
-    menu.style.left = Math.max(4,Math.min(innerWidth-menu.offsetWidth-4,rect.right-menu.offsetWidth)) + "px";
-    menu.style.top = (rect.bottom+menu.offsetHeight+4 <= innerHeight ? rect.bottom+2 : Math.max(4,rect.top-menu.offsetHeight-2)) + "px";
+    trigger.scrollIntoView({block:"nearest",inline:"nearest"});
+    positionMenu();
+    if (!menu) return;
     (last ? menu.lastElementChild : menu.firstElementChild).focus({preventScroll:true});
     menu.onkeydown = event => {
       const items = [...menu.children], i = items.indexOf(document.activeElement);
@@ -198,8 +218,8 @@ window.gentUI = (() => {
   }
   document.addEventListener("pointerdown",outside);
   document.addEventListener("focusin",outside);
-  document.addEventListener("scroll",() => { if (menu) closeMenu(true); },true);
-  window.addEventListener("resize",() => closeMenu(true));
+  document.addEventListener("scroll",positionMenu,true);
+  window.addEventListener("resize",positionMenu);
 
   function directory(page, columns) {
     const outer = byId(page + "-directory");
@@ -262,7 +282,19 @@ window.gentUI = (() => {
         for (const [key] of columns) {
           const cell = tr.insertCell(); cell.textContent = row[key] || "—";
           if (key === "id") cell.className = "identifier";
-          if (key === "state" && row.status_detail) cell.append(el("small",row.status_detail,"row-detail"));
+          if (key === "state") {
+            if (row.status_detail) cell.append(el("small",row.status_detail,"row-detail"));
+            const receipt = row.rename_request;
+            if (receipt) {
+              const outcomes = {
+                queued: "Rename to “" + receipt.name + "” queued. Refresh to check.",
+                applied: "Rename to “" + receipt.name + "” applied.",
+                unconfirmed: "Rename to “" + receipt.name + "” unconfirmed. " + (receipt.reason || "No decision received from the hosting node."),
+                rejected: "Rename to “" + receipt.name + "” rejected. " + (receipt.reason || "")
+              };
+              if (outcomes[receipt.state]) cell.append(el("small",outcomes[receipt.state],"row-detail"));
+            }
+          }
         }
         rowControls(tr,row);
         if (row.id === focusId && focusControl) {
@@ -288,6 +320,11 @@ window.gentUI = (() => {
       if (key !== lastReply) {
         rows = reply.rows || []; specs = (reply.actions || []).filter(s => s.row);
         setActions(page,(reply.actions || []).filter(s => !s.row)); draw(); lastReply = key;
+      }
+      if (!reply.error && status.dataset.queuedRename) notice(status.id,"");
+      const pending = status.dataset.queuedUnregister;
+      if (!reply.error && pending && rows.some(row => row.id === pending && row.state === "Revoked")) {
+        notice(status.id,"Chat unregistered.");
       }
       readNotice(status.id,reply.error);
     };

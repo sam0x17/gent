@@ -137,14 +137,16 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
             };
             let mut actions = Vec::new();
             if state == "Registered" {
-                if local.contains(chat.node_id.as_str()) {
-                    actions.extend(["rename_chat", "unregister"]);
-                } else if admin {
+                if entry.can_rename && entry.registration_generation.is_some() {
+                    actions.push("rename_chat");
+                }
+                if local.contains(chat.node_id.as_str()) || admin {
                     actions.push("unregister");
                 }
             }
             json!({
-                "actions":actions,
+                "actions":actions, "generation":entry.registration_generation,
+                "rename_request":entry.rename_request,
                 "name": chat.name,
                 "node": entry.node_name.unwrap_or(chat.node_id),
                 "provider": chat.provider,
@@ -425,27 +427,30 @@ mod tests {
     }
 
     #[test]
-    fn chat_actions_follow_the_host_and_local_administration_grant() {
+    fn chat_actions_follow_daemon_capability_observed_generation_and_grant() {
         let mut members = vec![
             json!({"id":"native","status":"local","can_configure":false}),
             json!({"id":"web","status":"hosted"}),
-            json!({"id":"other","status":"connected"}),
+            json!({"id":"remote","status":"connected"}),
         ];
-        let entries: Vec<_> = ["native","web","other"].iter().map(|id| {
-            json!({"id":id,"name":"same","node_id":id,"provider":"test","last_seen":1,"revoked":false})
-        }).collect();
         for admin in [false, true] {
             members[0]["can_configure"] = admin.into();
-            let rows = chats(json!(entries), &members).unwrap();
-            for row in rows.as_array().unwrap() {
-                let expected = if row["id"] != "other" {
-                    json!(["rename_chat", "unregister"])
-                } else if admin {
-                    json!(["unregister"])
-                } else {
-                    json!([])
-                };
-                assert_eq!(row["actions"], expected);
+            for node in ["native", "web", "remote"] {
+                for (permitted, generation) in [(true, Some(4)), (false, Some(4)), (true, None)] {
+                    let entry = json!({"id":"agent","name":"same","node_id":node,"provider":"test","last_seen":1,
+                        "revoked":false,"can_rename":permitted,"registration_generation":generation});
+                    let rows = chats(json!([entry]), &members).unwrap();
+                    let actions = rows[0]["actions"].as_array().unwrap();
+                    assert_eq!(
+                        actions.contains(&json!("rename_chat")),
+                        permitted && generation.is_some()
+                    );
+                    assert_eq!(
+                        actions.contains(&json!("unregister")),
+                        admin || node != "remote"
+                    );
+                    assert_eq!(rows[0]["generation"], json!(generation));
+                }
             }
         }
     }

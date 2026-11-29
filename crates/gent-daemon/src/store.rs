@@ -1082,7 +1082,9 @@ impl StoreSession<'_> {
                 expected_generation,
             } => {
                 self.rename_agent(&agent_id, &name, expected_generation)?;
-                self.agent_details(&agent_id)
+                let mut details = self.agent_details(&agent_id)?;
+                details["state"] = json!("applied");
+                Ok(details)
             }
             OwnerOp::FilesStatus => self.files_status(),
             OwnerOp::FilesClean { dry_run } => self.files_clean(dry_run),

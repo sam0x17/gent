@@ -8,7 +8,7 @@ impl StoreSession<'_> {
         Ok(serde_json::to_value(self.directory(Some(who))?)?)
     }
 
-    fn registration_generation(&self, agent: &Agent) -> Result<u64> {
+    pub(super) fn registration_generation(&self, agent: &Agent) -> Result<u64> {
         let saved: Option<u64> = self
             .db
             .query_row(

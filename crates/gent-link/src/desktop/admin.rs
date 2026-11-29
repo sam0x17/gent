@@ -43,7 +43,7 @@ pub(super) enum Action {
     RenameChat {
         id: Uuid,
         name: String,
-        previous_name: String,
+        expected_generation: u64,
     },
     Unregister {
         id: Uuid,
@@ -189,19 +189,12 @@ impl Action {
             Self::RenameChat {
                 id,
                 name,
-                previous_name,
+                expected_generation,
             } => {
-                let id = id.to_string();
-                let chat = crate::agent::show(home, id.clone()).await?;
-                anyhow::ensure!(
-                    chat["name"] == previous_name,
-                    "Chat name changed. Refresh Chats before renaming."
-                );
-                let generation = chat["registration_generation"]
-                    .as_u64()
-                    .context("missing registration generation")?;
-                crate::agent::rename(home, id, name, Some(generation)).await?;
-                "Chat renamed.".into()
+                let result =
+                    crate::agent::rename(home, id.to_string(), name, Some(expected_generation))
+                        .await?;
+                return rename_result(&result);
             }
             Self::Unregister { id } => {
                 let result = owner(
@@ -213,9 +206,14 @@ impl Action {
                 .await?;
                 if result["revoked"] == true {
                     "Chat unregistered.".into()
+                } else if result["state"] == "queued" {
+                    return Ok(
+                        json!({"notice":"Unregistration queued for the hosting node. Refresh to check its registration.", "queued_unregister":id}),
+                    );
                 } else {
-                    "Unregistration queued for the hosting node. Refresh to check its registration."
-                        .into()
+                    anyhow::bail!(
+                        "Missing unregistration status. Refresh Chats to check its registration."
+                    );
                 }
             }
             Self::SetRule {
@@ -245,6 +243,28 @@ impl Action {
             }
         };
         Ok(json!({"notice":notice}))
+    }
+}
+
+fn rename_result(result: &Value) -> Result<Value> {
+    match result["state"].as_str() {
+        Some("applied") => Ok(json!({"notice":"Chat renamed."})),
+        Some("queued") => {
+            Ok(json!({"notice":"Rename queued for the hosting node.", "queued_rename":true}))
+        }
+        Some("unconfirmed") => anyhow::bail!(
+            "Rename unconfirmed: {}",
+            result["reason"]
+                .as_str()
+                .unwrap_or("No decision received from the hosting node.")
+        ),
+        Some("rejected") => anyhow::bail!(
+            "Rename rejected: {}",
+            result["reason"]
+                .as_str()
+                .unwrap_or("Hosting node declined the change.")
+        ),
+        _ => anyhow::bail!("Missing chat rename status. Refresh Chats to check its name."),
     }
 }
 
