@@ -1,5 +1,6 @@
 //! Bind a native user admission to the records between its start and completion.
 use super::*;
+mod compaction;
 mod steer;
 
 #[derive(Default, Deserialize)]
@@ -12,6 +13,8 @@ struct Event {
     started_at_ms: Option<i64>,
     completed_at_ms: Option<i64>,
     turn_attribution: Option<Attribution>,
+    root_turn_id: Option<String>,
+    status: Option<String>,
     role: Option<String>,
     namespace: Option<String>,
     name: Option<String>,
@@ -483,6 +486,18 @@ pub(super) fn confirm(
             }
             needs_declaration = false;
             needs_tool_update = true;
+            continue;
+        }
+        if direct
+            && row.r#type == "event_msg"
+            && p.r#type == "item_completed"
+            && p.item
+                .as_ref()
+                .is_some_and(|i| i.r#type == "ContextCompaction")
+        {
+            if !compaction::confirm(rows, line, &p, thread, turn, &mut admission)? {
+                return Ok(false);
+            }
             continue;
         }
         if foreground
