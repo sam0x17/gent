@@ -10,6 +10,7 @@
   const sizes = new ResizeObserver(schedule);
   let body, scheduled = false, contentChanged = false;
   let lastWidth, lastViewport, lastHeight, lastReport;
+  let lastFocus, lastHover;
   let viewportContribution = 0;
 
   function measure() {
@@ -23,7 +24,10 @@
 
     // scrollHeight has a viewport-sized floor. The root border box includes
     // collapsed margins in standards mode and can shrink below the old height.
-    const viewport = innerHeight, width = innerWidth;
+    const scrollport = document.compatMode === 'BackCompat' ? body : root;
+    const viewport = innerHeight, width = scrollport.clientWidth;
+    // A classic horizontal scrollbar occupies part of the frame's height.
+    const scrollbarHeight = scrollport.scrollWidth > width ? Math.max(0, viewport - scrollport.clientHeight) : 0;
     const scroll = document.scrollingElement?.scrollHeight || 0;
     const rootBox = root.getBoundingClientRect();
     const bodyBox = body.getBoundingClientRect();
@@ -53,16 +57,29 @@
     bottom += scrollY;
     const height = Math.max(1, Math.ceil(bottom), scroll > viewport ? scroll : 0);
 
+    // Static sandboxes can apply :focus and :hover without delivering script
+    // events. Read the state that produced this layout before discounting it.
+    const hoverPath = document.querySelectorAll(':hover');
+    const hover = hoverPath.item(hoverPath.length - 1);
+    const focus = document.activeElement;
+    const interactionChanged = focus !== lastFocus || hover !== lastHover;
+    lastFocus = focus;
+    lastHover = hover;
+
     // With e.g. 100vh plus a footer, increasing the iframe height makes the
     // document grow again. Discount the observed effect of changing only the
     // viewport, so later footer edits report their own delta without ratcheting.
     const heightOnlyResize = width === lastWidth && viewport !== lastViewport;
     if (heightOnlyResize) {
       const delta = height - lastHeight;
-      if (!delta) viewportContribution = 0;
-      else if (!contentChanged || delta === viewport - lastViewport) viewportContribution += delta;
+      const viewportDelta = viewport - lastViewport;
+      // A bounded vh chart can grow when its frame grows, but by less than the
+      // space just added. Another pass reduces the remaining overflow.
+      const converging = height > viewport && delta > 0 && delta < viewportDelta;
+      if (!delta || converging || (interactionChanged && delta !== viewportDelta)) viewportContribution = 0;
+      else if (!contentChanged || delta === viewportDelta) viewportContribution += delta;
     }
-    const report = Math.max(1, height - viewportContribution);
+    const report = Math.max(1, height - viewportContribution + scrollbarHeight);
     lastWidth = width;
     lastViewport = viewport;
     lastHeight = height;
@@ -87,6 +104,10 @@
 
   sizes.observe(root);
   new MutationObserver(invalidate).observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
+  // CSS-only disclosures can change height while a previous resize is in flight.
+  for (const event of ['focusin', 'focusout', 'pointerover', 'pointerout']) {
+    document.addEventListener(event, invalidate, true);
+  }
   window.addEventListener('resize', schedule);
   document.addEventListener('load', invalidate, true);
   document.fonts?.addEventListener('loadingdone', invalidate);

@@ -75,18 +75,34 @@ SIZING_BOARD = """<!doctype html><html><head><meta charset="utf-8">
 body, h1 { margin: 0 }
 #content { height: 760px }
 @media (max-width: 500px) { #content { height: 960px } }
+#bounded { height: clamp(24px, 20vh, 200px) }
 #more { height: 240px }
+#details:focus ~ #focus-space { height: 96px }
 </style></head><body>
 <h1>Second tray content</h1>
 <button id="toggle">Change board height</button>
-<div id="content"></div><div id="more" hidden></div>
+<button id="details">Focus details</button>
+<div id="content"></div><div id="bounded"></div><div id="more" hidden></div><div id="focus-space"></div>
 <button id="tail">Board tail</button>
 <script>
 const more = document.getElementById("more");
-document.getElementById("toggle").onclick = () => { more.hidden = !more.hidden; };
+const root = document.scrollingElement;
+let wheeled = false, innerScrolled = false;
+document.addEventListener("wheel", () => { wheeled = true; }, {passive: true});
+document.addEventListener("scroll", () => { if (wheeled && root.scrollTop) innerScrolled = true; });
+document.getElementById("toggle").onclick = () => {
+    if (!more.hidden) {
+        // Focus changes layout on the very resize that acknowledges the collapse.
+        const before = innerHeight;
+        window.addEventListener("resize", () => {
+            if (innerHeight < before) document.getElementById("details").focus({preventScroll: true});
+        }, {once: true});
+    }
+    more.hidden = !more.hidden;
+};
 document.getElementById("tail").onclick = event => {
-    const root = document.scrollingElement;
-    event.target.textContent = !scrollY && root.scrollHeight <= innerHeight + 1
+    const fits = root.scrollHeight <= root.clientHeight + 1;
+    event.target.textContent = wheeled && !innerScrolled && !root.scrollTop && fits
         ? "Reached tail without inner scroll" : "Board has inner scroll";
 };
 </script></body></html>"""
@@ -101,23 +117,35 @@ def exercise_board_sizes(process, document, window, area, tall_title, short_titl
     viewport = bounds(document)
     wait_for(process, lambda: bounds(tall).height > viewport.height and 0 < bounds(short).height < viewport.height / 2,
              "tall and short boards have independent natural heights", timeout=8)
+    tail = find(pyatspi.ROLE_PUSH_BUTTON, "Board tail", root=tall, exact=True, showing=False)
+
+    def tail_fits():
+        card_box, tail_box = bounds(tall), bounds(tail)
+        gap = (card_box.y + card_box.height) - (tail_box.y + tail_box.height)
+        return 0 <= gap < tail_box.height
+
+    wait_for(process, tail_fits, "cold board includes its full viewport-relative block and tail", timeout=5)
     toggle = find(pyatspi.ROLE_PUSH_BUTTON, "Change board height", root=tall, exact=True)
     original = bounds(tall).height
     pointer_click(toggle)
     wait_for(process, lambda: bounds(tall).height >= original + 239, "script expanded the live board", timeout=5)
     pointer_click(toggle)
-    wait_for(process, lambda: abs(bounds(tall).height - original) <= 1, "script shrank the same board", timeout=5)
+    details = find(pyatspi.ROLE_PUSH_BUTTON, "Focus details", root=tall, exact=True)
+    wait_for(process, lambda: details.getState().contains(pyatspi.STATE_FOCUSED) and
+             abs(bounds(tall).height - original - 96) <= 1,
+             "CSS focus expansion fitted during the iframe shrink", timeout=5)
 
     # Cross the authored media breakpoint using the real panel control.
     grip = find(pyatspi.ROLE_PUSH_BUTTON, "Resize right edge", root=document, exact=True)
     assert grip.queryComponent().grabFocus()
+    wait_for(process, lambda: abs(bounds(tall).height - original) <= 1,
+             "blur restored the original board height", timeout=5)
     steps = (viewport.width - 400) // 16
     assert steps > 0
     subprocess.run(["xdotool", "key", "--repeat", str(steps), "--delay", "55", "Left"], check=True)
     panel_geometry(process, window, area, viewport.width - 16 * steps, viewport.height)
     wait_for(process, lambda: bounds(tall).height >= original + 199, "board reflowed in the narrowed panel", timeout=5)
 
-    tail = find(pyatspi.ROLE_PUSH_BUTTON, "Board tail", root=tall, exact=True, showing=False)
     view = bounds(document)
     bottom = view.y + view.height
     start_y = bounds(tall).y
