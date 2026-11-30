@@ -295,6 +295,32 @@ Distinguish a mobile notification from a chat turn or user response. A notificat
 
 All support `--json`. Cleanup runs automatically at startup and every 15 minutes. These owner commands require no model call. Message limits and the UUIDv7 chat-request contract are documented in [message history and retries](local-proof.md#message-history-and-retries); encrypted transport and provider histories are separate.
 
+## Send a credential through a chat
+
+On the destination machine, create a fresh handoff key in a private directory.
+
+```sh
+gent --json secret keygen --identity ./handoff.key
+```
+
+Send the returned public URL to the sender through Gent. The sender opens the link, uses the issuer’s Copy control, and pastes on the handoff page. The page encrypts the pasted text for that public key in the browser. Send the complete ASCII-armored age ciphertext back in a Gent message. A sender who already has the secret in a private file can seal it locally.
+
+```sh
+gent secret seal --recipient "$recipient" --input ./credential --out ./sealed.age
+```
+
+The recipient saves the encrypted message body as `sealed.age` and decrypts it directly into a new private file.
+
+```sh
+gent secret open --identity ./handoff.key --input ./sealed.age --out ./credential
+```
+
+The commands handle 1 to 32,768 plaintext bytes. The output file is created with mode 0600 after authentication succeeds. Supply it to the intended application by file path. Existing files are preserved.
+
+The handoff uses a fresh key separate from Gent’s node and backup keys. Verify who sent the public key. If the chat or connector could substitute a key, compare the full recipient string over a separately trusted channel before pasting. Anyone with the public key can create an envelope, so check the sender and expected purpose before installing it.
+
+The value stays outside both conversations when the source offers a blind Copy action and the recipient uses the file without reading it into chat. The issuer, browser, clipboard, destination OS user and consuming application still have access. A browser tool that captures the issuer’s revealed key can expose it before encryption. On such a host the user can do the copy and paste manually. A chat with unrestricted shell access has the same file permissions as the OS user. Remove the handoff identity once it is no longer needed.
+
 ## Encrypted transport storage (implemented)
 
 | Command | Behavior |

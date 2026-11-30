@@ -33,7 +33,8 @@ gent-crypto = { workspace = true, features = ["invitation"] }
 anyhow.workspace = true
 # 0.12's unused ML-KEM backend conflicts with the MLS stack's stable kem API.
 # The standard age X25519 stream format used for backups is unchanged.
-age = { version = "0.11.5", default-features = false }
+age = { version = "0.11.5", default-features = false, features = ["armor"] }
+bech32 = "0.9.1"
 rusqlite.workspace = true
 clap.workspace = true
 clap_complete = "4.6"

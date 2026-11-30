@@ -28,6 +28,7 @@ mod owner_transfer;
 mod pairing;
 mod peer_configuration;
 mod permission_admin;
+mod secret;
 mod service;
 mod setup;
 mod ui;
@@ -100,6 +101,11 @@ enum Command {
     Backup {
         #[command(subcommand)]
         command: backup::Command,
+    },
+    /// Seal or open a small secret using local files and an age recipient.
+    Secret {
+        #[command(subcommand)]
+        command: secret::Command,
     },
     /// Manage permission groups and separately delegated membership editing.
     #[command(alias = "groups")]
@@ -645,6 +651,13 @@ async fn execute(cli: Cli) -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(Command::Secret { command }) = cli.command {
+        ensure!(
+            cli.context.is_none(),
+            "secret handoff does not use a cluster"
+        );
+        return output_format.print(&secret::execute(command)?);
+    }
     if let Some(Command::Backup { command }) = cli.command {
         let progress = ui::Progress::start("Processing encrypted backup");
         let value = backup::execute(command, cli.home.as_deref(), cli.context.as_deref())?;
@@ -895,7 +908,9 @@ async fn execute(cli: Cli) -> Result<()> {
         Some(Command::Recovery { command }) => owner_recovery::execute(&home, command).await?,
         Some(Command::Work { command }) => work::execute(&home, command).await?,
         Some(Command::Wake { command }) => wake::execute(&home, command).await?,
-        Some(Command::Doctor(_) | Command::Backup { .. }) => unreachable!(),
+        Some(Command::Doctor(_) | Command::Backup { .. } | Command::Secret { .. }) => {
+            unreachable!()
+        }
         None => owner(&home, OwnerOp::Status).await?,
         Some(Command::Cluster {
             command: Some(ClusterCommand::New { name, local }),

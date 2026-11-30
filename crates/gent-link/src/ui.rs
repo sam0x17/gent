@@ -125,6 +125,7 @@ impl Output {
             Some(C::Permission { .. }) => "Permissions",
             Some(C::Group { .. }) => "Groups",
             Some(C::Backup { .. }) => "Backup",
+            Some(C::Secret { .. }) => "Secret handoff",
             Some(C::Recovery { .. }) => "Recovery",
             Some(C::Work { .. }) => "Work",
             Some(C::Wake { .. }) => "Wake",

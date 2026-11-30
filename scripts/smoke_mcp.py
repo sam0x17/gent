@@ -17,6 +17,7 @@ from pathlib import Path
 from mcp_client import Client
 from mcp_fixtures import PNG
 from relay_checks import exercise_turns
+from secret_transfer_checks import exercise as exercise_secret_transfer
 
 
 def main():
@@ -68,6 +69,7 @@ def main():
             assert "Gent Pro" in denial["result"]["content"][0]["text"], denial
             bid = b.call("gent_register", {"name": "b", "provider": "arbitrary-b"})[0]["agent"]["id"]
             hid = outsider.call("gent_register", {"name": "hidden", "provider": "hidden-provider"})[0]["agent"]["id"]
+            exercise_secret_transfer(base, a, b, outsider)
             assert {agent["id"] for agent in a.call("gent_agents")[0]} == {aid, bid, hid}
             chats = a.call("gent_chats")[0]
             assert {chat["chat_id"] for chat in chats} == {aid, bid, hid}
@@ -156,7 +158,7 @@ def main():
             credential = (home / "bindings" / "a.key").read_text()
             assert credential not in json.dumps(a.call("gent_identity"))
             assert os.stat(home / "bindings" / "a.key").st_mode & 0o077 == 0
-            print("PASS: MCP registration, isolation, permissions, replies, image bytes, deduplication, restart recovery, ordered relay turns/cancellation without grants, and restrictions")
+            print("PASS: MCP registration, isolation, permissions, replies, image bytes, age secret handoff, deduplication, restart recovery, ordered relay turns/cancellation without grants, and restrictions")
         finally:
             for client in clients:
                 client.close()
