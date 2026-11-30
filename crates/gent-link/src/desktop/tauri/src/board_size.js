@@ -9,7 +9,8 @@
   const range = document.createRange();
   const sizes = new ResizeObserver(schedule);
   let body, scheduled = false, contentChanged = false;
-  let lastWidth, lastViewport, lastHeight, lastReport;
+  let lastWidth, lastViewport, lastHeight, lastReport, lastNaturalBottom;
+  let lastFrameWidth, previousReport, repeatedHeight;
   let lastFocus, lastHover;
   let viewportContribution = 0;
 
@@ -55,7 +56,9 @@
       bottom = Math.max(bottom, bodyBox.top + body.clientTop + body.scrollHeight);
     }
     bottom += scrollY;
-    const height = Math.max(1, Math.ceil(bottom), scroll > viewport ? scroll : 0);
+    const visibleHeight = viewport - scrollbarHeight;
+    const height = Math.max(1, Math.ceil(bottom), scroll > visibleHeight ? scroll : 0);
+    const naturalBottom = height === Math.ceil(bottom) ? bottom : null;
 
     // Static sandboxes can apply :focus and :hover without delivering script
     // events. Read the state that produced this layout before discounting it.
@@ -75,16 +78,36 @@
       const viewportDelta = viewport - lastViewport;
       // A bounded vh chart can grow when its frame grows, but by less than the
       // space just added. Another pass reduces the remaining overflow.
-      const converging = height > viewport && delta > 0 && delta < viewportDelta;
+      // Integer reports can hide subpixel progress. Allow for WebKit rounding
+      // a box to a 1/64 px layout unit at each end of the measurement.
+      const contentDelta = naturalBottom != null && lastNaturalBottom != null
+        ? naturalBottom - lastNaturalBottom : delta;
+      const converging = height > visibleHeight && delta > 0 && (delta < viewportDelta ||
+        (delta === viewportDelta && contentDelta > 0 && viewportDelta - contentDelta > 2 / 64));
       if (!delta || converging || (interactionChanged && delta !== viewportDelta)) viewportContribution = 0;
       else if (!contentChanged || delta === viewportDelta) viewportContribution += delta;
     }
-    const report = Math.max(1, height - viewportContribution + scrollbarHeight);
+    let report = Math.max(1, height - viewportContribution + scrollbarHeight);
+    if (innerWidth !== lastFrameWidth || contentChanged || interactionChanged) {
+      previousReport = undefined;
+      repeatedHeight = undefined;
+    }
+    // A disappearing vertical scrollbar can rewrap the board back to the
+    // height that brought the scrollbar in. Keep the larger of that pair.
+    if (width > lastWidth && viewport > lastViewport && viewport === lastReport &&
+        report === previousReport && report < viewport) {
+      repeatedHeight = report;
+    }
+    if (report === repeatedHeight && viewport === lastReport) report = viewport;
+    else repeatedHeight = undefined;
+    lastFrameWidth = innerWidth;
     lastWidth = width;
     lastViewport = viewport;
     lastHeight = height;
+    lastNaturalBottom = naturalBottom;
     contentChanged = false;
     if (report !== lastReport) {
+      previousReport = lastReport;
       lastReport = report;
       parent.postMessage({gentBoardHeight: report}, 'tauri://localhost');
     }
