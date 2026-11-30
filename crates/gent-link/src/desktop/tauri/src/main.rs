@@ -1,5 +1,7 @@
 //! Desktop presenter. The Gent supervisor owns all profile, daemon and cluster operations.
 mod board;
+mod dashboard_fullscreen;
+mod fullscreen_native;
 #[cfg(target_os = "linux")]
 mod linux_tray;
 mod popup;
@@ -32,6 +34,9 @@ type Result<T> = std::result::Result<T, Box<dyn Error>>;
 fn present(app: &AppHandle, tab: Option<&str>) {
     popup::dismiss(app);
     if let Some(window) = app.get_webview_window(shell::MAIN) {
+        if tab.is_some_and(|tab| tab != "dashboard") {
+            dashboard_fullscreen::escape(app, shell::MAIN);
+        }
         let hidden = !window.is_visible().unwrap_or(false);
         #[cfg(target_os = "macos")]
         let _ = app.show();
@@ -81,6 +86,17 @@ fn menu_action(app: &AppHandle, id: &str) {
 }
 
 fn receive(app: &AppHandle, value: Value) {
+    if value["visibility_changed"] == true {
+        let other = match value["page"].as_str() {
+            Some("tray_dashboard") => app.get_webview_window(shell::MAIN),
+            Some("dashboard") => app.get_webview_window(shell::TRAY),
+            _ => None,
+        };
+        if let Some(window) = other {
+            app.state::<Shell>()
+                .deliver(&window, json!({"dashboard_visibility_changed":true}));
+        }
+    }
     if value["quit"] == true {
         app.exit(0);
     } else if value["show"] == true {
@@ -145,9 +161,9 @@ fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWi
         let builder = builder.data_directory(app.path().app_cache_dir()?.join("tray-context"));
         builder
             .title("Gent Dashboards")
-            .inner_size(440.0, 460.0)
             .focused(false)
-            .resizable(false)
+            .accept_first_mouse(true)
+            .resizable(cfg!(target_os = "linux"))
             .decorations(false)
             .always_on_top(true)
             .skip_taskbar(true)
@@ -159,6 +175,7 @@ fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWi
     };
     let window = builder.build()?;
     protection::install(&window)?;
+    fullscreen_native::install(&window)?;
     Ok(window)
 }
 
@@ -198,6 +215,7 @@ fn run() -> Result<()> {
     let app = tauri::Builder::default()
         .manage(Shell::new())
         .manage(popup::Popup::default())
+        .manage(dashboard_fullscreen::Fullscreen::default())
         .on_menu_event(|app, event| menu_action(app, event.id().as_ref()))
         .manage(Boards::default())
         .register_uri_scheme_protocol("gent-board", |ctx, req| {
@@ -237,11 +255,13 @@ fn run() -> Result<()> {
                         api.prevent_close();
                         popup::dismiss(window.app_handle());
                     }
+                    #[cfg(target_os = "linux")]
                     WindowEvent::Focused(false) => popup::dismiss(window.app_handle()),
                     _ => {}
                 }
             } else if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
+                dashboard_fullscreen::escape(window.app_handle(), shell::MAIN);
                 let _ = window.hide();
                 if let Some(webview) = window.get_webview_window("main") {
                     window

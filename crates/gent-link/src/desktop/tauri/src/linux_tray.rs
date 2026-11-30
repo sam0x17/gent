@@ -29,6 +29,9 @@ unsafe extern "C" {
     fn gent_tray_status(label: *const c_char);
     fn gent_tray_open_menu();
     fn gent_tray_present(window: *mut c_void);
+    fn gent_dashboard_start_resize(window: *mut c_void, edge: i32) -> i32;
+    fn gent_dashboard_fullscreen(window: *mut c_void, enabled: i32);
+    fn gent_dashboard_resize_by(window: *mut c_void, dx: i32, dy: i32);
 }
 
 extern "C" fn primary() {
@@ -105,5 +108,28 @@ pub(super) fn show_menu(_app: &AppHandle) {
 pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
     let gtk = window.gtk_window()?;
     unsafe { gent_tray_present(gtk.as_ptr().cast()) };
+    Ok(())
+}
+
+pub(super) fn start_resize(
+    window: &WebviewWindow,
+    edge: crate::popup::ResizeEdge,
+) -> tauri::Result<()> {
+    let gtk = window.gtk_window()?;
+    if unsafe { gent_dashboard_start_resize(gtk.as_ptr().cast(), edge as i32) } == 0 {
+        return Err(std::io::Error::other("Hold the primary button on the resize grip").into());
+    }
+    Ok(())
+}
+
+pub(super) fn resize_by(window: &WebviewWindow, dx: i32, dy: i32) -> tauri::Result<()> {
+    let gtk = window.gtk_window()?;
+    unsafe { gent_dashboard_resize_by(gtk.as_ptr().cast(), dx, dy) };
+    Ok(())
+}
+
+pub(super) fn set_tray_fullscreen(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
+    let gtk = window.gtk_window()?;
+    unsafe { gent_dashboard_fullscreen(gtk.as_ptr().cast(), enabled.into()) };
     Ok(())
 }

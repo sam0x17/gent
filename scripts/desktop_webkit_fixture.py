@@ -1,8 +1,15 @@
 """Drive the trusted WebKit presenter through Linux accessibility actions."""
+from contextlib import contextmanager, ExitStack
 import subprocess
 import time
 
+import gi
 import pyatspi
+from mcp_client import Client
+
+gi.require_version("Gdk", "3.0")
+gi.require_version("GdkX11", "3.0")
+from gi.repository import Gdk, GdkX11
 
 
 def wait_for(process, read, description, timeout=30):
@@ -50,13 +57,194 @@ def visible_windows(title):
     return result.stdout.splitlines()
 
 
-def exercise_tray_dashboard(process, tray, publisher):
+def pointer_click(item):
+    box = item.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    assert box.width > 0 and box.height > 0
+    subprocess.run(["xdotool", "mousemove", str(box.x + box.width // 2),
+                    str(box.y + box.height // 2), "click", "1"], check=True)
+
+
+def window_bounds(window):
+    _, x, y = window.get_origin()
+    size = window.get_geometry()
+    return x, y, size.width, size.height
+
+
+def panel_geometry(process, window, area, width, height):
+    """Read the presenter's X11 client bounds after the window manager applies the change."""
+    current = None
+    def read():
+        nonlocal current
+        current = window_bounds(window)
+        wanted = (area.x + area.width - width, area.y, width, height)
+        return current if all(abs(a - b) <= 1 for a, b in zip(current, wanted)) else None
+    try:
+        return wait_for(process, read, f"top-right {width}×{height} at work area "
+                        f"{area.x},{area.y} {area.width}×{area.height}", timeout=8)
+    except RuntimeError as error:
+        raise AssertionError(f"{error}; observed X11 bounds {current}") from error
+
+
+def exercise_fullscreen(process, window, document, heading, mini=False):
+    xid = str(window.get_xid())
+    monitor = window.get_display().get_monitor_at_window(window).get_geometry()
+    full = (monitor.x, monitor.y, monitor.width, monitor.height)
+    saved = window_bounds(window)
+    assert saved != full
+
+    def button(label):
+        item = wait_for(process, lambda: find(None, label, exact=True, root=document), label)
+        assert item.getRole() in (pyatspi.ROLE_PUSH_BUTTON, pyatspi.ROLE_TOGGLE_BUTTON)
+        return item
+
+    def await_state(expected, description):
+        observed = None
+        def read():
+            nonlocal observed
+            atoms = subprocess.check_output(["xprop", "-id", xid, "_NET_WM_STATE"], text=True)
+            active = "_NET_WM_STATE_FULLSCREEN" in atoms.replace(",", " ").split()
+            observed = (active, window_bounds(window))
+            return observed == (expected, full if expected else saved)
+        try:
+            wait_for(process, read, description, timeout=8)
+        except RuntimeError as error:
+            raise AssertionError(f"{error}; observed fullscreen, X11 bounds {observed}") from error
+
+    for exit_method in ("button", "Escape"):
+        pointer_click(button("Enter dashboard fullscreen"))
+        await_state(True, f"native fullscreen {full} on window {xid}")
+        leave = button("Exit dashboard fullscreen")
+        assert find(pyatspi.ROLE_HEADING, heading, exact=True, root=document)
+        if exit_method == "button":
+            pointer_click(leave)
+        else:
+            # The embedded board has its own WebKit document and keyboard focus.
+            inside = find(pyatspi.ROLE_PUSH_BUTTON, "Fixture board focus", exact=True, root=document)
+            inside.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+            pointer_click(inside)
+            wait_for(process, lambda: inside.getState().contains(pyatspi.STATE_FOCUSED),
+                     "keyboard focus inside the sandboxed dashboard")
+            subprocess.run(["xdotool", "key", "Escape"], check=True)
+        await_state(False, f"{exit_method} restored window {xid} to {saved}")
+        button("Enter dashboard fullscreen")
+        if not mini:
+            tab = find(pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True, root=document)
+            assert tab and tab.getState().contains(pyatspi.STATE_SELECTED)
+    if mini:
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+        wait_for(process, lambda: not visible_windows("Gent Dashboards"), "second Escape dismissed restored panel")
+
+
+def resize_panel(process, window, area, document):
+    def grip(name):
+        return wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Resize " + name,
+                                              exact=True, root=document), "Resize " + name)
+
+    width, height = area.width // 2, area.height // 2
+    panel_geometry(process, window, area, width, height)
+    assert grip("bottom-right corner").queryComponent().grabFocus()
+    for key, dx, dy in [("Right", 16, 0), ("Down", 0, 16), ("Left", -16, 0), ("Up", 0, -16)]:
+        subprocess.run(["xdotool", "key", key], check=True)
+        width, height = width + dx, height + dy
+        panel_geometry(process, window, area, width, height)
+    # Use diagonal travel on single-axis handles too. Right/top start at the
+    # screen boundary so the pointer moves inward for those two axes.
+    for edge, inset, dx, dy, dw, dh in [
+        ("top edge", 0, -12, 24, 0, -24), ("right edge", 0, -32, 8, -32, 0),
+        ("bottom edge", 0, -18, 32, 0, 32), ("left edge", 0, -40, 14, 40, 0),
+        ("bottom-left corner", 0, -48, 32, 48, 32), ("bottom-right corner", 0, -32, 32, -32, 32),
+        # Inside the native border strip the WebKit grip receives the press.
+        ("bottom-left corner", 8, -12, 10, 12, 10),
+    ]:
+        box = grip(edge).queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        gx, gy = box.x + box.width // 2, box.y + box.height // 2
+        assert box.width > 0 and box.height > 0
+        left, right = area.x + area.width - width, area.x + area.width
+        if "left" in edge:
+            gx = left + inset
+        if "right" in edge:
+            gx = right - 1 - inset
+        if "top" in edge:
+            gy = area.y + inset
+        if "bottom" in edge:
+            gy = area.y + height - 1 - inset
+        assert box.x <= gx < box.x + box.width and box.y <= gy < box.y + box.height
+        subprocess.run(["xdotool", "mousemove", str(gx), str(gy), "mousedown", "1"], check=True)
+        try:
+            subprocess.run(["xdotool", "sleep", "0.3", "mousemove", str(gx + dx // 2),
+                            str(gy + dy // 2)], check=True)
+            panel_geometry(process, window, area, width + dw // 2, height + dh // 2)
+            # Release at the final coordinate, then immediately move without a
+            # button. Only the held travel may contribute to the saved size.
+            subprocess.run(["xdotool", "mousemove", str(gx + dx), str(gy + dy), "mouseup", "1",
+                            "mousemove", str(area.x + area.width // 2), str(area.y + area.height // 2),
+                            "sleep", "0.06"], check=True)
+        finally:
+            subprocess.run(["xdotool", "mouseup", "1"], check=True)
+        width, height = width + dw, height + dh
+        panel_geometry(process, window, area, width, height)
+    return width, height
+
+
+@contextmanager
+def panel_workarea(process, display):
+    """Give the single-monitor CI desktop a real reserved area, including during fullscreen."""
+    monitor = display.get_monitor(0).get_geometry()
+    assert display.get_n_monitors() == 1 and (monitor.x, monitor.y) == (0, 0)
+    height = 40
+    attrs = Gdk.WindowAttr()
+    attrs.window_type = Gdk.WindowType.TOPLEVEL
+    attrs.wclass = Gdk.WindowWindowClass.INPUT_OUTPUT
+    attrs.width, attrs.height = monitor.width, height
+    attrs.x, attrs.y = 0, 0
+    dock = Gdk.Window.new(None, attrs, Gdk.WindowAttributesType.X | Gdk.WindowAttributesType.Y)
+    dock.set_type_hint(Gdk.WindowTypeHint.DOCK)
+    dock.set_decorations(Gdk.WMDecoration(0))
+    dock.set_accept_focus(False)
+    dock.set_geometry_hints(Gdk.Geometry(), Gdk.WindowHints.USER_POS)
+    display.sync()
+    xid = str(dock.get_xid())
+    try:
+        for prop, values in (("_NET_WM_STRUT", (0, 0, height, 0)),
+                             ("_NET_WM_STRUT_PARTIAL", (0, 0, height, 0, 0, 0, 0, 0, 0, monitor.width - 1, 0, 0))):
+            subprocess.run(["xprop", "-id", xid, "-f", prop, "32c", "-set", prop,
+                            ", ".join(map(str, values))], check=True)
+        dock.show()
+        display.sync()
+        def reserved():
+            values = subprocess.check_output(["xprop", "-root", "_NET_WORKAREA"], text=True)
+            return values.partition(" = ")[2].strip().split(", ")[:4] == [
+                "0", str(height), str(monitor.width), str(monitor.height - height)]
+        wait_for(process, reserved, "Openbox reserved the top panel", timeout=5)
+        dock.move(0, 0)
+        display.sync()
+        wait_for(process, lambda: window_bounds(dock) == (0, 0, monitor.width, height),
+                 "mapped X11 dock covers its reservation", timeout=5)
+        area = monitor.copy()
+        area.y += height
+        area.height -= height
+        yield [area]
+    finally:
+        dock.destroy()
+        display.sync()
+
+
+def exercise_tray_dashboard(process, tray, publisher, cli, home, *, workareas=None):
+    if workareas is None:
+        with panel_workarea(process, Gdk.Display.get_default()) as areas:
+            exercise_panel(process, tray, publisher, cli, home, areas)
+    else:
+        exercise_panel(process, tray, publisher, cli, home, workareas)
+
+
+def exercise_panel(process, tray, publisher, cli, home, areas):
     """Exercise the SNI item on a disposable publisher after the main gallery smoke."""
     main, = visible_windows("Gent Desktop")
     panel_title = "Gent Dashboards"
     menu_item = "Open Gent Desktop"
     title = "Tray fixture board"
     heading = "Published tray content"
+    display = Gdk.Display.get_default()
 
     def open_menu(activate, description):
         activate(30, 30)
@@ -67,29 +255,34 @@ def exercise_tray_dashboard(process, tray, publisher):
         wait_for(process, lambda: not find(pyatspi.ROLE_MENU_ITEM, menu_item, exact=True),
                  "dismissed native tray menu")
 
-    def open_panel():
-        tray.activate(30, 30)
+    def open_panel(area=areas[0], expected=heading):
+        tray.activate(area.x + area.width // 2, area.y + 24)
         window, = wait_for(process, lambda: visible_windows(panel_title), "separate tray window")
         assert window != main
         close = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True),
                          "tray close button")
         document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
-        wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, root=document, exact=True),
+        wait_for(process, lambda: find(pyatspi.ROLE_HEADING, expected, root=document, exact=True),
                  "authored dashboard in the tray window")
         assert not find(pyatspi.ROLE_PAGE_TAB_LIST, "", root=document, showing=False)
-        assert not find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", root=document, showing=False)
+        assert find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", root=document, exact=True)
         assert not find(pyatspi.ROLE_HEADING, "Example dashboard", root=document, showing=False)
         assert not find(pyatspi.ROLE_MENU_ITEM, menu_item, exact=True)
-        return close
+        native = GdkX11.X11Window.foreign_new_for_display(display, int(window))
+        return close, document, native
 
     state = publisher.call("gent_dashboard_get")[0]
     assert state["board"] is None
     open_menu(tray.activate, "primary activation menu with zero published boards")
     reply = publisher.call("gent_dashboard_publish", {
-        "expected_revision": state["revision"], "title": title, "html": f"<h1>{heading}</h1>"})[0]
+        "expected_revision": state["revision"], "title": title,
+        "html": f"<h1>{heading}</h1><button>Fixture board focus</button>"})[0]
     try:
         wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, exact=True),
                  "published board in the main gallery", timeout=45)
+        main_tab = find(pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True)
+        main_doc = pyatspi.findAncestor(main_tab, lambda node: node.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+        exercise_fullscreen(process, GdkX11.X11Window.foreign_new_for_display(display, int(main)), main_doc, heading)
         click(process, pyatspi.ROLE_PAGE_TAB, "Settings", exact=True)
         click(process, pyatspi.ROLE_PUSH_BUTTON, "Edit full configuration", scroll=True)
         field = wait_for(process, lambda: find(pyatspi.ROLE_ENTRY, "Full configuration", exact=True),
@@ -106,19 +299,48 @@ def exercise_tray_dashboard(process, tray, publisher):
                     tab.getState().contains(pyatspi.STATE_SELECTED) and field.queryText().getText(0, -1) == draft)
 
         open_menu(tray.context_menu, "secondary activation menu with a published board")
-        close = open_panel()
+        # A different X11 client has focus before the panel host sends Activate.
+        other = subprocess.Popen(["xmessage", "-title", "Tray fixture application", "-geometry", "180x80", "Fixture"])
+        try:
+            xid, = wait_for(other, lambda: visible_windows("Tray fixture application"), "other app window")
+            subprocess.run(["xdotool", "windowactivate", "--sync", xid], check=True, timeout=5)
+            assert subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip() == xid
+            close, _, native = open_panel()
+            panel_geometry(process, native, areas[0], areas[0].width // 2, areas[0].height // 2)
+            pointer_click(close)
+            wait_for(process, lambda: not visible_windows(panel_title), "first physical click dismissed header ×")
+        finally:
+            other.terminate()
+            other.wait(timeout=5)
         assert preserved()
-        assert close.queryAction().doAction(0)
-        wait_for(process, lambda: not visible_windows(panel_title), "tray window dismissed by ×")
+        close, document, native = open_panel()
+        saved = resize_panel(process, native, areas[0], document)
+        exercise_fullscreen(process, native, document, heading, mini=True)
         assert preserved()
+        close, document, native = open_panel()
+        panel_geometry(process, native, areas[0], *saved)
+        gear = find(pyatspi.ROLE_PUSH_BUTTON, menu_item, exact=True, root=document)
+        pointer_click(gear)
+        wait_for(process, lambda: not visible_windows(panel_title) and
+                 subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip() == main,
+                 "gear returned to the open main window")
+        assert preserved()
+        # On a multi-output display, visit another monitor before returning to the resized one.
+        if len(areas) > 1:
+            close, document, native = open_panel(areas[1])
+            second_width, second_height = areas[1].width // 2, areas[1].height // 2
+            panel_geometry(process, native, areas[1], second_width, second_height)
+            grip = find(pyatspi.ROLE_PUSH_BUTTON, "Resize bottom edge", exact=True, root=document)
+            assert grip.queryComponent().grabFocus()
+            subprocess.run(["xdotool", "key", "Down"], check=True)
+            panel_geometry(process, native, areas[1], second_width, second_height + 16)
+            exercise_fullscreen(process, native, document, heading, mini=True)
         field.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
         box = field.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        close = open_panel()
+        close, _, native = open_panel()
+        panel_geometry(process, native, areas[0], *saved)
         surface = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_FRAME)
         panel = surface.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        main_frame = pyatspi.findAncestor(field, lambda item: item.getRole() == pyatspi.ROLE_FRAME)
-        main_box = main_frame.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        assert 0 < panel.width < main_box.width and 0 < panel.height < main_box.height
         for x in (box.x + box.width - 5, box.x + 5):
             y = box.y + box.height // 2
             if not (panel.x <= x < panel.x + panel.width and panel.y <= y < panel.y + panel.height):
@@ -129,20 +351,48 @@ def exercise_tray_dashboard(process, tray, publisher):
         subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=True)
         wait_for(process, lambda: not visible_windows(panel_title), "tray window dismissed by outside click")
         assert preserved()
+        if len(areas) > 1:
+            close, _, native = open_panel(areas[1])
+            panel_geometry(process, native, areas[1], second_width, second_height + 16)
+            pointer_click(close)
+            wait_for(process, lambda: not visible_windows(panel_title), "dismissed second monitor's resized panel")
         click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True, scroll=True)
-        click(process, pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True)
         subprocess.run(["xdotool", "key", "alt+F4"], check=True)
         wait_for(process, lambda: not visible_windows("Gent Desktop"), "main window hidden")
-        close = open_panel()
+        close, document, native = open_panel()
+        panel_geometry(process, native, areas[0], *saved)
         assert not visible_windows("Gent Desktop")
-        assert close.queryAction().doAction(0)
-        wait_for(process, lambda: not visible_windows(panel_title), "closed standalone tray window")
-        assert not visible_windows("Gent Desktop")
-        menu = tray.menu("Daemon running", lambda read, name: wait_for(process, read, name))
-        menu(menu_item)
+        pointer_click(find(pyatspi.ROLE_PUSH_BUTTON, menu_item, root=document, exact=True))
+        wait_for(process, lambda: not visible_windows(panel_title), "gear dismissed standalone tray window")
         wait_for(process, lambda: visible_windows("Gent Desktop") == [main], "same main window reopened")
-        click(process, pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", exact=True, scroll=True)
-        wait_for(process, lambda: find(None, "All dashboards are hidden."), "sole tray board hidden")
-        open_menu(tray.activate, "primary activation menu with every board hidden")
+        with ExitStack() as cleanup:
+            second = Client([*cli, "mcp", "serve", "--binding", home / "tray-second.key"])
+            cleanup.callback(second.close)
+            second.call("gent_register", {"name": "Second tray fixture", "provider": "generic-mcp"})
+            second_heading = "Second tray content"
+            second.call("gent_dashboard_publish", {"expected_revision": 0, "title": "Second tray board",
+                        "html": f"<h1>{second_heading}</h1>"})
+            cleanup.callback(second.call, "gent_dashboard_delete", {"expected_revision": 1})
+            main_tab = wait_for(process, lambda: find(pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True),
+                                "main dashboard after opening via gear")
+            assert main_tab.getState().contains(pyatspi.STATE_SELECTED)
+            main_doc = pyatspi.findAncestor(main_tab, lambda node: node.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+            _, document, _ = open_panel(expected=second_heading)
+            for target in (title, "Second tray board"):
+                header = find(pyatspi.ROLE_HEADING, target, root=document, exact=True, showing=False)
+                card = pyatspi.findAncestor(header, lambda node: node.getRole() == pyatspi.ROLE_ARTICLE)
+                hide = find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", root=card, exact=True, showing=False)
+                hide.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+                pointer_click(hide)
+                if target == title:
+                    wait_for(process, lambda: not find(pyatspi.ROLE_HEADING, title, root=document,
+                             exact=True, showing=False), "compact hide removed only the first card")
+                    assert find(pyatspi.ROLE_HEADING, second_heading, root=document, exact=True)
+                    wait_for(process, lambda: not find(pyatspi.ROLE_HEADING, title, root=main_doc,
+                             exact=True, showing=False) and find(pyatspi.ROLE_HEADING, "Second tray board",
+                             root=main_doc, exact=True, showing=False), "main gallery kept the other card")
+            wait_for(process, lambda: not visible_windows(panel_title), "last compact hide dismissed panel")
+            wait_for(process, lambda: find(None, "All dashboards are hidden.", root=main_doc), "main gallery all hidden")
+            open_menu(tray.activate, "primary activation menu with every board hidden")
     finally:
         publisher.call("gent_dashboard_delete", {"expected_revision": reply["revision"]})

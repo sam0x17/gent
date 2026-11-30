@@ -14,9 +14,27 @@
 <body class="tray">
   <header class="tray-bar">
     <h1>Dashboards</h1>
+    <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen"></button>
+    <button type="button" id="open-desktop" aria-label="Open Gent Desktop" title="Open Gent Desktop">
+      <svg viewBox="0 1 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+        <path fill-rule="evenodd" d="M10 2h4l.5 2.6 1.6.7 2.2-1.5 2.9 2.9-1.5 2.2.7 1.6 2.6.5v4l-2.6.5-.7 1.6 1.5 2.2-2.9 2.9-2.2-1.5-1.6.7L14 24h-4l-.5-2.6-1.6-.7-2.2 1.5-2.9-2.9 1.5-2.2-.7-1.6L1 15v-4l2.6-.5.7-1.6-1.5-2.2 2.9-2.9 2.2 1.5 1.6-.7z M16 13a4 4 0 1 0-8 0 4 4 0 0 0 8 0"/>
+      </svg>
+    </button>
     <button type="button" id="close-tray" aria-label="Close dashboard panel" title="Close dashboard panel">×</button>
   </header>
   <p id="bridge-error" role="alert" hidden></p>
   <main id="dashboard-content"></main>
+  <div id="tray-grips" role="group" aria-label="Resize dashboard panel" aria-description="Drag a handle or use the arrow keys to move that edge.">
+    <button type="button" data-edge="top" aria-label="Resize top edge"></button>
+    <button type="button" data-edge="right" aria-label="Resize right edge"></button>
+    <button type="button" data-edge="bottom" aria-label="Resize bottom edge"></button>
+    <button type="button" data-edge="left" aria-label="Resize left edge"></button>
+    <button type="button" data-edge="bottom-left" aria-label="Resize bottom-left corner">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><path id="grip-stripes" d="m4 16 12-12m-7 12 7-7m-2 7 2-2"/></svg>
+    </button>
+    <button type="button" data-edge="bottom-right" aria-label="Resize bottom-right corner">
+      <svg viewBox="0 0 20 20" aria-hidden="true"><use href="#grip-stripes"/></svg>
+    </button>
+  </div>
 </body>
 </html>

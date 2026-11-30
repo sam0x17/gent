@@ -6,6 +6,7 @@ window.gentDashboards = (() => {
   const refreshing = new Set();
   let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
+  let refreshQueued = false;
   let tray = false;
 
   function report(text, error = false) {
@@ -37,15 +38,27 @@ window.gentDashboards = (() => {
   }
 
   function refresh() {
-    if (!shown || reading) return;
+    if (!shown) return;
+    if (reading) {
+      refreshQueued = true;
+      return;
+    }
     reading = true;
     void readClock();
     retry.disabled = true;
     request("dashboard").catch(() => {
-      reading = false;
       retry.hidden = retry.disabled = false;
       report("Could not load dashboards.", true);
+      finishRead();
     });
+  }
+
+  function finishRead() {
+    reading = false;
+    if (refreshQueued) {
+      refreshQueued = false;
+      refresh();
+    }
   }
 
   function updateRefreshButton(card) {
@@ -63,7 +76,7 @@ window.gentDashboards = (() => {
     if (!shown) return;
     const pending = refreshing.size || Array.from(cards.values()).some(card => card.row.refresh_pending);
     polling = setTimeout(() => {
-      refresh();
+      if (!reading) refresh();
       schedulePoll();
     }, pending ? 2000 : 15000);
   }
@@ -106,14 +119,11 @@ window.gentDashboards = (() => {
       heading.append(card.time);
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
       addRefreshIcon(card.update);
-      header.append(card.update);
-      if (!tray) {
-        const hide = describedButton("Hide dashboard", "×", () => {
-          request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
-        });
-        hide.className = "board-hide";
-        header.append(hide);
-      }
+      const hide = describedButton("Hide dashboard", "×", () => {
+        request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
+      });
+      hide.className = "board-hide";
+      header.append(card.update, hide);
     }
     return card;
   }
@@ -291,8 +301,6 @@ window.gentDashboards = (() => {
         }
         updateRefreshButton(card);
       }
-    } else {
-      reading = false;
     }
     if (reply.error || (reply.notice && !reply.refresh_agent)) report(reply.error || reply.notice, !!reply.error);
     const hide = document.activeElement?.closest(".board-hide");
@@ -325,10 +333,12 @@ window.gentDashboards = (() => {
       }
     }
     if (restore && Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    if (!reply.refresh_agent && (Array.isArray(reply.rows) || reply.read_failed || reply.unchanged)) finishRead();
     schedulePoll();
-    if (rowIndex >= 0 && !hide.isConnected && !restore.hidden) {
+    if (rowIndex >= 0 && !hide.isConnected && (tray || !restore.hidden)) {
       const adjacent = list.children[Math.min(rowIndex, list.children.length - 1)];
-      const control = adjacent?.querySelector(".board-bar button:enabled") || restore.querySelector("summary");
+      const control = adjacent?.querySelector(".board-bar button:enabled") ||
+        (tray ? document.getElementById("close-tray") : restore.querySelector("summary"));
       control.focus();
     }
   }
@@ -366,7 +376,7 @@ window.gentDashboards = (() => {
     } else if (tray) {
       renderRows([]);
       refreshing.clear();
-      reading = stale = false;
+      refreshQueued = reading = stale = false;
       summary.replaceChildren();
       summary.hidden = retry.hidden = true;
       report("Loading dashboards…");

@@ -176,10 +176,16 @@ impl Pages {
             Ok(PageRequest::Other(request)) => return self.other(home, request).await,
             Err(_) => return json!({"page":"settings","error":"Invalid desktop request"}),
         };
-        let (page, name, open_id) = match &surface {
-            Surface::Main => (&mut self.dashboard, "dashboard", None),
+        let (page, other, name, open_id) = match &surface {
+            Surface::Main => (
+                &mut self.dashboard,
+                &mut self.tray_dashboard,
+                "dashboard",
+                None,
+            ),
             Surface::Tray { open_id } => (
                 &mut self.tray_dashboard,
+                &mut self.dashboard,
                 "tray_dashboard",
                 open_id.as_deref(),
             ),
@@ -194,8 +200,11 @@ impl Pages {
         );
         let mut reply = page.respond(home, request, &surface).await;
         if visibility && reply.get("error").is_none() {
-            // The tray must reread visibility before using cached private HTML or controls.
-            self.tray_dashboard = dashboard::Page::default();
+            // The other window must reread visibility before using cached private HTML or controls.
+            *other = dashboard::Page::default();
+            if reply["pro_required"] != true {
+                reply["visibility_changed"] = true.into();
+            }
         }
         if read && reply.get("error").is_some() {
             reply["read_failed"] = true.into();

@@ -5,6 +5,19 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Manager};
 use uuid::Uuid;
 
+// The native grip handlers use these values on the Rust/C/Swift boundary.
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+#[repr(i32)]
+pub(super) enum ResizeEdge {
+    Top = 0,
+    Right = 1,
+    Bottom = 2,
+    Left = 3,
+    BottomLeft = 4,
+    BottomRight = 5,
+}
+
 #[derive(Default, PartialEq)]
 enum Phase {
     #[default]
@@ -18,16 +31,17 @@ pub(super) struct Popup(Mutex<Phase>);
 
 pub(super) fn dismiss(app: &AppHandle) {
     let previous = std::mem::take(&mut *app.state::<Popup>().0.lock().expect("tray state"));
-    #[cfg(target_os = "macos")]
-    if previous != Phase::Closed {
-        platform::end_tracking();
-    }
     if previous == Phase::Open
         && let Some(window) = app.get_webview_window(shell::TRAY)
     {
+        crate::dashboard_fullscreen::escape(app, shell::TRAY);
         let _ = window.hide();
         app.state::<shell::Shell>()
             .deliver(&window, json!({"visible":false}));
+    }
+    #[cfg(target_os = "macos")]
+    if previous != Phase::Closed {
+        platform::end_tracking();
     }
 }
 

@@ -14,14 +14,14 @@ static gint anchor_x, anchor_y;
 static GtkWidget *wayland_window, *wayland_bar;
 static GtkWidget *wayland_status;
 
-static gboolean is_wayland(void) {
+gboolean gent_tray_wayland(void) {
     return g_str_has_prefix(G_OBJECT_TYPE_NAME(gdk_display_get_default()), "GdkWayland");
 }
 
 void gent_tray_anchor(gint x, gint y) {
     GdkDisplay *display = gdk_display_get_default();
     // Panels without global coordinates conventionally send zero or (-1,-1).
-    if (!is_wayland() && ((x == 0 && y == 0) || (x == -1 && y == -1))) {
+    if (!gent_tray_wayland() && ((x == 0 && y == 0) || (x == -1 && y == -1))) {
         GdkDevice *pointer = gdk_seat_get_pointer(gdk_display_get_default_seat(display));
         if (pointer) gdk_device_get_position(pointer, NULL, &x, &y);
     }
@@ -30,24 +30,26 @@ void gent_tray_anchor(gint x, gint y) {
 }
 
 void gent_tray_present(GtkWindow *window) {
-    // GTK monitor/workarea, click coordinates and GtkWindow sizes are all logical pixels.
+    GdkDisplay *display = gdk_display_get_default();
+    GdkMonitor *monitor = NULL;
+    if (gent_tray_wayland() && ((anchor_x == 0 && anchor_y == 0) || (anchor_x == -1 && anchor_y == -1))) {
+        GtkApplication *app = gtk_window_get_application(window);
+        GtkWindow *active = app ? gtk_application_get_active_window(app) : NULL;
+        if (active && gtk_widget_get_mapped(GTK_WIDGET(active)))
+            monitor = gdk_display_get_monitor_at_window(display, gtk_widget_get_window(GTK_WIDGET(active)));
+    }
+    if (!monitor) monitor = gdk_display_get_monitor_at_point(display, anchor_x, anchor_y);
+    gent_dashboard_present(window, monitor);
+}
+
+static void present_wayland_menu(GtkWindow *window) {
     GdkMonitor *monitor = gdk_display_get_monitor_at_point(gdk_display_get_default(), anchor_x, anchor_y);
     if (monitor) {
         GdkRectangle area;
         gint width, height;
         gdk_monitor_get_workarea(monitor, &area);
         gtk_window_get_size(window, &width, &height);
-        width = MIN(width, area.width);
-        height = MIN(height, area.height);
-        gtk_window_resize(window, width, height);
-        // Wayland gives placement of ordinary toplevels to the compositor.
-        if (!is_wayland()) {
-            gint x = CLAMP(anchor_x - width/2, area.x, area.x + area.width - width);
-            gint below = area.y + area.height - anchor_y;
-            gint above = anchor_y - area.y;
-            gint y = below >= height || below >= above ? anchor_y + 2 : anchor_y - height - 2;
-            gtk_window_move(window, x, CLAMP(y, area.y, area.y + area.height - height));
-        }
+        gtk_window_resize(window, MIN(width, area.width), MIN(height, area.height));
     }
     // Tao creates hidden windows with hidden children and accept-focus off.
     gtk_window_set_accept_focus(window, TRUE);
@@ -59,7 +61,7 @@ void gent_tray_open_menu(void) {
     if (wayland_window) {
         // A panel D-Bus call carries no implicit input serial. Wayland may decline
         // an xdg_popup grab; use a focusable native menu window for this path.
-        gent_tray_present(GTK_WINDOW(wayland_window));
+        present_wayland_menu(GTK_WINDOW(wayland_window));
         gtk_menu_shell_select_first(GTK_MENU_SHELL(wayland_bar), TRUE);
         return;
     }
@@ -125,7 +127,7 @@ void gent_tray_init(const guint8 *rgba, guint width, guint height, void (*primar
     menu_action = action;
     g_autoptr(GBytes) bytes = g_bytes_new(rgba, (gsize)width * height * 4);
     icon = gdk_pixbuf_new_from_bytes(bytes, GDK_COLORSPACE_RGB, TRUE, 8, width, height, width * 4);
-    if (!is_wayland()) {
+    if (!gent_tray_wayland()) {
         legacy = gtk_status_icon_new_from_pixbuf(icon);
         gtk_status_icon_set_title(legacy, "Gent Desktop");
         gtk_status_icon_set_tooltip_text(legacy, "Gent Desktop");
@@ -133,7 +135,7 @@ void gent_tray_init(const guint8 *rgba, guint width, guint height, void (*primar
         g_signal_connect(legacy, "popup-menu", G_CALLBACK(legacy_context), NULL);
     }
     menu = g_object_ref_sink(gtk_menu_new());
-    if (is_wayland()) {
+    if (gent_tray_wayland()) {
         wayland_window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
         gtk_window_set_title(GTK_WINDOW(wayland_window), "Gent Desktop menu");
         gtk_window_set_decorated(GTK_WINDOW(wayland_window), FALSE);

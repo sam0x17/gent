@@ -17,6 +17,9 @@ unsafe extern "C" {
     ) -> bool;
     fn gent_mac_end_tray_tracking();
     fn gent_mac_show_popup(window: *mut c_void) -> bool;
+    fn gent_mac_set_tray_fullscreen(window: *mut c_void, enabled: bool) -> bool;
+    fn gent_mac_start_resize(window: *mut c_void, edge: i32) -> bool;
+    fn gent_mac_resize_by(window: *mut c_void, dx: i32, dy: i32) -> bool;
     fn gent_mac_initialize(diagnose: bool, reply: extern "C" fn(*const u8, usize));
     fn gent_mac_notify(bytes: *const u8, count: usize);
     fn gent_mac_protect_webview(view: *mut c_void, ready: extern "C" fn(bool));
@@ -82,14 +85,56 @@ pub(super) fn end_tracking() {
 }
 
 pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
+    with_panel(
+        window,
+        "could not show Gent's dashboard panel",
+        |ptr| unsafe { gent_mac_show_popup(ptr) },
+    )
+}
+
+pub(super) fn set_tray_fullscreen(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
+    with_panel(
+        window,
+        "could not change dashboard panel fullscreen",
+        move |ptr| unsafe { gent_mac_set_tray_fullscreen(ptr, enabled) },
+    )
+}
+
+pub(super) fn start_resize(
+    window: &WebviewWindow,
+    edge: crate::popup::ResizeEdge,
+) -> tauri::Result<()> {
+    with_panel(
+        window,
+        "could not start resizing the dashboard panel",
+        move |ptr| unsafe { gent_mac_start_resize(ptr, edge as i32) },
+    )
+}
+
+pub(super) fn resize_by(window: &WebviewWindow, dx: i32, dy: i32) -> tauri::Result<()> {
+    with_panel(
+        window,
+        "could not resize the dashboard panel",
+        move |ptr| unsafe { gent_mac_resize_by(ptr, dx, dy) },
+    )
+}
+
+fn with_panel(
+    window: &WebviewWindow,
+    error: &'static str,
+    operation: impl FnOnce(*mut c_void) -> bool + Send + 'static,
+) -> tauri::Result<()> {
+    if window.label() != crate::shell::TRAY {
+        return Err(io::Error::other(error).into());
+    }
     let (tx, rx) = std::sync::mpsc::channel();
     let popup = window.clone();
     window.run_on_main_thread(move || {
         let result = popup.ns_window().and_then(|ptr| {
-            if unsafe { gent_mac_show_popup(ptr) } {
+            if operation(ptr) {
                 Ok(())
             } else {
-                Err(io::Error::other("could not anchor Gent's dashboard to the status item").into())
+                Err(io::Error::other(error).into())
             }
         });
         let _ = tx.send(result);

@@ -35,10 +35,25 @@ public typealias TrayDismiss = @convention(c) () -> Void
 // button; handle presses above it so each press reaches exactly one action.
 private weak var trayControl: TrayControl?
 
+private extension NSScreen {
+    var trayDisplayID: CGDirectDisplayID? {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+}
+
+// Wire values match popup::ResizeEdge.
+private enum ResizeEdge: Int32 {
+    case top, right, bottom, left, bottomLeft, bottomRight
+}
+
 private final class TrayControl: NSView {
     weak var popup: NSWindow?
-    private weak var sizedPanel: NSWindow?
-    private var preferredSize = NSSize.zero
+    private var clickedDisplay: CGDirectDisplayID?
+    private var sizes: [CGDirectDisplayID: NSSize] = [:]
+    private var pressPoint: NSPoint?
+    private var resizeDrag: (edge: ResizeEdge, size: NSSize)?
+    private var dockedLevel: NSWindow.Level?
+    private var changingFullscreen = false
     let click: TrayClick
     let dismiss: TrayDismiss
     var localMonitor: Any?
@@ -59,6 +74,7 @@ private final class TrayControl: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func activate() {
+        clickedDisplay = window?.screen?.trayDisplayID
         watchForDismissal()
         click(false)
     }
@@ -73,16 +89,30 @@ private final class TrayControl: NSView {
         guard localMonitor == nil else { return }
         let presses: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         // Start at the press, so a click elsewhere also cancels a pending dashboard read.
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: presses.union(.keyDown)) { [weak self] event in
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: presses.union([.keyDown, .leftMouseDragged, .leftMouseUp])) { [weak self] event in
             guard let self else { return event }
-            if event.type == .keyDown {
-                if event.keyCode == 53 && event.window === self.popup {
-                    self.clickedAway()
+            switch event.type {
+            case .keyDown:
+                if event.keyCode == 53 && self.dockedLevel == nil && event.window === self.popup {
+                    if !event.isARepeat { self.clickedAway() }
                     return nil
                 }
-            } else if let target = event.window, target !== self.popup,
-                      !(target === self.window && self.bounds.contains(self.convert(event.locationInWindow, from: nil))) {
-                self.clickedAway()
+            case .leftMouseDragged, .leftMouseUp:
+                self.drag(to: NSEvent.mouseLocation)
+                if event.type == .leftMouseUp {
+                    self.pressPoint = nil
+                    self.resizeDrag = nil
+                }
+            default:
+                if let target = event.window, target === self.popup {
+                    if event.type == .leftMouseDown {
+                        // The WebKit pointerdown reaches the bridge asynchronously.
+                        self.pressPoint = target.convertPoint(toScreen: event.locationInWindow)
+                    }
+                } else if let target = event.window,
+                          !(target === self.window && self.bounds.contains(self.convert(event.locationInWindow, from: nil))) {
+                    self.clickedAway()
+                }
             }
             return event
         }
@@ -102,32 +132,129 @@ private final class TrayControl: NSView {
         localMonitor = nil
         globalMonitor = nil
         NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: popup)
+        NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        restoreLevel()
         popup = nil
+        pressPoint = nil
+        resizeDrag = nil
+        clickedDisplay = nil
+    }
+
+    private var selectedScreen: NSScreen? {
+        NSScreen.screens.first { $0.trayDisplayID == clickedDisplay } ?? window?.screen
+    }
+
+    private func place(_ panel: NSWindow, on screen: NSScreen, size: NSSize) {
+        let visible = screen.visibleFrame
+        let width = min(size.width, visible.width)
+        let height = min(size.height, visible.height)
+        let frame = NSRect(x: visible.maxX - width, y: visible.maxY - height, width: width, height: height)
+        if panel.frame != frame {
+            panel.setFrame(frame, display: true)
+        }
+    }
+
+    private func layout(_ panel: NSWindow, on screen: NSScreen) {
+        if dockedLevel != nil {
+            if panel.frame != screen.frame { panel.setFrame(screen.frame, display: true) }
+            return
+        }
+        let area = screen.visibleFrame
+        let size = screen.trayDisplayID.flatMap { sizes[$0] }
+            ?? NSSize(width: (area.width / 2).rounded(), height: (area.height / 2).rounded())
+        place(panel, on: screen, size: size)
+    }
+
+    private func restoreLevel() {
+        if let previous = dockedLevel {
+            dockedLevel = nil
+            popup?.level = previous
+        }
+    }
+
+    func setFullscreen(_ panel: NSWindow, enabled: Bool) -> Bool {
+        if !enabled && dockedLevel == nil { return true }
+        guard popup === panel, let screen = selectedScreen, !enabled || panel.isVisible else { return false }
+        if enabled == (dockedLevel != nil) { return true }
+        pressPoint = nil
+        resizeDrag = nil
+        changingFullscreen = true
+        defer { changingFullscreen = false }
+        if enabled {
+            // AppKit simple fullscreen keeps this borderless tray on its current display and Space.
+            dockedLevel = panel.level
+            // Accessory apps can still have a status item above their fullscreen exit button.
+            panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        } else {
+            restoreLevel()
+        }
+        layout(panel, on: screen)
+        return true
+    }
+
+    private func resize(_ panel: NSWindow, on screen: NSScreen, to requested: NSSize) {
+        let area = screen.visibleFrame
+        let size = NSSize(width: min(area.width, max(240, requested.width.rounded())),
+                          height: min(area.height, max(160, requested.height.rounded())))
+        if let id = screen.trayDisplayID { sizes[id] = size }
+        place(panel, on: screen, size: size)
+    }
+
+    private func drag(to point: NSPoint) {
+        guard let panel = popup, let screen = selectedScreen, let press = pressPoint, let drag = resizeDrag,
+              point != press || panel.frame.size != drag.size else { return }
+        let dx = point.x - press.x, dy = point.y - press.y   // AppKit y increases upwards.
+        var size = drag.size
+        switch drag.edge {
+        case .top: size.height += dy
+        case .right: size.width += dx
+        case .bottom: size.height -= dy
+        case .left: size.width -= dx
+        case .bottomLeft:
+            size.width -= dx
+            size.height -= dy
+        case .bottomRight:
+            size.width += dx
+            size.height -= dy
+        }
+        resize(panel, on: screen, to: size)
+    }
+
+    func startResize(_ panel: NSWindow, edge: ResizeEdge) -> Bool {
+        guard popup === panel, panel.isVisible, dockedLevel == nil else { return false }
+        // A quick click can finish before the bridge call arrives. Keep its size.
+        if NSEvent.pressedMouseButtons & 1 != 0, pressPoint != nil {
+            resizeDrag = (edge, panel.frame.size)
+            drag(to: NSEvent.mouseLocation)
+        }
+        return true
+    }
+
+    func resizeBy(_ panel: NSWindow, dx: Int32, dy: Int32) -> Bool {
+        guard popup === panel, panel.isVisible, dockedLevel == nil, let screen = selectedScreen else { return false }
+        let size = panel.frame.size
+        resize(panel, on: screen, to: NSSize(width: size.width + CGFloat(dx), height: size.height + CGFloat(dy)))
+        return true
+    }
+
+    @objc private func screensChanged(_ note: Notification) {
+        pressPoint = nil
+        resizeDrag = nil
+        if let panel = popup, let screen = selectedScreen { layout(panel, on: screen) }
     }
 
     func show(_ panel: NSWindow) -> Bool {
-        guard let statusWindow = window, let screen = statusWindow.screen else { return false }
-        let anchor = statusWindow.convertToScreen(convert(bounds, to: nil))
-        let visible = screen.visibleFrame
-        let top = min(visible.maxY, anchor.minY)
-        // A reusable panel can move from a small display back to a larger one.
-        // Clamp its original Tauri size independently on each presentation.
-        if sizedPanel !== panel {
-            preferredSize = panel.frame.size
-            sizedPanel = panel
-        }
-        let width = min(preferredSize.width, visible.width)
-        let height = min(preferredSize.height, top - visible.minY)
-        guard width > 0, height > 0 else { return false }
-        let x = max(visible.minX, min(floor(anchor.midX - width / 2), visible.maxX - width))
+        guard let screen = selectedScreen, !screen.visibleFrame.isEmpty else { return false }
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
-        panel.setFrame(NSRect(x: x, y: top - height, width: width, height: height), display: true)
+        layout(panel, on: screen)
         if popup !== panel {
             NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: popup)
             popup = panel
             NotificationCenter.default.addObserver(self, selector: #selector(resignedKey(_:)),
                                                    name: NSWindow.didResignKeyNotification, object: panel)
+            NotificationCenter.default.addObserver(self, selector: #selector(screensChanged(_:)),
+                                                   name: NSApplication.didChangeScreenParametersNotification, object: nil)
         }
         watchForDismissal()
         if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
@@ -135,7 +262,13 @@ private final class TrayControl: NSView {
         return true
     }
 
-    @objc private func resignedKey(_ note: Notification) { clickedAway() }
+    @objc private func resignedKey(_ note: Notification) {
+        guard !changingFullscreen, let panel = popup else { return }
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel, self.popup === panel, !panel.isKeyWindow else { return }
+            self.clickedAway()
+        }
+    }
 }
 
 @_cdecl("gent_mac_install_tray")
@@ -157,6 +290,25 @@ public func endTrayTracking() { trayControl?.stopWatching() }
 public func showPopup(_ pointer: UnsafeMutableRawPointer) -> Bool {
     let panel = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
     return trayControl?.show(panel) ?? false
+}
+
+@_cdecl("gent_mac_start_resize")
+public func startResize(_ pointer: UnsafeMutableRawPointer, _ edgeCode: Int32) -> Bool {
+    guard let edge = ResizeEdge(rawValue: edgeCode) else { return false }
+    let panel = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
+    return trayControl?.startResize(panel, edge: edge) ?? false
+}
+
+@_cdecl("gent_mac_set_tray_fullscreen")
+public func setTrayFullscreen(_ pointer: UnsafeMutableRawPointer, _ enabled: Bool) -> Bool {
+    let panel = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
+    return trayControl?.setFullscreen(panel, enabled: enabled) ?? false
+}
+
+@_cdecl("gent_mac_resize_by")
+public func resizeBy(_ pointer: UnsafeMutableRawPointer, _ dx: Int32, _ dy: Int32) -> Bool {
+    let panel = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
+    return trayControl?.resizeBy(panel, dx: dx, dy: dy) ?? false
 }
 
 // Only the application schemes and bundled data assets are needed by the shell.

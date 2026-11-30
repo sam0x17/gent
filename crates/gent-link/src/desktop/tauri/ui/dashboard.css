@@ -1,4 +1,9 @@
 body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
+.toolbar #dashboard-fullscreen { display: grid; place-items: center; padding: 6px; min-width: 34px; flex: none; grid-column: 2; grid-row: 1 }
+.dashboard-fullscreen .toolbar { order: 1; display: flex; justify-content: flex-end; min-height: 0; padding: 0 8px 6px; background: var(--bg); border: 0 }
+.dashboard-fullscreen .toolbar > :not(#dashboard-fullscreen) { display: none }
+.tray.dashboard-fullscreen { padding: 0 }
+.tray.dashboard-fullscreen #tray-grips { display: none }
 #dashboard-content {
   --board-gutter: clamp(10px, 2vw, 16px);
   min-width: 0; height: 100%; padding: var(--board-gutter); display: flex; flex-direction: column;
@@ -67,8 +72,37 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 }
 
 .tray-bar { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--border); background: var(--toolbar) }
-.tray-bar h1 { font-size: 15px; letter-spacing: normal }
+.tray-bar h1 { flex: 1; font-size: 15px; letter-spacing: normal }
 .tray-bar button { display: grid; place-items: center; width: 32px; min-height: 32px; padding: 0; font-size: 20px; line-height: 1; background: transparent; border: 0 }
 .tray #dashboard-content { --board-gutter: 6px }
 .tray .board-list { grid-template-columns: minmax(0, 1fr) }
 .tray .board-list:has(> :nth-child(2)) { grid-auto-rows: min(100cqh, max(12rem, 82cqh)) }
+.tray {
+  --resize-edge: 12px; --resize-corner: 24px;
+  position: relative; padding: var(--resize-edge) var(--resize-edge) var(--resize-corner);
+}
+@media (pointer: coarse) {
+  .tray { --resize-edge: 24px }
+}
+#tray-grips button {
+  position: absolute; display: grid; place-items: center; padding: 0; min-height: 0; border: 0; border-radius: 0;
+  color: var(--muted); background: transparent; touch-action: none; user-select: none;
+}
+#tray-grips button:enabled:hover { color: var(--text); background: var(--quiet) }
+#tray-grips button:focus-visible { outline-offset: -2px }
+#tray-grips [data-edge="top"] { inset: 0 0 auto; height: var(--resize-edge); cursor: ns-resize }
+#tray-grips [data-edge="bottom"] { inset: auto var(--resize-corner) 0; height: var(--resize-corner); cursor: ns-resize }
+#tray-grips :is([data-edge="left"], [data-edge="right"]) { top: var(--resize-edge); bottom: var(--resize-corner); width: var(--resize-edge); cursor: ew-resize }
+#tray-grips [data-edge="left"] { left: 0 }
+#tray-grips [data-edge="right"] { right: 0 }
+#tray-grips :is([data-edge="top"], [data-edge="bottom"])::before,
+#tray-grips :is([data-edge="left"], [data-edge="right"])::before {
+  content: ""; background: currentColor; border-radius: 2px;
+}
+#tray-grips :is([data-edge="top"], [data-edge="bottom"])::before { width: 28px; height: 2px }
+#tray-grips :is([data-edge="left"], [data-edge="right"])::before { width: 2px; height: 28px }
+#tray-grips [data-edge^="bottom-"] { bottom: 0; width: var(--resize-corner); height: var(--resize-corner) }
+#tray-grips [data-edge="bottom-left"] { left: 0; cursor: nesw-resize }
+#tray-grips [data-edge="bottom-right"] { right: 0; cursor: nwse-resize }
+#tray-grips svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round }
+#tray-grips [data-edge="bottom-left"] svg { transform: scaleX(-1) }

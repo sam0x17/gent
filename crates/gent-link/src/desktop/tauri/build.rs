@@ -20,14 +20,20 @@ fn main() {
     #[cfg(target_os = "linux")]
     {
         println!("cargo:rerun-if-changed=native/webkit.c");
+        println!("cargo:rerun-if-changed=native/fullscreen.c");
         println!("cargo:rerun-if-changed=native/linux_tray.h");
         println!("cargo:rerun-if-changed=native/linux_tray.c");
+        println!("cargo:rerun-if-changed=native/linux_panel.c");
+        println!("cargo:rerun-if-changed=native/linux_workarea.c");
         println!("cargo:rerun-if-changed=native/linux_sni.c");
         let [webkit, dbusmenu] = linux_dependencies(false);
         cc::Build::new()
             .file("native/linux_tray.c")
+            .file("native/linux_panel.c")
+            .file("native/linux_workarea.c")
             .file("native/linux_sni.c")
             .includes(dbusmenu.include_paths)
+            .file("native/fullscreen.c")
             .file("native/webkit.c")
             .includes(webkit.include_paths)
             .compile("gent_webkit");

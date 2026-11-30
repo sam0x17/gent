@@ -44,6 +44,7 @@ pub fn build() {
             "native/Delivery.swift",
             "native/Launcher.swift",
             "native/Bridge.swift",
+            "native/Fullscreen.swift",
             "-o",
         ])
         .arg(out.join("libGentNative.a"))

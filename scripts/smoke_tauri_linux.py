@@ -241,7 +241,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
         boards(process, cli, home, env, publisher, agent)
-        exercise_tray_dashboard(process, tray, publisher)
+        exercise_tray_dashboard(process, tray, publisher, cli, home)
         click(process, pyatspi.ROLE_PAGE_TAB, "Status")
         exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")

@@ -48,6 +48,8 @@ pub(super) enum TrayRequest {
     Open { request_id: String },
     #[serde(rename = "tray_dashboard")]
     Read(Layout),
+    #[serde(rename = "tray_dashboard_hide")]
+    Hide { agent: String },
     #[serde(rename = "tray_dashboard_refresh")]
     Refresh(Revision),
     #[serde(rename = "tray_dashboard_click")]
@@ -71,6 +73,7 @@ impl TrayRequest {
                 );
             }
             Self::Read(layout) => Request::Dashboard(layout),
+            Self::Hide { agent } => Request::DashboardHide { agent },
             Self::Refresh(board) => Request::DashboardRefresh(board),
             Self::Click(click) => Request::DashboardClick(click),
         };

@@ -189,14 +189,43 @@ pub(crate) fn gent_bridge(
         "hour_cycle" => Ok(crate::macos::hour_cycle().map(str::to_owned)),
         #[cfg(target_os = "linux")]
         "hour_cycle" => Ok(hour_cycle().map(str::to_owned)),
+        "dashboard_fullscreen" => {
+            let enabled = value.as_bool().ok_or("Expected a fullscreen state")?;
+            crate::dashboard_fullscreen::set(&window, enabled)
+                .map_err(|_| "Could not change dashboard fullscreen")?;
+            Ok(None)
+        }
         "close_tray" if window.label() == TRAY => {
             crate::popup::dismiss(window.app_handle());
+            Ok(None)
+        }
+        "open_desktop" if window.label() == TRAY => {
+            crate::present(window.app_handle(), None);
+            Ok(None)
+        }
+        "start_tray_resize" if window.label() == TRAY => {
+            let edge = serde_json::from_value(value).map_err(|_| "Invalid resize edge")?;
+            crate::platform::start_resize(&window, edge)
+                .map_err(|_| "Could not resize the dashboard panel")?;
+            Ok(None)
+        }
+        "resize_tray_by" if window.label() == TRAY => {
+            let step: (i32, i32) =
+                serde_json::from_value(value).map_err(|_| "Invalid resize step")?;
+            match step {
+                (16 | -16, 0) | (0, 16 | -16) => {
+                    crate::platform::resize_by(&window, step.0, step.1)
+                        .map_err(|_| "Could not resize the dashboard panel")?
+                }
+                _ => return Err("Invalid resize step"),
+            }
             Ok(None)
         }
         "send" if window.label() == TRAY => {
             let mut value = value;
             let op = match value["op"].as_str() {
                 Some("dashboard") => "tray_dashboard",
+                Some("dashboard_hide") => "tray_dashboard_hide",
                 Some("dashboard_click") => "tray_dashboard_click",
                 Some("dashboard_refresh") => "tray_dashboard_refresh",
                 _ => return Err("Unknown tray dashboard request"),

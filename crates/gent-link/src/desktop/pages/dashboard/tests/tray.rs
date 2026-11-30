@@ -113,25 +113,43 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
         true
     );
 
-    let removed = json!({"op":"tray_dashboard_hide","agent":id}).to_string();
-    assert!(pages.respond(&home, &removed).await["error"].is_string());
-    let hide = json!({"op":"dashboard_hide","agent":id}).to_string();
-    let hidden = pages.respond(&home, &hide).await;
-    assert_eq!(hidden["rows"], json!([]));
-    assert_eq!(hidden["hidden"][0]["agent"], *id);
-    assert_eq!(hidden["all_hidden"], true);
-    assert!(hidden["example"].is_object());
-    assert!(pages.respond(&home, &click(2, "inspect")).await["error"].is_string());
-    let tray_hidden = pages.respond(&home, tray).await;
-    assert_eq!(tray_hidden["hidden"], hidden["hidden"]);
-    assert_eq!(tray_hidden["rows"], json!([]));
-    assert!(tray_hidden.get("example").is_none());
     let restore = json!({"op":"dashboard_restore","agent":id}).to_string();
-    pages.respond(&home, &restore).await;
-    assert_eq!(
-        pages.respond(&home, tray).await["rows"][0]["board"]["html"],
-        "<p>Second</p>"
-    );
+    for (hide_op, other_read, other_click) in [
+        ("tray_dashboard_hide", main, "dashboard_click"),
+        ("dashboard_hide", tray, "tray_dashboard_click"),
+    ] {
+        let hide = json!({"op":hide_op,"agent":id}).to_string();
+        let hidden = pages.respond(&home, &hide).await;
+        assert_eq!(hidden["visibility_changed"], true);
+        assert_eq!(hidden["rows"], json!([]));
+        assert_eq!(hidden["hidden"][0]["agent"], *id);
+        let stale_click =
+            json!({"op":other_click,"agent":id,"revision":2,"widget":"inspect"}).to_string();
+        assert_eq!(
+            pages.respond(&home, &stale_click).await["error"],
+            "Dashboard changed. Refresh before clicking."
+        );
+        let observed = pages.respond(&home, other_read).await;
+        assert!(observed.get("visibility_changed").is_none());
+        assert_eq!(observed["hidden"], hidden["hidden"]);
+        assert_eq!(observed["rows"], json!([]));
+        for reply in [&hidden, &observed] {
+            match reply["page"].as_str() {
+                Some("tray_dashboard") => assert!(reply.get("example").is_none()),
+                Some("dashboard") => {
+                    assert_eq!(reply["all_hidden"], true);
+                    assert!(reply["example"].is_object());
+                }
+                page => panic!("unexpected page {page:?}"),
+            }
+        }
+        let restored = pages.respond(&home, &restore).await;
+        assert_eq!(restored["visibility_changed"], true);
+        assert_eq!(
+            pages.respond(&home, tray).await["rows"][0]["board"]["html"],
+            "<p>Second</p>"
+        );
+    }
 
     stop.cancel();
     daemon.await??;
@@ -151,4 +169,38 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
     assert!(pages.respond(&home, tray).await.get("example").is_none());
     assert!(pages.respond(&home, main).await["example"]["board"]["static_html"].is_string());
     Ok(())
+}
+
+#[tokio::test]
+async fn tray_hide_validates_the_publisher_and_hides_only_the_selected_card() {
+    let (_root, home) = paid_home();
+    let file = active_file(&home).unwrap();
+    let selected = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    let rows = vec![board(selected, "Runner"), board(sibling, "Runner")];
+    let mut pages = Pages::default();
+    for page in [&mut pages.dashboard, &mut pages.tray_dashboard] {
+        page.refresh(&file, Layout::default(), rows.clone())
+            .unwrap();
+    }
+
+    for agent in ["invalid".to_owned(), Uuid::new_v4().to_string()] {
+        let hide = |op| json!({"op":op,"agent":agent}).to_string();
+        let main = pages.respond(&home, &hide("dashboard_hide")).await;
+        let tray = pages.respond(&home, &hide("tray_dashboard_hide")).await;
+        assert!(main["error"].is_string());
+        assert_eq!(tray["error"], main["error"]);
+        assert!(main.get("visibility_changed").is_none());
+        assert!(tray.get("visibility_changed").is_none());
+        assert!(!file.exists());
+    }
+
+    let hidden = pages
+        .respond(&home, &request("tray_dashboard_hide", selected))
+        .await;
+    assert_eq!(hidden["page"], "tray_dashboard");
+    assert_eq!(hidden["hidden"][0]["agent"], json!(selected));
+    assert_eq!(hidden["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(hidden["rows"][0]["agent"], json!(sibling));
+    assert!(pages.dashboard.view.is_none());
 }

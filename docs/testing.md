@@ -63,7 +63,7 @@ The private parent has separate Worker and native-tool workspaces; this client w
 
 Linux CI stages the bundled Tauri workspace, checks formatting, runs locked Clippy and tests, and builds the CLI and presenter. The graphical smoke opens Gent Desktop on Xvfb using a private D-Bus session and Openbox. Through WebKit’s accessibility tree, the smoke verifies first-run setup, publishes and revises an HTML board with a synthetic MCP chat, requests a refresh, hides and restores the board, then deletes it. It renames local, remote and hosted nodes, checks persisted settings, reads Stats and About, and reopens and quits the companion through its launcher and tray.
 
-Install the desktop build packages listed in [Desktop](desktop.md) along with `python3-pyatspi at-spi2-core libglib2.0-bin dbus-x11 xvfb xauth xdotool openbox fonts-dejavu-core`, then run:
+Install the desktop build packages listed in [Desktop](desktop.md) along with `python3-pyatspi at-spi2-core libglib2.0-bin dbus-x11 xvfb xauth xdotool x11-utils openbox fonts-dejavu-core`, then run:
 
 ```sh
 scripts/check.sh --desktop-linux

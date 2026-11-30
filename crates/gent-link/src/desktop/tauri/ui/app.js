@@ -22,6 +22,7 @@
     byId("tabs").append(tab); tabs.set(id,tab);
   }
   function displayTabs() {
+    byId("dashboard-fullscreen").hidden = current !== "dashboard";
     for (const [id,tab] of tabs) {
       const selected=id===current;
       tab.setAttribute("aria-selected",String(selected)); tab.tabIndex=selected ? 0 : -1;
@@ -191,6 +192,7 @@
   function receive(event) {
     const m=event.detail;
     if (!m || typeof m!=="object") return;
+    if (m.dashboard_visibility_changed) { dashboards.refresh(); return; }
     if (m.show || typeof m.visible==="boolean") { present(m); return; }
     if (!m.page) { if ("state" in m || m.error) snapshot(m); return; }
     if (m.operation) {
@@ -221,6 +223,7 @@
   }
   window.gentUI.addRefreshIcon(byId("refresh"));
   byId("refresh").onclick=() => load(true);
+  window.gentUI.setupDashboardFullscreen(() => select("dashboard"));
   displayTabs();
   dashboards?.mount(byId("dashboard-content"));
   window.addEventListener("gent-message",receive);

@@ -16,9 +16,15 @@ Closing the window hides it in the tray. **Quit Gent Desktop** exits the compani
 
 ## Dashboard, Chats and Settings
 
-Click the Gent menu-bar icon on macOS or the tray icon on Linux to open a compact panel of published boards. It uses the same visible boards as the full **Dashboard** tab. If no boards are published or all are hidden, the click opens the tray menu. In the panel, use the circular arrow to request an update or select an action provided by the publisher. Click outside the panel, press **Escape**, or click **×** in its header to close it.
+Click the Gent menu-bar icon on macOS or the tray icon on Linux to open a compact panel of published boards. It uses the same visible boards as the full **Dashboard** tab. If no boards are published or all are hidden, the click opens the tray menu.
 
-On X11, Gent positions the panel near the tray click and uses the pointer position if the tray host omits the click location. On Wayland, the compositor positions the panel.
+By default, the panel opens at 50% of the available work area’s width and 50% of its height. On macOS and X11, it opens in the top-right corner of that area. On plain Wayland, the compositor can choose a different position.
+
+Drag a resize grip on any of the four edges or either bottom corner. Gent remembers the panel’s width and height separately for each display. When you reopen it on the same display during the current Gent Desktop session, it uses the size you chose there.
+
+On a card in the compact panel, click the circular arrow to request an update, choose a publisher action, or click **×** to hide that board. In the panel header, the gear opens the full Gent Desktop window, and a single click on **×** closes the panel. Outside fullscreen, you can also dismiss the panel by clicking outside it or pressing **Escape**.
+
+Use the fullscreen toggle in the compact panel or in the full app’s **Dashboard** tab to expand the entire dashboard view. Click the toggle again or press **Escape** to return to the same view at its previous size.
 
 **Dashboard** shows the web pages your chats publish. The circular arrow beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.
 
