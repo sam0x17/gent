@@ -13,7 +13,7 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   margin-inline-end: calc(0px - var(--board-gutter)); padding-inline-end: 18px;
 }
 .board-list {
-  display: grid; align-items: start; gap: var(--board-gutter);
+  display: grid; align-items: start; gap: calc(var(--board-gutter) + 2px);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 47rem), 1fr));
 }
 .board-card {
