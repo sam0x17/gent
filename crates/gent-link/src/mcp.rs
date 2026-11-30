@@ -149,7 +149,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_dashboard_publish",
-            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. For new HTML, default to gray pages and cards in light and dark themes, with color for status, graphs and buttons. Respect the user's palette. Optional ordered actions add host buttons that send their message to the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
+            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. On every publish, let the page and its sections grow to their content height. Remove inner scroll areas and viewport-height wrappers so only Gent’s list scrolls and all rows remain reachable. For new HTML, default to gray pages and cards in light and dark themes, with color for status, graphs and buttons. Respect the user's palette. Optional ordered actions add host buttons that send their message to the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
             json!({"expected_revision":revision,"title":{"type":"string","maxLength":128},"file_id":{"type":"string","format":"uuid"},"html":{"type":"string","minLength":1,"maxLength":65536},"actions":actions}),
             vec!["expected_revision", "title"],
         ),

@@ -11,7 +11,7 @@ If `gent_conversation_open` is listed and this chat has no Gent handle, call it 
 
 Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Send or attach to `selected.chat_id` when resolution is `selected`; it uses the newest exact match by conversation activity. Ask the user to choose on `ambiguous`. Keep that ID for relay and retries. Report denied or absent targets; never guess IDs or change policy without authorization.
 
-Default to gray surfaces for `gent_dashboard_publish` HTML.
+Default to gray in `gent_dashboard_publish`. No inner scrollbars.
 
 ## Core messaging and relay rules
 
@@ -75,7 +75,9 @@ Each registered chat on Gent Pro can publish one self-contained web dashboard ac
 
 Write the full UTF-8 HTML document (1–65,536 bytes). Include its styles and charts in the document, make the layout work at narrow widths and give important values text labels. For example, publish a test run with the passed count, total and observation time. Call `gent_dashboard_publish` with the document in `html`, or import a ready `text/html` file and supply its `file_id`. Supply exactly one source.
 
-For new boards, use gray page and card backgrounds. Reserve color for labeled status, graph series and buttons. Follow a requested palette and keep an existing board’s styles when updating its data. Include the palette in the HTML so the board can follow the viewer’s theme.
+Gent's dashboard list owns vertical scrolling. When creating or updating a board, let the document, cards, tables and logs grow to their full content height. Remove viewport-height layouts such as `min-height: 100vh`, fixed or capped panel heights, and `overflow: auto` or `scroll` on content containers. Fix overflow by letting content expand and long lines wrap. Hiding a scrollbar or clipping rows still leaves content inaccessible. At narrow tray width, the reader should be able to reach the last row of every expanded section by scrolling only the Gent list.
+
+For new boards, use gray page and card backgrounds. Reserve color for labeled status, graph series and buttons. Follow a requested palette and keep an existing board’s palette when updating its data. Include the palette in the HTML so the board can follow the viewer’s theme.
 
 ```html
 <style>
