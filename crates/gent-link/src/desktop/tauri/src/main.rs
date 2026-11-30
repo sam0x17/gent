@@ -1,5 +1,12 @@
 //! Desktop presenter. The Gent supervisor owns all profile, daemon and cluster operations.
 mod board;
+#[cfg(target_os = "linux")]
+mod linux_tray;
+mod popup;
+#[cfg(target_os = "linux")]
+use linux_tray as platform;
+#[cfg(target_os = "macos")]
+use macos as platform;
 #[cfg(target_os = "macos")]
 mod macos;
 mod protection;
@@ -15,17 +22,16 @@ use std::{
     path::PathBuf,
 };
 use tauri::{
-    AppHandle, Manager, WebviewUrl, WebviewWindowBuilder, WindowEvent,
-    image::Image,
+    AppHandle, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
     menu::{Menu, MenuItem, PredefinedMenuItem},
-    tray::TrayIconBuilder,
     webview::{NewWindowResponse, PermissionResponse},
 };
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn present(app: &AppHandle, tab: Option<&str>) {
-    if let Some(window) = app.get_webview_window("main") {
+    popup::dismiss(app);
+    if let Some(window) = app.get_webview_window(shell::MAIN) {
         let hidden = !window.is_visible().unwrap_or(false);
         #[cfg(target_os = "macos")]
         let _ = app.show();
@@ -48,27 +54,30 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let quit = MenuItem::with_id(app, "quit", "Quit Gent Desktop", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let menu = Menu::with_items(app, &[&status, &separator, &open, &settings, &quit])?;
-    let tray = TrayIconBuilder::new()
-        .icon(Image::from_bytes(include_bytes!("../icons/tray.png"))?)
-        .tooltip("Gent Desktop")
-        .menu(&menu)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "open" => present(app, None),
-            "settings" => present(app, Some("settings")),
-            "quit" => app.exit(0),
-            _ => {}
-        });
     #[cfg(target_os = "macos")]
-    tray.build(app)?.with_inner_tray_icon(|tray| {
-        if let Some(item) = tray.ns_status_item() {
-            // Tauri retains the status item and runs this closure on the main thread.
-            unsafe { macos::size_tray_item(std::ptr::from_ref(&*item).cast()) };
-        }
-    })?;
-    #[cfg(not(target_os = "macos"))]
-    tray.build(app)?;
+    {
+        let tray = tauri::tray::TrayIconBuilder::new()
+            .icon(tauri::image::Image::from_bytes(include_bytes!(
+                "../icons/tray.png"
+            ))?)
+            .tooltip("Gent Desktop")
+            .menu(&menu)
+            .build(app)?;
+        macos::install_tray(app, &tray)?;
+    }
+    #[cfg(target_os = "linux")]
+    linux_tray::install(app, &menu)?;
     app.manage(status);
     Ok(())
+}
+
+fn menu_action(app: &AppHandle, id: &str) {
+    match id {
+        "open" => present(app, None),
+        "settings" => present(app, Some("settings")),
+        "quit" => app.exit(0),
+        _ => {}
+    }
 }
 
 fn receive(app: &AppHandle, value: Value) {
@@ -76,7 +85,9 @@ fn receive(app: &AppHandle, value: Value) {
         app.exit(0);
     } else if value["show"] == true {
         present(app, None);
-    } else if let Some(window) = app.get_webview_window("main") {
+    } else if value["page"] == "tray_dashboard" {
+        popup::receive(app, value);
+    } else if let Some(window) = app.get_webview_window(shell::MAIN) {
         #[cfg(target_os = "macos")]
         if let Some(banner) = value.get("notification") {
             macos::notify(banner);
@@ -84,7 +95,10 @@ fn receive(app: &AppHandle, value: Value) {
         }
         if let Some(status) = value["state"].as_str() {
             let item = app.state::<MenuItem<tauri::Wry>>();
-            let _ = item.set_text(format!("Daemon {}", status.to_lowercase()));
+            let text = format!("Daemon {}", status.to_lowercase());
+            let _ = item.set_text(&text);
+            #[cfg(target_os = "linux")]
+            linux_tray::set_status(&text);
         }
         app.state::<Shell>().deliver(&window, value);
     }
@@ -107,6 +121,45 @@ fn read_supervisor(app: AppHandle) {
         }
         app.exit(0);
     });
+}
+
+fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWindow> {
+    let page = app.state::<Shell>();
+    let page = page.page(label).expect("desktop window label");
+    let file = page.file();
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(file.into()))
+        .visible(false)
+        .devtools(false)
+        .incognito(true)
+        .disable_drag_drop_handler()
+        .initialization_script(page.script())
+        .on_navigation(move |url| shell::trusted(url, file) || board::navigation(url))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_download(|_, _| false)
+        .on_permission_request(|_, _| PermissionResponse::Deny);
+    let builder = if label == shell::TRAY {
+        // Wry creates a separate ephemeral WebKitGTK context for each private
+        // window. Give Tauri a distinct context key so it registers the app,
+        // IPC and board URL schemes on the second context too.
+        #[cfg(target_os = "linux")]
+        let builder = builder.data_directory(app.path().app_cache_dir()?.join("tray-context"));
+        builder
+            .title("Gent Dashboards")
+            .inner_size(440.0, 460.0)
+            .focused(false)
+            .resizable(false)
+            .decorations(false)
+            .always_on_top(true)
+            .skip_taskbar(true)
+    } else {
+        builder
+            .title("Gent Desktop")
+            .inner_size(960.0, 720.0)
+            .min_inner_size(460.0, 360.0)
+    };
+    let window = builder.build()?;
+    protection::install(&window)?;
+    Ok(window)
 }
 
 fn run() -> Result<()> {
@@ -142,10 +195,10 @@ fn run() -> Result<()> {
     if !flags.is_empty() {
         protocol::line("gent-desktop-ready")?;
     }
-    let shell = Shell::new();
-    let script = shell.script();
     let app = tauri::Builder::default()
-        .manage(shell)
+        .manage(Shell::new())
+        .manage(popup::Popup::default())
+        .on_menu_event(|app, event| menu_action(app, event.id().as_ref()))
         .manage(Boards::default())
         .register_uri_scheme_protocol("gent-board", |ctx, req| {
             ctx.app_handle().state::<Boards>().response(&req)
@@ -157,22 +210,7 @@ fn run() -> Result<()> {
         .setup(move |app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-            let window =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
-                    .title("Gent Desktop")
-                    .inner_size(960.0, 720.0)
-                    .min_inner_size(460.0, 360.0)
-                    .visible(false)
-                    .devtools(false)
-                    .incognito(true)
-                    .disable_drag_drop_handler()
-                    .initialization_script(script)
-                    .on_navigation(|url| shell::trusted(url) || board::navigation(url))
-                    .on_new_window(|_, _| NewWindowResponse::Deny)
-                    .on_download(|_, _| false)
-                    .on_permission_request(|_, _| PermissionResponse::Deny)
-                    .build()?;
-            protection::install(&window)?;
+            let window = build_window(app.handle(), shell::MAIN)?;
             install_tray(app)?;
             #[cfg(target_os = "macos")]
             macos::initialize(diagnose);
@@ -193,7 +231,16 @@ fn run() -> Result<()> {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if window.label() == shell::TRAY {
+                match event {
+                    WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        popup::dismiss(window.app_handle());
+                    }
+                    WindowEvent::Focused(false) => popup::dismiss(window.app_handle()),
+                    _ => {}
+                }
+            } else if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let _ = window.hide();
                 if let Some(webview) = window.get_webview_window("main") {

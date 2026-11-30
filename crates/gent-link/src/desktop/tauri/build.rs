@@ -9,7 +9,16 @@ fn main() {
             .atleast_version("2.40")
             .probe("webkit2gtk-4.1")
             .expect("WebKitGTK 4.1 development headers");
+        let dbusmenu = pkg_config::Config::new()
+            .probe("dbusmenu-glib-0.4")
+            .expect("libdbusmenu-glib development headers");
+        println!("cargo:rerun-if-changed=native/linux_tray.h");
+        println!("cargo:rerun-if-changed=native/linux_tray.c");
+        println!("cargo:rerun-if-changed=native/linux_sni.c");
         cc::Build::new()
+            .file("native/linux_tray.c")
+            .file("native/linux_sni.c")
+            .includes(dbusmenu.include_paths)
             .file("native/webkit.c")
             .includes(webkit.include_paths)
             .compile("gent_webkit");

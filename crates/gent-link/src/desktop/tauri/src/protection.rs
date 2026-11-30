@@ -10,28 +10,46 @@ enum Policy {
     Ready { scripts: bool },
 }
 
-fn policy() -> &'static watch::Sender<Policy> {
-    static STATUS: OnceLock<watch::Sender<Policy>> = OnceLock::new();
-    STATUS.get_or_init(|| watch::channel(Policy::Starting).0)
+fn policy(tray: bool) -> &'static watch::Sender<Policy> {
+    static MAIN: OnceLock<watch::Sender<Policy>> = OnceLock::new();
+    static TRAY: OnceLock<watch::Sender<Policy>> = OnceLock::new();
+    let state = if tray { &TRAY } else { &MAIN };
+    state.get_or_init(|| watch::channel(Policy::Starting).0)
 }
 
-extern "C" fn installed(ok: bool, scripts: bool) {
-    policy().send_replace(if ok {
+fn record(tray: bool, ok: bool, scripts: bool) {
+    policy(tray).send_replace(if ok {
         Policy::Ready { scripts }
     } else {
         Policy::Failed
     });
 }
 
+#[cfg(target_os = "linux")]
+extern "C" fn main_installed(ok: bool, scripts: bool) {
+    record(false, ok, scripts);
+}
+#[cfg(target_os = "linux")]
+extern "C" fn tray_installed(ok: bool, scripts: bool) {
+    record(true, ok, scripts);
+}
+
+// WKContentRuleList governs resource loads; macOS does not expose a public
+// per-view WebRTC switch, so HTML boards there remain static.
 #[cfg(target_os = "macos")]
-extern "C" fn mac_installed(ok: bool) {
-    // WKContentRuleList governs resource loads. WKWebView on macOS does not
-    // expose WebKitGTK's public per-view switch for peer connections.
-    installed(ok, false);
+extern "C" fn main_installed(ok: bool) {
+    record(false, ok, false);
+}
+#[cfg(target_os = "macos")]
+extern "C" fn tray_installed(ok: bool) {
+    record(true, ok, false);
 }
 
 pub(super) fn install(window: &WebviewWindow) -> tauri::Result<()> {
-    window.with_webview(|webview| {
+    let tray = window.label() == crate::shell::TRAY;
+    policy(tray).send_replace(Policy::Starting);
+    window.with_webview(move |webview| {
+        let installed = if tray { tray_installed } else { main_installed };
         #[cfg(target_os = "linux")]
         {
             use webkit2gtk::glib::object::ObjectType;
@@ -48,13 +66,13 @@ pub(super) fn install(window: &WebviewWindow) -> tauri::Result<()> {
         }
         #[cfg(target_os = "macos")]
         unsafe {
-            crate::macos::protect_webview(webview.inner(), mac_installed);
+            crate::macos::protect_webview(webview.inner(), installed);
         }
     })
 }
 
-pub(super) async fn scripts() -> Result<bool, &'static str> {
-    let mut receiver = policy().subscribe();
+pub(super) async fn scripts(label: &str) -> Result<bool, &'static str> {
+    let mut receiver = policy(label == crate::shell::TRAY).subscribe();
     let ready = receiver.wait_for(|p| !matches!(p, Policy::Starting));
     match tokio::time::timeout(Duration::from_secs(10), ready).await {
         Ok(Ok(value)) => match *value {

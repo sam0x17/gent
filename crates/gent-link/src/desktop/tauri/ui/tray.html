@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Gent Dashboards</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script defer src="ui.js"></script>
+  <script defer src="dashboards.js"></script>
+  <script defer src="tray.js"></script>
+</head>
+<body class="tray">
+  <header class="tray-bar">
+    <h1>Dashboards</h1>
+    <button type="button" id="close-tray" aria-label="Close dashboard panel" title="Close dashboard panel">×</button>
+  </header>
+  <p id="bridge-error" role="alert" hidden></p>
+  <main id="dashboard-content"></main>
+</body>
+</html>

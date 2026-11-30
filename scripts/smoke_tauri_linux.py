@@ -14,7 +14,7 @@ import tempfile
 import pyatspi
 
 from desktop_directory_fixture import exercise_nodes, exercise_chats
-from desktop_webkit_fixture import click, find, wait_for
+from desktop_webkit_fixture import click, exercise_tray_dashboard, find, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
 from desktop_tray_fixture import TrayHost
 from mcp_client import Client
@@ -241,6 +241,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
         boards(process, cli, home, env, publisher, agent)
+        exercise_tray_dashboard(process, tray, publisher)
         click(process, pyatspi.ROLE_PAGE_TAB, "Status")
         exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
@@ -297,6 +298,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         wait_for(process, lambda: not visible(), "close hides the window")
         subprocess.run(["gio", "launch", str(entry)], check=True, env=env)
         wait_for(process, visible, "launcher reopens the running presenter")
+        tray.restart()
         menu = tray.menu("Daemon running", lambda check, msg: wait_for(process, check, msg))
         menu("Quit Gent Desktop")
         assert process.wait(timeout=10) == 0

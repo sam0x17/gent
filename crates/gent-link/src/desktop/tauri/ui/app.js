@@ -219,6 +219,7 @@
     }
     if (reread.delete(m.page)) read(m.page);
   }
+  window.gentUI.addRefreshIcon(byId("refresh"));
   byId("refresh").onclick=() => load(true);
   displayTabs();
   dashboards?.mount(byId("dashboard-content"));

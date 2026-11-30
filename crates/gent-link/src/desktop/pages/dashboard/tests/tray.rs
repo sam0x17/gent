@@ -1,0 +1,154 @@
+use super::*;
+use gent_protocol::{AgentOp, Request as Rpc};
+use std::time::Duration;
+
+#[tokio::test]
+async fn both_windows_observe_publications_and_tray_actions_through_the_owner_socket() -> Result<()>
+{
+    let (_root, home) = paid_home();
+    let lock = gent_daemon::DaemonLock::acquire(&home)?;
+    let stop = tokio_util::sync::CancellationToken::new();
+    let daemon = tokio::spawn(gent_daemon::run_locked_until(
+        lock,
+        stop.clone().cancelled_owned(),
+    ));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !home.join("daemon.sock").exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let key = config::secret();
+    let agent = |action| {
+        crate::request(
+            &home,
+            Rpc::Agent {
+                credential: key.clone(),
+                action,
+            },
+        )
+    };
+    let entry = agent(AgentOp::Register {
+        name: "Tray fixture".into(),
+        provider: "generic-mcp".into(),
+    })
+    .await?;
+    let id = &entry["agent"]["id"];
+    let publish = |revision, html: &str| AgentOp::DashboardPublish {
+        expected_revision: revision,
+        title: "Report".into(),
+        file_id: None,
+        html: Some(html.into()),
+        actions: Some(vec![gent_protocol::dashboard::Action {
+            id: "inspect".into(),
+            label: "Inspect".into(),
+            message: "Inspect fixture".into(),
+        }]),
+    };
+    let main = r#"{"op":"dashboard"}"#;
+    let tray = r#"{"op":"tray_dashboard"}"#;
+    let open =
+        |request_id: &str| json!({"op":"tray_dashboard_open","request_id":request_id}).to_string();
+    let mut pages = Pages::default();
+    let ticket = Uuid::new_v4().to_string();
+    let empty = pages.respond(&home, &open(&ticket)).await;
+    assert_eq!(
+        empty,
+        json!({"page":"tray_dashboard","request_id":ticket,"rows":[],"hidden":[]})
+    );
+    assert!(pages.respond(&home, main).await["example"]["board"]["static_html"].is_string());
+
+    agent(publish(0, "<p>First</p>")).await?;
+    let first = pages.respond(&home, main).await;
+    for _ in 0..2 {
+        let ticket = Uuid::new_v4().to_string().to_uppercase();
+        let opened = pages.respond(&home, &open(&ticket)).await;
+        assert_eq!(opened["page"], "tray_dashboard");
+        assert_eq!(opened["request_id"], ticket);
+        assert_eq!(opened["rows"][0]["board"]["html"], "<p>First</p>");
+        assert_eq!(opened["rows"], first["rows"]);
+        assert_eq!(opened["hidden"], first["hidden"]);
+        assert_eq!(
+            pages.respond(&home, tray).await,
+            json!({"page":"tray_dashboard","unchanged":true})
+        );
+    }
+    assert_eq!(
+        pages.respond(&home, main).await,
+        json!({"page":"dashboard","unchanged":true})
+    );
+
+    agent(publish(1, "<p>Second</p>")).await?;
+    for op in [tray, main] {
+        let reply = pages.respond(&home, op).await;
+        assert_eq!(reply["rows"][0]["revision"], 2);
+        assert_eq!(reply["rows"][0]["board"]["html"], "<p>Second</p>");
+    }
+
+    let click = |revision, widget| {
+        json!({"op":"tray_dashboard_click","agent":id,"revision":revision,"widget":widget})
+            .to_string()
+    };
+    for rejected in [click(1, "inspect"), click(2, "undeclared")] {
+        assert!(pages.respond(&home, &rejected).await["error"].is_string());
+    }
+    let sent = pages.respond(&home, &click(2, "inspect")).await;
+    assert_eq!(sent["page"], "tray_dashboard");
+    assert_eq!(sent["notice"], "Action sent to chat.");
+    let inbox = agent(AgentOp::Inbox).await?;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert!(
+        inbox[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Inspect fixture")
+    );
+    let refresh = json!({"op":"tray_dashboard_refresh","agent":id,"revision":2}).to_string();
+    let pending = pages.respond(&home, &refresh).await;
+    assert_eq!(pending["refresh_agent"], *id);
+    assert_eq!(pending["refresh_revision"], 2);
+    assert_eq!(pending["refresh_pending"], true);
+    assert_eq!(
+        pages.respond(&home, main).await["rows"][0]["refresh_pending"],
+        true
+    );
+
+    let removed = json!({"op":"tray_dashboard_hide","agent":id}).to_string();
+    assert!(pages.respond(&home, &removed).await["error"].is_string());
+    let hide = json!({"op":"dashboard_hide","agent":id}).to_string();
+    let hidden = pages.respond(&home, &hide).await;
+    assert_eq!(hidden["rows"], json!([]));
+    assert_eq!(hidden["hidden"][0]["agent"], *id);
+    assert_eq!(hidden["all_hidden"], true);
+    assert!(hidden["example"].is_object());
+    assert!(pages.respond(&home, &click(2, "inspect")).await["error"].is_string());
+    let tray_hidden = pages.respond(&home, tray).await;
+    assert_eq!(tray_hidden["hidden"], hidden["hidden"]);
+    assert_eq!(tray_hidden["rows"], json!([]));
+    assert!(tray_hidden.get("example").is_none());
+    let restore = json!({"op":"dashboard_restore","agent":id}).to_string();
+    pages.respond(&home, &restore).await;
+    assert_eq!(
+        pages.respond(&home, tray).await["rows"][0]["board"]["html"],
+        "<p>Second</p>"
+    );
+
+    stop.cancel();
+    daemon.await??;
+    let ticket = Uuid::new_v4().to_string();
+    let offline = pages.respond(&home, &open(&ticket)).await;
+    assert_eq!(offline["request_id"], ticket);
+    assert_eq!(offline["page"], "tray_dashboard");
+    assert_eq!(offline["read_failed"], true);
+    assert_eq!(offline["rows"], json!([]));
+    assert_eq!(offline["hidden"], json!([]));
+    fs::remove_file(home.join("test-entitlement"))?;
+    let free = pages.respond(&home, &open(&ticket)).await;
+    assert_eq!(free["request_id"], ticket);
+    assert_eq!(free["rows"], json!([]));
+    assert_eq!(free["pro_required"], true);
+    assert!(free.get("example").is_none());
+    assert!(pages.respond(&home, tray).await.get("example").is_none());
+    assert!(pages.respond(&home, main).await["example"]["board"]["static_html"].is_string());
+    Ok(())
+}

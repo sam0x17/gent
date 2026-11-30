@@ -1,14 +1,14 @@
 {
   "productName": "Gent",
   "identifier": "link.gent.notifications",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "build": { "frontendDist": "ui" },
   "app": {
     "windows": [],
     "security": {
       "capabilities": [{
         "identifier": "shell",
-        "windows": ["main"],
+        "windows": ["main", "tray-dashboard"],
         "permissions": ["allow-gent-bridge", "allow-gent-board"]
       }],
       "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src ipc: http://ipc.localhost; frame-src gent-board:; object-src 'none'; base-uri 'none'; form-action 'none'"

@@ -14,6 +14,7 @@ use std::path::Path;
 #[serde(untagged)]
 enum PageRequest {
     Dashboard(dashboard::Request),
+    Tray(dashboard::TrayRequest),
     Other(Request),
 }
 
@@ -163,23 +164,54 @@ pub(super) struct Pages {
     // A private, in-memory edit session. The snapshot detects concurrent CLI or daemon writes.
     draft: Option<(Snapshot, uuid::Uuid)>,
     dashboard: dashboard::Page,
+    tray_dashboard: dashboard::Page,
 }
 
 impl Pages {
     pub(super) async fn respond(&mut self, home: &Path, line: &str) -> Value {
-        let request = match serde_json::from_str::<PageRequest>(line) {
-            Ok(PageRequest::Dashboard(request)) => {
-                let reading_boards = matches!(request, dashboard::Request::Dashboard(_));
-                let mut reply = self.dashboard.respond(home, request).await;
-                if reading_boards && reply.get("error").is_some() {
-                    reply["read_failed"] = json!(true);
-                }
-                reply["page"] = json!("dashboard");
-                return reply;
-            }
-            Ok(PageRequest::Other(request)) => request,
+        use dashboard::Surface;
+        let (request, surface) = match serde_json::from_str::<PageRequest>(line) {
+            Ok(PageRequest::Dashboard(request)) => (request, Surface::Main),
+            Ok(PageRequest::Tray(tray)) => tray.into_dashboard(),
+            Ok(PageRequest::Other(request)) => return self.other(home, request).await,
             Err(_) => return json!({"page":"settings","error":"Invalid desktop request"}),
         };
+        let (page, name, open_id) = match &surface {
+            Surface::Main => (&mut self.dashboard, "dashboard", None),
+            Surface::Tray { open_id } => (
+                &mut self.tray_dashboard,
+                "tray_dashboard",
+                open_id.as_deref(),
+            ),
+        };
+        if open_id.is_some_and(|id| uuid::Uuid::parse_str(id).is_err()) {
+            return json!({"page":name,"read_failed":true,"error":"Invalid tray dashboard request ID"});
+        }
+        let read = matches!(request, dashboard::Request::Dashboard(_));
+        let visibility = matches!(
+            request,
+            dashboard::Request::DashboardHide { .. } | dashboard::Request::DashboardRestore { .. }
+        );
+        let mut reply = page.respond(home, request, &surface).await;
+        if visibility && reply.get("error").is_none() {
+            // The tray must reread visibility before using cached private HTML or controls.
+            self.tray_dashboard = dashboard::Page::default();
+        }
+        if read && reply.get("error").is_some() {
+            reply["read_failed"] = true.into();
+        }
+        if let Some(id) = open_id {
+            reply["request_id"] = id.into();
+            // Even an offline open replaces the new window's entire display.
+            let fields = reply.as_object_mut().unwrap();
+            fields.entry("rows").or_insert_with(|| json!([]));
+            fields.entry("hidden").or_insert_with(|| json!([]));
+        }
+        reply["page"] = name.into();
+        reply
+    }
+
+    async fn other(&mut self, home: &Path, request: Request) -> Value {
         let page = match request {
             Request::Cluster => "cluster",
             Request::Permissions => "permissions",

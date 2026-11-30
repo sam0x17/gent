@@ -670,3 +670,5 @@ async fn remote_dashboard_reuses_only_a_freshly_confirmed_body() {
     .await
     .unwrap();
 }
+
+mod tray;

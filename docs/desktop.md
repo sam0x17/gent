@@ -1,6 +1,6 @@
 # Gent Desktop
 
-Run `gent desktop` from your graphical session to open the local daemon window. On macOS, use the Gent icon in the menu bar to reopen it. On Linux, use the tray menu or the **Gent Desktop** application launcher. Opening or reopening the window selects **Dashboard**. Raising an already visible window preserves the selected tab. First-run setup opens **Status**.
+Run `gent desktop` from your graphical session to open the full Desktop window. You can also right-click the Gent menu-bar or tray icon and choose **Open Gent Desktop**. On macOS, Control-click opens the same menu. On Linux, you can also use the **Gent Desktop** application launcher. Opening or reopening the window selects **Dashboard**. Raising an already visible window preserves the selected tab. First-run setup opens **Status**.
 
 ## Status
 
@@ -15,6 +15,10 @@ To rename a node, open **⋯** on its row and choose **Rename node…**. The dia
 Closing the window hides it in the tray. **Quit Gent Desktop** exits the companion and leaves the daemon running.
 
 ## Dashboard, Chats and Settings
+
+Click the Gent menu-bar icon on macOS or the tray icon on Linux to open a compact panel of published boards. It uses the same visible boards as the full **Dashboard** tab. If no boards are published or all are hidden, the click opens the tray menu. In the panel, use the circular arrow to request an update or select an action provided by the publisher. Click outside the panel, press **Escape**, or click **×** in its header to close it.
+
+On X11, Gent positions the panel near the tray click and uses the pointer position if the tray host omits the click location. On Wayland, the compositor positions the panel.
 
 **Dashboard** shows the web pages your chats publish. The circular arrow beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.
 

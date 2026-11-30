@@ -65,3 +65,10 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   .board-heading h2 { flex-basis: 100% }
   .board-bar { padding-left: 7px }
 }
+
+.tray-bar { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--border); background: var(--toolbar) }
+.tray-bar h1 { font-size: 15px; letter-spacing: normal }
+.tray-bar button { display: grid; place-items: center; width: 32px; min-height: 32px; padding: 0; font-size: 20px; line-height: 1; background: transparent; border: 0 }
+.tray #dashboard-content { --board-gutter: 6px }
+.tray .board-list { grid-template-columns: minmax(0, 1fr) }
+.tray .board-list:has(> :nth-child(2)) { grid-auto-rows: min(100cqh, max(12rem, 82cqh)) }

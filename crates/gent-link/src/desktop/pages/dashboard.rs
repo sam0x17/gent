@@ -16,25 +16,66 @@ mod remote;
 mod tests;
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Revision {
+    agent: String,
+    revision: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Click {
+    agent: String,
+    revision: u64,
+    widget: String,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
     Dashboard(Layout),
     DashboardLayout(Layout),
-    DashboardHide {
-        agent: String,
-    },
-    DashboardRestore {
-        agent: String,
-    },
-    DashboardClick {
-        agent: String,
-        revision: u64,
-        widget: String,
-    },
-    DashboardRefresh {
-        agent: String,
-        revision: u64,
-    },
+    DashboardHide { agent: String },
+    DashboardRestore { agent: String },
+    DashboardClick(Click),
+    DashboardRefresh(Revision),
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", deny_unknown_fields)]
+pub(super) enum TrayRequest {
+    #[serde(rename = "tray_dashboard_open")]
+    Open { request_id: String },
+    #[serde(rename = "tray_dashboard")]
+    Read(Layout),
+    #[serde(rename = "tray_dashboard_refresh")]
+    Refresh(Revision),
+    #[serde(rename = "tray_dashboard_click")]
+    Click(Click),
+}
+
+pub(super) enum Surface {
+    Main,
+    Tray { open_id: Option<String> },
+}
+
+impl TrayRequest {
+    pub(super) fn into_dashboard(self) -> (Request, Surface) {
+        let request = match self {
+            Self::Open { request_id } => {
+                return (
+                    Request::Dashboard(Layout::default()),
+                    Surface::Tray {
+                        open_id: Some(request_id),
+                    },
+                );
+            }
+            Self::Read(layout) => Request::Dashboard(layout),
+            Self::Refresh(board) => Request::DashboardRefresh(board),
+            Self::Click(click) => Request::DashboardClick(click),
+        };
+        (request, Surface::Tray { open_id: None })
+    }
 }
 
 #[derive(Clone, Deserialize, PartialEq, Eq)]
@@ -197,13 +238,19 @@ fn example(layout: &Layout) -> Value {
 }
 
 impl Page {
-    pub(super) async fn respond(&mut self, home: &Path, request: Request) -> Value {
+    pub(super) async fn respond(
+        &mut self,
+        home: &Path,
+        request: Request,
+        surface: &Surface,
+    ) -> Value {
+        let main = matches!(surface, Surface::Main);
         let Some(file) = active_file(home) else {
             let layout = match &request {
                 Request::Dashboard(layout) | Request::DashboardLayout(layout) => layout,
                 _ => &Layout::default(),
             };
-            return self.clear(true, layout);
+            return self.clear(true, main.then_some(layout));
         };
         let switched = self.view.as_ref().is_some_and(|v| v.file != file);
         if switched {
@@ -212,8 +259,13 @@ impl Page {
 
         let result = match request {
             Request::Dashboard(layout) => {
+                // On open, reuse private HTML only via a fresh digest confirmation.
+                // Dropping the old comparison state forces a complete first frame.
                 let rows = fetch(home, &file, self.view.as_ref()).await;
-                if let Some(reply) = self.check_after_rpc(home, &file, &layout) {
+                if matches!(surface, Surface::Tray { open_id: Some(_) }) {
+                    self.view = None;
+                }
+                if let Some(reply) = self.check_after_rpc(home, &file, main.then_some(&layout)) {
                     return reply;
                 }
                 match rows {
@@ -230,20 +282,24 @@ impl Page {
             Request::DashboardRestore { agent } => {
                 self.view_mut().and_then(|v| v.restore(publisher(&agent)?))
             }
-            Request::DashboardClick {
+            Request::DashboardClick(Click {
                 agent,
                 revision,
                 widget,
-            } => {
+            }) => {
                 let sent = self.action(home, &agent, revision, Some(widget)).await;
-                if let Some(reply) = self.check_after_rpc(home, &file, &Layout::default()) {
+                if let Some(reply) =
+                    self.check_after_rpc(home, &file, main.then_some(&Layout::default()))
+                {
                     return reply;
                 }
                 sent
             }
-            Request::DashboardRefresh { agent, revision } => {
+            Request::DashboardRefresh(Revision { agent, revision }) => {
                 let sent = self.action(home, &agent, revision, None).await;
-                if let Some(reply) = self.check_after_rpc(home, &file, &Layout::default()) {
+                if let Some(reply) =
+                    self.check_after_rpc(home, &file, main.then_some(&Layout::default()))
+                {
                     return reply;
                 }
                 let mut reply = sent.unwrap_or_else(|e| json!({"error":e.to_string()}));
@@ -275,7 +331,8 @@ impl Page {
                 reply["hidden"] = json!([]);
             }
         }
-        if self.fresh
+        if main
+            && self.fresh
             && reply["rows"].as_array().is_some_and(Vec::is_empty)
             && reply.get("error").is_none()
             && let Some(view) = &self.view
@@ -288,18 +345,27 @@ impl Page {
         reply
     }
 
-    fn clear(&mut self, locked: bool, layout: &Layout) -> Value {
+    fn clear(&mut self, locked: bool, example_layout: Option<&Layout>) -> Value {
         *self = Self::default();
         if locked {
-            json!({"pro_required":true,"rows":[],"hidden":[],"example":example(layout)})
+            let mut reply = json!({"pro_required":true,"rows":[],"hidden":[]});
+            if let Some(layout) = example_layout {
+                reply["example"] = example(layout);
+            }
+            reply
         } else {
             json!({"rows":[],"hidden":[],"error":"Active cluster changed. Refresh the dashboard."})
         }
     }
 
-    fn check_after_rpc(&mut self, home: &Path, file: &Path, layout: &Layout) -> Option<Value> {
+    fn check_after_rpc(
+        &mut self,
+        home: &Path,
+        file: &Path,
+        example_layout: Option<&Layout>,
+    ) -> Option<Value> {
         let current = active_file(home);
-        (current.as_deref() != Some(file)).then(|| self.clear(current.is_none(), layout))
+        (current.as_deref() != Some(file)).then(|| self.clear(current.is_none(), example_layout))
     }
 
     fn view_mut(&mut self) -> Result<&mut View> {

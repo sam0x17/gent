@@ -1,11 +1,12 @@
 // Only the shell creates controls that send supervisor requests. Board documents
 // have their own opaque browsing contexts and no message channel into this page.
 window.gentDashboards = (() => {
-  const { el, button, request, external } = window.gentUI;
+  const { el, button, request, external, addRefreshIcon } = window.gentUI;
   const cards = new Map();
   const refreshing = new Set();
   let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
+  let tray = false;
 
   function report(text, error = false) {
     feedback.textContent = text || "";
@@ -104,12 +105,15 @@ window.gentDashboards = (() => {
       card.time = el("time", null, "board-updated");
       heading.append(card.time);
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
-      card.update.append(document.querySelector("#refresh svg").cloneNode(true));
-      const hide = describedButton("Hide dashboard", "×", () => {
-        request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
-      });
-      hide.className = "board-hide";
-      header.append(card.update, hide);
+      addRefreshIcon(card.update);
+      header.append(card.update);
+      if (!tray) {
+        const hide = describedButton("Hide dashboard", "×", () => {
+          request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
+        });
+        hide.className = "board-hide";
+        header.append(hide);
+      }
     }
     return card;
   }
@@ -149,11 +153,19 @@ window.gentDashboards = (() => {
       head + "<p>Use Refresh to ask the publishing chat to convert this dashboard to HTML.</p></html>";
   }
 
+  function removeDocument(card) {
+    const url = card.frame?.getAttribute("src");
+    card.frame?.remove();
+    card.frame = null;
+    if (url) window.gent.releaseBoard(url).catch(() => {});
+  }
+
   async function showDocument(card, html, interactive) {
     if (card.source === html && card.interactive === interactive && card.frame) {
       card.frame.title = card.row.board.title;
       return;
     }
+    removeDocument(card);
     card.source = html;
     card.interactive = interactive;
     const frame = el("iframe");
@@ -213,6 +225,7 @@ window.gentDashboards = (() => {
     const keys = new Set(rows.map(row => row.agent || "example"));
     for (const [key, card] of cards) {
       if (!keys.has(key)) {
+        removeDocument(card);
         card.node.remove();
         cards.delete(key);
       }
@@ -222,7 +235,10 @@ window.gentDashboards = (() => {
       let card = cards.get(key);
       if (!card || list.children[i] !== card.node) {
         // Moving a mounted iframe reloads its one-use URL in WebKit.
-        card?.node.remove();
+        if (card) {
+          removeDocument(card);
+          card.node.remove();
+        }
         card = createCard(row);
         cards.set(key, card);
         list.insertBefore(card.node, list.children[i] || null);
@@ -288,13 +304,15 @@ window.gentDashboards = (() => {
       if (!reply.error && !reply.notice) report("");
       summary.replaceChildren();
       if (reply.pro_required) {
-        summary.append("Dashboards require Gent Pro for this cluster. ", external("View plans", "https://gent.link/pricing"));
-      } else if (reply.example && !reply.rows.length) {
+        summary.textContent = "Dashboards require Gent Pro for this cluster.";
+        if (!tray) summary.append(" ", external("View plans", "https://gent.link/pricing"));
+      } else if (!reply.rows.length && (reply.example || (tray && !reply.error))) {
         summary.textContent = reply.all_hidden ? "All dashboards are hidden." : "No chats have published a dashboard.";
       }
       summary.hidden = !summary.textContent;
-      list.classList.toggle("all-hidden", !!reply.all_hidden && !!reply.example && !reply.rows.length);
-      renderRows(reply.example && !reply.rows.length ? [reply.example] : reply.rows);
+      const showExample = !tray && reply.example && !reply.rows.length;
+      list.classList.toggle("all-hidden", !!(showExample && reply.all_hidden));
+      renderRows(showExample ? [reply.example] : reply.rows);
     } else if (reply.stale && !stale) {
       stale = true;
       for (const card of cards.values()) {
@@ -306,7 +324,7 @@ window.gentDashboards = (() => {
         if (!card.frame) renderCard(card, card.row);
       }
     }
-    if (Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    if (restore && Array.isArray(reply.hidden)) setHidden(reply.hidden);
     schedulePoll();
     if (rowIndex >= 0 && !hide.isConnected && !restore.hidden) {
       const adjacent = list.children[Math.min(rowIndex, list.children.length - 1)];
@@ -315,25 +333,45 @@ window.gentDashboards = (() => {
     }
   }
 
-  function mount(container) {
+  function mount(container, options = {}) {
+    tray = options.tray === true;
     summary = el("p", null, "board-summary");
     feedback = el("p", null, "board-feedback");
     feedback.setAttribute("role", "status");
     retry = button("Retry loading dashboards", refresh, "board-retry");
-    restore = el("details", null, "board-restore");
-    restore.append(el("summary"), el("div"));
-    summary.hidden = restore.hidden = retry.hidden = true;
+    summary.hidden = retry.hidden = true;
     report("Loading dashboards…");
     list = el("div", null, "board-list");
     const bay = el("div", null, "board-bay");
-    bay.append(list, restore);
+    bay.append(list);
+    if (tray) {
+      bay.tabIndex = 0;
+      bay.setAttribute("role", "region");
+      bay.setAttribute("aria-label", "Dashboard list");
+    } else {
+      restore = el("details", null, "board-restore");
+      restore.append(el("summary"), el("div"));
+      restore.hidden = true;
+      bay.append(restore);
+    }
     container.replaceChildren(summary, feedback, retry, bay);
   }
 
   function visible(next) {
     if (next === shown) return;
     shown = next;
-    if (shown) refresh();
+    if (shown) {
+      if (tray) void readClock(); // The native popup opens with a full snapshot.
+      else refresh();
+    } else if (tray) {
+      renderRows([]);
+      refreshing.clear();
+      reading = stale = false;
+      summary.replaceChildren();
+      summary.hidden = retry.hidden = true;
+      report("Loading dashboards…");
+      list.parentElement.scrollTop = 0;
+    }
     schedulePoll();
   }
 

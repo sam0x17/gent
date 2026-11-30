@@ -1,12 +1,22 @@
 //! Tauri owns the window and tray. The bundle's native bridge handles Finder's
 //! no-argument launch and acknowledges actual UserNotifications submissions.
 use serde_json::Value;
-use std::{error::Error, ffi::c_void, io, slice};
+use std::{error::Error, ffi::c_void, io, slice, sync::OnceLock};
+use tauri::{
+    AppHandle, WebviewWindow,
+    tray::{TrayIcon, TrayIconId},
+};
 
 unsafe extern "C" {
     fn gent_mac_hour_cycle() -> i32;
     fn gent_mac_launch() -> i32;
-    fn gent_mac_size_tray_item(item: *const c_void);
+    fn gent_mac_install_tray(
+        item: *const c_void,
+        click: extern "C" fn(bool),
+        dismiss: extern "C" fn(),
+    ) -> bool;
+    fn gent_mac_end_tray_tracking();
+    fn gent_mac_show_popup(window: *mut c_void) -> bool;
     fn gent_mac_initialize(diagnose: bool, reply: extern "C" fn(*const u8, usize));
     fn gent_mac_notify(bytes: *const u8, count: usize);
     fn gent_mac_protect_webview(view: *mut c_void, ready: extern "C" fn(bool));
@@ -20,9 +30,72 @@ pub(super) fn hour_cycle() -> Option<&'static str> {
     }
 }
 
-/// Apply the original Gent status-item dimensions to a live AppKit NSStatusItem.
-pub(super) unsafe fn size_tray_item(item: *const c_void) {
-    unsafe { gent_mac_size_tray_item(item) };
+static TRAY: OnceLock<(AppHandle, TrayIconId)> = OnceLock::new();
+
+extern "C" fn click(context_menu: bool) {
+    if let Some((app, _)) = TRAY.get() {
+        if context_menu {
+            crate::popup::dismiss(app);
+            show_menu(app);
+        } else {
+            crate::popup::activate(app);
+        }
+    }
+}
+
+extern "C" fn dismiss() {
+    if let Some((app, _)) = TRAY.get() {
+        crate::popup::dismiss(app);
+    }
+}
+
+pub(super) fn install_tray(app: &tauri::App, tray: &TrayIcon) -> tauri::Result<()> {
+    let installed = tray.with_inner_tray_icon(|tray| {
+        tray.ns_status_item().is_some_and(|item| {
+            // Tauri owns the status item and runs this closure on the AppKit thread.
+            unsafe { gent_mac_install_tray(std::ptr::from_ref(&*item).cast(), click, dismiss) }
+        })
+    })?;
+    if !installed {
+        return Err(io::Error::other("could not install Gent's status item controls").into());
+    }
+    TRAY.set((app.handle().clone(), tray.id().clone()))
+        .map_err(|_| io::Error::other("Gent's status item is already installed"))?;
+    Ok(())
+}
+
+pub(super) fn show_menu(app: &AppHandle) {
+    if let Some((_, id)) = TRAY.get()
+        && let Some(tray) = app.tray_by_id(id)
+    {
+        let _ = app.run_on_main_thread(move || {
+            unsafe { gent_mac_end_tray_tracking() };
+            let _ = tray.show_menu();
+        });
+    }
+}
+
+pub(super) fn end_tracking() {
+    if let Some((app, _)) = TRAY.get() {
+        let _ = app.run_on_main_thread(|| unsafe { gent_mac_end_tray_tracking() });
+    }
+}
+
+pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let popup = window.clone();
+    window.run_on_main_thread(move || {
+        let result = popup.ns_window().and_then(|ptr| {
+            if unsafe { gent_mac_show_popup(ptr) } {
+                Ok(())
+            } else {
+                Err(io::Error::other("could not anchor Gent's dashboard to the status item").into())
+            }
+        });
+        let _ = tx.send(result);
+    })?;
+    rx.recv()
+        .map_err(|_| tauri::Error::FailedToReceiveMessage)?
 }
 
 /// Install the resource filter on the WKWebView supplied by Tauri on the UI thread.
