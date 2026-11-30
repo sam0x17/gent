@@ -87,12 +87,11 @@ fn menu_action(app: &AppHandle, id: &str) {
 
 fn receive(app: &AppHandle, value: Value) {
     if value["visibility_changed"] == true {
-        let other = match value["page"].as_str() {
-            Some("tray_dashboard") => app.get_webview_window(shell::MAIN),
-            Some("dashboard") => app.get_webview_window(shell::TRAY),
-            _ => None,
-        };
-        if let Some(window) = other {
+        if value["page"] == "dashboard" {
+            popup::visibility_changed(app);
+        } else if value["page"] == "tray_dashboard"
+            && let Some(window) = app.get_webview_window(shell::MAIN)
+        {
             app.state::<Shell>()
                 .deliver(&window, json!({"dashboard_visibility_changed":true}));
         }

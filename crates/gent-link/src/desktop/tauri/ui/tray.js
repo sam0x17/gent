@@ -78,7 +78,11 @@
     }
   });
   window.addEventListener("gent-message", ({detail: m}) => {
-    if (m?.dashboard_visibility_changed) dashboards.refresh();
+    if (m?.dashboard_visibility_changed) {
+      snapshot = null;
+      dashboards.refresh();
+      return;
+    }
     if (m?.page === "tray_dashboard") {
       if (shown) dashboards.receive(m);
       // Native sends the opening snapshot before visibility. Never mount a

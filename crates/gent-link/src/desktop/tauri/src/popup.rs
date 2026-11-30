@@ -54,12 +54,27 @@ pub(super) fn activate(app: &AppHandle) {
         dismiss(app);
         return;
     }
-    let id = Uuid::new_v4();
-    *phase = Phase::Opening(id);
+    let id = phase.begin_open();
     drop(phase);
+    request_snapshot(app, id);
+}
+
+fn request_snapshot(app: &AppHandle, id: Uuid) {
     if protocol::write(&json!({"op":"tray_dashboard_open","request_id":id.to_string()})).is_err() {
         dismiss(app);
         platform::show_menu(app);
+    }
+}
+
+pub(super) fn visibility_changed(app: &AppHandle) {
+    let state = app.state::<Popup>();
+    let replacement = state.0.lock().expect("tray state").invalidate_pending();
+    if let Some(window) = app.get_webview_window(shell::TRAY) {
+        app.state::<shell::Shell>()
+            .deliver(&window, json!({"dashboard_visibility_changed":true}));
+    }
+    if let Some(id) = replacement {
+        request_snapshot(app, id);
     }
 }
 
@@ -72,6 +87,16 @@ enum Action {
 }
 
 impl Phase {
+    fn begin_open(&mut self) -> Uuid {
+        let id = Uuid::new_v4();
+        *self = Phase::Opening(id);
+        id
+    }
+
+    fn invalidate_pending(&mut self) -> Option<Uuid> {
+        matches!(self, Self::Opening(_) | Self::Preparing(_)).then(|| self.begin_open())
+    }
+
     fn reply(&mut self, value: &Value) -> Action {
         if let Some(id) = value.get("request_id") {
             let Phase::Opening(pending) = self else {
@@ -210,5 +235,24 @@ mod tests {
                 Action::Menu
             ));
         }
+    }
+
+    #[test]
+    fn hiding_boards_during_preparation_invalidates_both_reply_and_acknowledgment() {
+        let old = Uuid::new_v4();
+        for mut phase in [Phase::Opening(old), Phase::Preparing(old)] {
+            let fresh = phase.invalidate_pending().unwrap();
+            assert!(!phase.ready_to_show(old));
+            assert!(matches!(
+                phase.reply(&json!({"request_id":old,"rows":[{}]})),
+                Action::Ignore
+            ));
+            assert!(matches!(
+                phase.reply(&json!({"request_id":fresh,"rows":[]})),
+                Action::Menu
+            ));
+        }
+        assert!(Phase::Closed.invalidate_pending().is_none());
+        assert!(Phase::Open.invalidate_pending().is_none());
     }
 }
