@@ -152,8 +152,8 @@
     notice("stats-notice",m.error || m.notice,!!m.error); byId("stats-content").hidden=!!m.error;
     if (!m.error) {
       for (const key of ["coverage","outbound","babysitter"]) byId(key).textContent=m[key] || "";
-      statsTable("senders","Top sending chats",[["name","Chat"],["messages","Messages"],["bytes","Bytes"],["chat_id","Chat ID"]],m.rows || [],"No sending chats in the reported activity.");
-      statsTable("reports","Node reports",[["name","Node"],["status","Report"],["messages","Messages"],["bytes","Bytes"],["ordinary","Continuations"],["goals","Goal resumes"],["as_of","As of (UTC)"],["started","Tracking since (UTC)"],["backfill","Earlier activity"],["older_daemon","Older daemon activity"],["id","Node ID"]],m.nodes || [],"No node reports available.");
+      statsTable("senders","Top sending chats",[["name","Chat"],["messages","Messages"],["bytes","Payload size"],["chat_id","Chat ID"]],m.rows || [],"No sending chats in the reported activity.");
+      statsTable("reports","Node reports",[["name","Node"],["status","Report"],["messages","Messages"],["bytes","Payload size"],["ordinary","Continuations"],["goals","Goal resumes"],["as_of","As of (UTC)"],["started","Tracking since (UTC)"],["backfill","Earlier activity"],["older_daemon","Older daemon activity"],["id","Node ID"]],m.nodes || [],"No node reports available.");
     }
     if (liveQueued) { liveQueued=false; loadStats(true); }
   }

@@ -7,7 +7,11 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   --board-gutter: clamp(10px, 2vw, 16px);
   min-width: 0; height: 100%; padding: var(--board-gutter); display: flex; flex-direction: column;
 }
-.board-bay { flex: 1; min-height: 0; overflow: auto }
+.board-bay {
+  flex: 1; min-height: 0; overflow: auto;
+  /* Overlay scrollbars paint inside the scrollport. Put that strip in the page margin. */
+  margin-inline-end: calc(0px - var(--board-gutter)); padding-inline-end: 18px;
+}
 .board-list {
   display: grid; align-items: start; gap: var(--board-gutter);
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 47rem), 1fr));
@@ -88,6 +92,8 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 }
 .tray #dashboard-content { --board-gutter: 6px; padding: 10px var(--resize-edge) var(--resize-corner) }
 .tray.dashboard-fullscreen #dashboard-content { padding: 10px var(--board-gutter) var(--board-gutter) }
+/* Leave the native panel edge available for resizing and keep the thumb draggable in fullscreen. */
+.tray .board-bay { margin-inline-end: 0 }
 .tray .board-list { grid-template-columns: minmax(0, 1fr) }
 #tray-grips button {
   position: absolute; display: grid; place-items: center; padding: 0; min-height: 0; border: 0; border-radius: 0;

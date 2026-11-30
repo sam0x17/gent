@@ -100,7 +100,8 @@ pub(super) fn render(
             chart.description,
             " {}: {}",
             item.name,
-            exact_number(item.value)
+            super::bytes::value(unit, &values[i]["value"])
+                .unwrap_or_else(|| exact_number(item.value))
         )
         .unwrap();
         if let Some(slice) = slices.get(i) {

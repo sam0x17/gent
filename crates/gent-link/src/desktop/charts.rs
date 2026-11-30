@@ -4,6 +4,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::fmt::Write;
 
+mod bytes;
 mod cartesian;
 mod categories;
 mod colors;
@@ -38,11 +39,21 @@ pub(super) fn decorate(widget: &mut Value, palette: &Palette, width: usize) {
         return;
     };
     // Only the renderer can supply markup, including when reusing a widget.
+    fields.remove("display_value");
     fields.remove("chart_svg");
     fields.remove("chart_description");
     let Some(kind) = fields.get("kind").and_then(Value::as_str) else {
         return;
     };
+    if matches!(kind, "metric" | "progress" | "gauge") {
+        if let Some(value) = fields
+            .get("value")
+            .and_then(|v| bytes::value(fields.get("unit").and_then(Value::as_str), v))
+        {
+            fields.insert("display_value".into(), value.into());
+        }
+        return;
+    }
     let Some(values) = fields.get("value").and_then(Value::as_array) else {
         return;
     };

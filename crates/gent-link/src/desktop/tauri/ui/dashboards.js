@@ -161,10 +161,12 @@ window.gentDashboards = (() => {
         const entries = el("ul");
         for (const line of w.value) entries.append(el("li", line));
         group.append(entries);
+      } else if (w.display_value || w.chart_description) {
+        group.append(el("p", w.display_value || w.chart_description));
       } else {
-        let value = w.chart_description || w.value;
+        let value = w.value;
         if (typeof value === "object") value = JSON.stringify(value);
-        group.append(el("p", [value, w.chart_description ? "" : w.unit].filter(v => v != null && v !== "").join(" ")));
+        group.append(el("p", [value, w.unit].filter(v => v != null && v !== "").join(" ")));
       }
       body.append(group);
     }

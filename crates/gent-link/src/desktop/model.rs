@@ -1,6 +1,21 @@
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
+pub(super) fn byte_size(bytes: u64) -> String {
+    const UNITS: [&str; 7] = ["B", "kB", "MB", "GB", "TB", "PB", "EB"];
+    if bytes < 1_000 {
+        return format!("{bytes} B");
+    }
+    // Round before selecting the unit so 999.5 kB displays as 1 MB.
+    let step = 10_u128.pow(bytes.ilog10() - 2);
+    let rounded = (u128::from(bytes) + step / 2) / step * step;
+    let unit = (rounded.ilog10() / 3) as usize;
+    let mut digits = rounded.to_string();
+    digits.insert(digits.len() - 3 * unit, '.');
+    let number = digits.trim_end_matches('0').trim_end_matches('.');
+    format!("{number} {}", UNITS[unit])
+}
+
 fn route(path: &str) -> &str {
     match path {
         "direct_quic" => "Direct QUIC",
@@ -170,6 +185,31 @@ pub(super) fn snapshot(status: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn byte_sizes_use_decimal_units_and_three_significant_digits() {
+        for (bytes, expected) in [
+            (0, "0 B"),
+            (1, "1 B"),
+            (999, "999 B"),
+            (1_000, "1 kB"),
+            (1_004, "1 kB"),
+            (1_005, "1.01 kB"),
+            (12_345, "12.3 kB"),
+            (100_000, "100 kB"),
+            (999_499, "999 kB"),
+            (999_500, "1 MB"),
+            (1_000_000, "1 MB"),
+            (1_000_000_000, "1 GB"),
+            (1_000_000_000_000, "1 TB"),
+            (34_987_938_479_834_798, "35 PB"),
+            (999_499_999_999_999_999, "999 PB"),
+            (999_500_000_000_000_000, "1 EB"),
+            (u64::MAX, "18.4 EB"),
+        ] {
+            assert_eq!(byte_size(bytes), expected, "{bytes}");
+        }
+    }
 
     #[test]
     fn controls_follow_local_service_ownership_and_health() {

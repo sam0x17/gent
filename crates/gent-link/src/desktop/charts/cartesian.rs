@@ -102,14 +102,14 @@ pub(super) fn render(
     let bottom = TOP + plot_height;
     let x = |n| left + x_axis.fraction(n) * (right - left);
     let y = |n| bottom as f64 - y_axis.fraction(n) * plot_height as f64;
+    let x_range = super::bytes::range(x_unit.filter(|_| !graph), values.iter().map(|v| &v[0]))
+        .unwrap_or_else(|| format!("{} to {}", exact_number(min_x), exact_number(max_x)));
+    let y_range = super::bytes::range(unit, values.iter().map(|v| if graph { v } else { &v[1] }))
+        .unwrap_or_else(|| format!("{} to {}", exact_number(min_y), exact_number(max_y)));
     let description = format!(
-        "{label}. {} {}. {x_label}: {} to {}. {y_label}: {} to {}.",
+        "{label}. {} {}. {x_label}: {x_range}. {y_label}: {y_range}.",
         points.len(),
         if graph { "samples" } else { "points" },
-        exact_number(min_x),
-        exact_number(max_x),
-        exact_number(min_y),
-        exact_number(max_y)
     );
     let mut chart = Chart::new(width, bottom, description, palette);
     let colors = chart.colors;

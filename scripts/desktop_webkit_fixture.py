@@ -122,6 +122,21 @@ def exercise_board_sizes(process, document, window, area, tall_title, short_titl
     bottom = view.y + view.height
     start_y = bounds(tall).y
     assert bounds(tail).y >= bottom and bounds(short).y >= bottom
+    bay = bounds(find(pyatspi.ROLE_LANDMARK, "Dashboard list", root=document, exact=True))
+    end = bay.x + bay.width
+    # WebKitGTK paints the overlay thumb at the right edge of the scrollport.
+    x, y = end - 4, bay.y + 28
+    assert max(box.x + box.width for box in (bounds(tall), bounds(short))) <= x < end <= bounds(grip).x, \
+        "the scrollbar must be beside the cards and clear of the resize grip"
+    subprocess.run(["xdotool", "mousemove", str(x), str(y), "sleep", "0.25", "mousedown", "1"], check=True)
+    try:
+        subprocess.run(["xdotool", "mousemove", str(x), str(y + 60)], check=True)
+        wait_for(process, lambda: bounds(tall).y < start_y, "scrollbar drag moved the outer list", timeout=5)
+        subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=True)
+    finally:
+        subprocess.run(["xdotool", "mouseup", "1"], check=True)
+    wait_for(process, lambda: abs(bounds(tall).y - start_y) <= 1, "scrollbar drag restored list position", timeout=5)
+    assert window_bounds(window) == (view.x, view.y, view.width, view.height)
     # Start over the authored control. Scrolling the board list moves both cards.
     hit = bounds(toggle)
     x, y = hit.x + hit.width // 2, hit.y + hit.height // 2

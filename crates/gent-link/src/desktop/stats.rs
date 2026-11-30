@@ -1,4 +1,5 @@
 //! Read the CLI’s local owner snapshot and format it once for both native views.
+use super::model::byte_size;
 use crate::{display::visible, owner};
 use gent_protocol::{OwnerOp, stats::Stats};
 use serde::Deserialize;
@@ -56,11 +57,11 @@ fn view(snapshot: Stats) -> Value {
     } else {
         (
             format!(
-                "Accepted sends: {}   ·   Payload bytes: {}\nUTF-8 text: {} bytes   ·   Original attachments: {} bytes\nEach accepted send counts once. Retries add nothing.",
+                "Accepted sends: {}   ·   Total payload: {}\nUTF-8 text: {}   ·   Original attachments: {}\nEach accepted send counts once. Retries add nothing.",
                 count(traffic.messages),
-                count(traffic.bytes),
-                count(traffic.text_bytes),
-                count(traffic.attachment_bytes)
+                byte_size(traffic.bytes),
+                byte_size(traffic.text_bytes),
+                byte_size(traffic.attachment_bytes)
             ),
             format!(
                 "Ordinary chat continuations: {}   ·   Goal resumes: {}\nCounts confirmed submissions to the chat host. Goal tracking starts on each reporting node’s tracking date.",
@@ -77,7 +78,7 @@ fn view(snapshot: Stats) -> Value {
                 "chat_id": visible(&sender.chat_id),
                 "name": label(&sender.name, &sender.chat_id),
                 "messages": count(sender.traffic.messages),
-                "bytes": count(sender.traffic.bytes),
+                "bytes": byte_size(sender.traffic.bytes),
             })
         })
         .collect();
@@ -90,7 +91,7 @@ fn view(snapshot: Stats) -> Value {
             "name": label(&entry.node.name, &entry.node.id),
             "status": visible(&entry.status),
             "messages": optional_count(traffic.map(|t| t.messages)),
-            "bytes": optional_count(traffic.map(|t| t.bytes)),
+            "bytes": traffic.map(|t| byte_size(t.bytes)).unwrap_or_else(|| "—".into()),
             "ordinary": optional_count(babysitter.map(|b| b.ordinary_submitted)),
             "goals": optional_count(babysitter.map(|b| b.goal_submitted)),
             "as_of": timestamp(entry.as_of),
@@ -269,7 +270,34 @@ mod tests {
     }
 
     #[test]
-    fn counts_preserve_exact_bytes_and_group_large_values() {
+    fn summary_and_tables_format_sizes_and_distinguish_missing_reports() {
+        let traffic = json!({"bytes":34_987_938_479_834_798_u64, "text_bytes":0,
+            "attachment_bytes":34_987_938_479_834_798_u64, "messages":u64::MAX});
+        let mut sender = traffic.clone();
+        sender["chat_id"] = "chat".into();
+        sender["name"] = "Fixture".into();
+        let page = view(serde_json::from_value(json!({
+            "scope":"cluster", "outbound":traffic, "babysitter":{"ordinary_submitted":1_234,"goal_submitted":0},
+            "coverage":{"reporting_nodes":1,"expected_nodes":2,"fresh_nodes":1,"complete":false},
+            "top_senders":[sender], "nodes":[
+                {"node":{"id":"one","name":"One"},"status":"fresh","outbound":traffic},
+                {"node":{"id":"two","name":"Two"},"status":"missing"}
+            ]
+        })).unwrap());
+        let outbound = page["outbound"].as_str().unwrap();
+        assert!(outbound.contains("Accepted sends: 18,446,744,073,709,551,615"));
+        assert!(outbound.contains("Total payload: 35 PB"));
+        assert!(outbound.contains("UTF-8 text: 0 B"));
+        assert!(outbound.contains("Original attachments: 35 PB"));
+        for entry in [&page["rows"][0], &page["nodes"][0]] {
+            assert_eq!(entry["bytes"], "35 PB");
+            assert_eq!(entry["messages"], "18,446,744,073,709,551,615");
+        }
+        assert_eq!(page["nodes"][1]["bytes"], "—");
+    }
+
+    #[test]
+    fn counts_preserve_exact_integers_and_group_large_values() {
         assert_eq!(count(0), "0");
         assert_eq!(count(999), "999");
         assert_eq!(count(1_000), "1,000");

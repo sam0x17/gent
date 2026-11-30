@@ -77,7 +77,7 @@ Write the full UTF-8 HTML document (1–65,536 bytes). Include its styles and ch
 
 Gent's dashboard list owns vertical scrolling. When creating or updating a board, let the document, cards, tables and logs grow to their full content height. Remove viewport-height layouts such as `min-height: 100vh`, fixed or capped panel heights, and `overflow: auto` or `scroll` on content containers. Fix overflow by letting content expand and long lines wrap. Hiding a scrollbar or clipping rows still leaves content inaccessible. At narrow tray width, the reader should be able to reach the last row of every expanded section by scrolling only the Gent list.
 
-For new boards, use gray page and card backgrounds. Reserve color for labeled status, graph series and buttons. Follow a requested palette and keep an existing board’s palette when updating its data. Include the palette in the HTML so the board can follow the viewer’s theme.
+For new boards, use gray page and card backgrounds. Reserve color for labeled status, graph series and buttons. Follow a requested palette and keep an existing board’s palette when updating its data. Include the palette in the HTML so the board can follow the viewer’s theme. For byte totals, use a scaled unit such as 1.25 MB for 1,250,000 bytes.
 
 ```html
 <style>

@@ -472,3 +472,79 @@ fn coordinate(tag: &str, key: &str) -> f64 {
 }
 
 mod layout;
+
+#[test]
+fn legacy_byte_widgets_format_only_declared_numeric_quantities() {
+    for kind in ["metric", "gauge", "progress"] {
+        for (input, expected) in [
+            (json!(1_250), "1.25 kB"),
+            (json!(-2_000), "-2 kB"),
+            (json!(2_000.0), "2 kB"),
+            (json!(0.125), "0.125 B"),
+            (json!(1_200_000.5), "1.2 MB"),
+            (json!(-1_004.99), "-1 kB"),
+            (json!(20e18), "20 EB"),
+            (json!(4.25e24), "4.25 YB"),
+            (json!(1e100), "1.00e70 QB"),
+            (json!(u64::MAX), "18.4 EB"),
+        ] {
+            let mut widget =
+                json!({"kind":kind,"value":input,"unit":"bYtEs","min":-3_000,"max":u64::MAX});
+            let original = widget.clone();
+            decorate(&mut widget, &Palette::default(), 320);
+            assert_eq!(
+                widget.as_object_mut().unwrap().remove("display_value"),
+                Some(json!(expected))
+            );
+            assert_eq!(widget, original);
+        }
+    }
+    for (kind, value, unit) in [
+        ("metric", json!(1250), json!("kB")),
+        ("metric", json!(1250), json!("b")),
+        ("metric", json!(1250), json!("B/s")),
+        ("metric", json!(1250), Value::Null),
+        ("metric", json!("1250"), json!("bytes")),
+        ("text", json!("1250 bytes"), json!("B")),
+    ] {
+        let mut widget =
+            json!({"kind":kind,"label":"Bytes","value":value,"unit":unit,"display_value":"stale"});
+        decorate(&mut widget, &Palette::default(), 300);
+        assert!(widget.get("display_value").is_none());
+    }
+}
+
+#[test]
+fn legacy_byte_chart_descriptions_use_typed_axis_and_category_values() {
+    let mut scatter = json!({"kind":"scatter","label":"Copy","x_unit":"B","unit":"ms",
+        "value":[[34_949_999_999_999_999_u64, 3],[34_950_000_000_000_000_u64, 7]]});
+    let raw = scatter["value"].clone();
+    decorate(&mut scatter, &Palette::default(), 260);
+    assert_eq!(
+        scatter["chart_description"],
+        "Copy. 2 points. B: 34.9 PB to 35 PB. ms: 3 to 7."
+    );
+    assert_eq!(scatter["value"], raw);
+    for kind in ["bar", "pie", "radar"] {
+        let mut chart = json!({"kind":kind,"label":"Inputs","unit":"byte",
+            "value":[{"label":"Read 2000","value":1000},{"label":"Write","value":2500},{"label":"Other","value":1500}]});
+        decorate(&mut chart, &Palette::default(), 260);
+        let desc = chart["chart_description"].as_str().unwrap();
+        assert!(
+            desc.contains("Read 2000: 1 kB")
+                && desc.find("Read 2000: 1 kB") < desc.find("Write: 2.5 kB")
+                && desc.find("Write: 2.5 kB") < desc.find("Other: 1.5 kB"),
+            "{desc}"
+        );
+        if kind == "pie" {
+            assert!(desc.contains("Write: 2.5 kB (50%)"));
+        }
+    }
+    let mut graph = json!({"kind":"graph","label":"I/O","unit":"B","value":[-2000, 2500]});
+    decorate(&mut graph, &Palette::default(), 260);
+    assert_eq!(
+        graph["chart_description"],
+        "I/O. 2 samples. Sample: 1 to 2. B: -2 kB to 2.5 kB."
+    );
+    assert!(graph["chart_svg"].as_str().unwrap().contains(">B</text>"));
+}
