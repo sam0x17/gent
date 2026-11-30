@@ -2,7 +2,6 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .toolbar #dashboard-fullscreen { display: grid; place-items: center; padding: 6px; min-width: 34px; flex: none; grid-column: 2; grid-row: 1 }
 .dashboard-fullscreen .toolbar { order: 1; display: flex; justify-content: flex-end; min-height: 0; padding: 0 8px 6px; background: var(--bg); border: 0 }
 .dashboard-fullscreen .toolbar > :not(#dashboard-fullscreen) { display: none }
-.tray.dashboard-fullscreen { padding: 0 }
 .tray.dashboard-fullscreen #tray-grips { display: none }
 #dashboard-content {
   --board-gutter: clamp(10px, 2vw, 16px);
@@ -71,19 +70,33 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   .board-bar { padding-left: 7px }
 }
 
-.tray-bar { flex: none; display: flex; align-items: center; justify-content: space-between; padding: 3px 6px 3px 10px; border-bottom: 1px solid var(--border); background: var(--toolbar) }
-.tray-bar h1 { flex: 1; font-size: 15px; letter-spacing: normal }
-.tray-bar button { display: grid; place-items: center; width: 32px; min-height: 32px; padding: 0; font-size: 20px; line-height: 1; background: transparent; border: 0 }
-.tray #dashboard-content { --board-gutter: 6px }
-.tray .board-list { grid-template-columns: minmax(0, 1fr) }
-.tray .board-list:has(> :nth-child(2)) { grid-auto-rows: min(100cqh, max(12rem, 82cqh)) }
-.tray {
-  --resize-edge: 12px; --resize-corner: 24px;
-  position: relative; padding: var(--resize-edge) var(--resize-edge) var(--resize-corner);
+.tray { position: relative; --resize-edge: 8px; --resize-corner: 16px }
+@media (min-resolution: 2dppx) {
+  .tray { --resize-edge: 12px }
 }
 @media (pointer: coarse) {
-  .tray { --resize-edge: 24px }
+  .tray { --resize-edge: 24px; --resize-corner: 24px }
 }
+.tray-bar {
+  flex: none; display: flex; align-items: center;
+  padding: var(--resize-edge) var(--resize-edge) 5px;
+  border-bottom: 1px solid var(--border); background: var(--toolbar);
+}
+.tray-bar h1 { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 15px; letter-spacing: normal }
+.tray-bar .brand { font-size: 18px; gap: 4px }
+.tray-bar button { flex: none; display: grid; place-items: center; width: 32px; min-height: 32px; padding: 0; font-size: 20px; line-height: 1; background: transparent; border: 0 }
+.tray-bar button:enabled:hover { background: transparent; opacity: .75 }
+.tray-bar button:enabled:active { opacity: .55 }
+.tray-bar button:focus-visible { outline-offset: -2px }
+@media (max-width: 250px) {
+  .tray-bar { align-items: flex-start }
+  /* Keep the controls on the brand line when the section title wraps below. */
+  .tray-bar .brand { min-height: 34px }
+}
+.tray #dashboard-content { --board-gutter: 6px; padding: 10px var(--resize-edge) var(--resize-corner) }
+.tray.dashboard-fullscreen #dashboard-content { padding: 10px var(--board-gutter) var(--board-gutter) }
+.tray .board-list { grid-template-columns: minmax(0, 1fr) }
+.tray .board-list:has(> :nth-child(2)) { grid-auto-rows: min(100cqh, max(12rem, 82cqh)) }
 #tray-grips button {
   position: absolute; display: grid; place-items: center; padding: 0; min-height: 0; border: 0; border-radius: 0;
   color: var(--muted); background: transparent; touch-action: none; user-select: none;
@@ -104,5 +117,5 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 #tray-grips [data-edge^="bottom-"] { bottom: 0; width: var(--resize-corner); height: var(--resize-corner) }
 #tray-grips [data-edge="bottom-left"] { left: 0; cursor: nesw-resize }
 #tray-grips [data-edge="bottom-right"] { right: 0; cursor: nwse-resize }
-#tray-grips svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round }
+#tray-grips svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round }
 #tray-grips [data-edge="bottom-left"] svg { transform: scaleX(-1) }

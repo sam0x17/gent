@@ -305,8 +305,18 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             xid, = wait_for(other, lambda: visible_windows("Tray fixture application"), "other app window")
             subprocess.run(["xdotool", "windowactivate", "--sync", xid], check=True, timeout=5)
             assert subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip() == xid
-            close, _, native = open_panel()
+            close, document, native = open_panel()
             panel_geometry(process, native, areas[0], areas[0].width // 2, areas[0].height // 2)
+            toolbar = pyatspi.findAncestor(close, lambda item: item.getRole() in
+                                          (pyatspi.ROLE_LANDMARK, pyatspi.ROLE_TOOL_BAR))
+            assert toolbar and find(pyatspi.ROLE_HEADING, "Gent Dashboards", root=toolbar, exact=True), \
+                "expected the branded Gent Dashboards heading in the tray toolbar"
+            first_card = find(pyatspi.ROLE_ARTICLE, title, root=document, exact=True)
+            view, bar, card = [item.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                               for item in (document, toolbar, first_card)]
+            assert abs(bar.x - view.x) <= 1 and abs(bar.y - view.y) <= 1 and \
+                abs((bar.x + bar.width) - (view.x + view.width)) <= 1, f"toolbar {bar} vs webview {view}"
+            assert bar.height > 0 and card.y >= bar.y + bar.height, f"first card {card} vs toolbar {bar}"
             pointer_click(close)
             wait_for(process, lambda: not visible_windows(panel_title), "first physical click dismissed header ×")
         finally:

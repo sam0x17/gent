@@ -267,15 +267,26 @@ static void border_pressed(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUS
     gint w = gtk_widget_get_allocated_width(widget), h = gtk_widget_get_allocated_height(widget);
     // Tauri's undecorated WebKitGTK handler consumes the outer resize inset
     // before DOM delivery. Take only that strip during GTK's capture phase.
-    gint inset = MIN(12, 5 * gtk_widget_get_scale_factor(widget));
+    gint scale = gtk_widget_get_scale_factor(widget);
+    gint inset = 5 * scale;
     if (x >= inset && y >= inset && x < w - inset && y < h - inset) return;
+    // Match the tray CSS media queries. WebKitGTK treats a seat with both
+    // mouse and touch capabilities as having a fine primary pointer.
+    GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(widget));
+    GdkSeatCapabilities caps = seat ? gdk_seat_get_capabilities(seat) : GDK_SEAT_CAPABILITY_NONE;
+    gboolean coarse = (caps & GDK_SEAT_CAPABILITY_TOUCH) && !(caps & GDK_SEAT_CAPABILITY_POINTER);
+    gint edge_width = scale >= 2 ? 12 : 8;
+    gint corner = coarse ? 24 : 16;
+    if (coarse) edge_width = 24;
     GdkWindowEdge edge;
-    if (y < 12) edge = GDK_WINDOW_EDGE_NORTH;
-    else if (y >= h - 24) {
-        if (x < 24) edge = GDK_WINDOW_EDGE_SOUTH_WEST;
-        else if (x >= w - 24) edge = GDK_WINDOW_EDGE_SOUTH_EAST;
+    if (y < edge_width) edge = GDK_WINDOW_EDGE_NORTH;
+    else if (y >= h - corner) {
+        if (x < corner) edge = GDK_WINDOW_EDGE_SOUTH_WEST;
+        else if (x >= w - corner) edge = GDK_WINDOW_EDGE_SOUTH_EAST;
         else edge = GDK_WINDOW_EDGE_SOUTH;
-    } else edge = x < inset ? GDK_WINDOW_EDGE_WEST : GDK_WINDOW_EDGE_EAST;
+    } else if (x < edge_width) edge = GDK_WINDOW_EDGE_WEST;
+    else if (x >= w - edge_width) edge = GDK_WINDOW_EDGE_EAST;
+    else return;
     gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
     begin_drag(window, edge, gdk_event_get_device(event), (gint)root_x, (gint)root_y, gdk_event_get_time(event));
 }
