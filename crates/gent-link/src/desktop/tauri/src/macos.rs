@@ -1,7 +1,12 @@
 //! Tauri owns the window and tray. The bundle's native bridge handles Finder's
 //! no-argument launch and acknowledges actual UserNotifications submissions.
 use serde_json::Value;
-use std::{error::Error, ffi::c_void, io, slice, sync::OnceLock};
+use std::{
+    error::Error,
+    ffi::{CStr, c_char, c_void},
+    io, slice,
+    sync::OnceLock,
+};
 use tauri::{
     AppHandle, WebviewWindow,
     tray::{TrayIcon, TrayIconId},
@@ -22,7 +27,11 @@ unsafe extern "C" {
     fn gent_mac_resize_by(window: *mut c_void, dx: i32, dy: i32) -> bool;
     fn gent_mac_initialize(diagnose: bool, reply: extern "C" fn(*const u8, usize));
     fn gent_mac_notify(bytes: *const u8, count: usize);
-    fn gent_mac_protect_webview(view: *mut c_void, ready: extern "C" fn(bool));
+    fn gent_mac_protect_webview(
+        view: *mut c_void,
+        board_size: *const c_char,
+        ready: extern "C" fn(bool),
+    );
 }
 
 pub(super) fn hour_cycle() -> Option<&'static str> {
@@ -144,8 +153,12 @@ fn with_panel(
 }
 
 /// Install the resource filter on the WKWebView supplied by Tauri on the UI thread.
-pub(super) unsafe fn protect_webview(view: *mut c_void, ready: extern "C" fn(bool)) {
-    unsafe { gent_mac_protect_webview(view, ready) };
+pub(super) unsafe fn protect_webview(
+    view: *mut c_void,
+    board_size: &CStr,
+    ready: extern "C" fn(bool),
+) {
+    unsafe { gent_mac_protect_webview(view, board_size.as_ptr(), ready) };
 }
 
 pub(super) fn launch_unmanaged() -> Result<(), Box<dyn Error>> {

@@ -70,6 +70,78 @@ def window_bounds(window):
     return x, y, size.width, size.height
 
 
+SIZING_BOARD = """<!doctype html><html><head><meta charset="utf-8">
+<style>
+body, h1 { margin: 0 }
+#content { height: 760px }
+@media (max-width: 500px) { #content { height: 960px } }
+#more { height: 240px }
+</style></head><body>
+<h1>Second tray content</h1>
+<button id="toggle">Change board height</button>
+<div id="content"></div><div id="more" hidden></div>
+<button id="tail">Board tail</button>
+<script>
+const more = document.getElementById("more");
+document.getElementById("toggle").onclick = () => { more.hidden = !more.hidden; };
+document.getElementById("tail").onclick = event => {
+    const root = document.scrollingElement;
+    event.target.textContent = !scrollY && root.scrollHeight <= innerHeight + 1
+        ? "Reached tail without inner scroll" : "Board has inner scroll";
+};
+</script></body></html>"""
+
+
+def exercise_board_sizes(process, document, window, area, tall_title, short_title):
+    def bounds(item):
+        return item.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+
+    tall, short = [find(pyatspi.ROLE_ARTICLE, name, root=document, exact=True, showing=False)
+                   for name in (tall_title, short_title)]
+    viewport = bounds(document)
+    wait_for(process, lambda: bounds(tall).height > viewport.height and 0 < bounds(short).height < viewport.height / 2,
+             "tall and short boards have independent natural heights", timeout=8)
+    toggle = find(pyatspi.ROLE_PUSH_BUTTON, "Change board height", root=tall, exact=True)
+    original = bounds(tall).height
+    pointer_click(toggle)
+    wait_for(process, lambda: bounds(tall).height >= original + 239, "script expanded the live board", timeout=5)
+    pointer_click(toggle)
+    wait_for(process, lambda: abs(bounds(tall).height - original) <= 1, "script shrank the same board", timeout=5)
+
+    # Cross the authored media breakpoint using the real panel control.
+    grip = find(pyatspi.ROLE_PUSH_BUTTON, "Resize right edge", root=document, exact=True)
+    assert grip.queryComponent().grabFocus()
+    steps = (viewport.width - 400) // 16
+    assert steps > 0
+    subprocess.run(["xdotool", "key", "--repeat", str(steps), "--delay", "55", "Left"], check=True)
+    panel_geometry(process, window, area, viewport.width - 16 * steps, viewport.height)
+    wait_for(process, lambda: bounds(tall).height >= original + 199, "board reflowed in the narrowed panel", timeout=5)
+
+    tail = find(pyatspi.ROLE_PUSH_BUTTON, "Board tail", root=tall, exact=True, showing=False)
+    view = bounds(document)
+    bottom = view.y + view.height
+    start_y = bounds(tall).y
+    assert bounds(tail).y >= bottom and bounds(short).y >= bottom
+    # Start over the authored control. Scrolling the board list moves both cards.
+    hit = bounds(toggle)
+    x, y = hit.x + hit.width // 2, hit.y + hit.height // 2
+    assert view.x <= x < view.x + view.width and view.y <= y < bottom
+    subprocess.run(["xdotool", "mousemove", str(x), str(y)], check=True)
+    for _ in range(40):
+        if bounds(short).y + bounds(short).height <= bottom and bounds(tail).y >= view.y:
+            break
+        subprocess.run(["xdotool", "click", "5"], check=True)
+    assert bounds(tall).y < start_y and bounds(short).y + bounds(short).height <= bottom, \
+        "wheel over the board must bring the next card into the panel"
+    pointer_click(tail)
+    wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Reached tail without inner scroll",
+                                   root=tall, exact=True), "physical click reached the authored tail", timeout=5)
+    next_button = find(pyatspi.ROLE_PUSH_BUTTON, "Fixture board focus", root=short, exact=True)
+    pointer_click(next_button)
+    wait_for(process, lambda: next_button.getState().contains(pyatspi.STATE_FOCUSED),
+             "physical click reached the next board after the wheel scroll", timeout=5)
+
+
 def panel_geometry(process, window, area, width, height):
     """Read the presenter's X11 client bounds after the window manager applies the change."""
     current = None
@@ -405,13 +477,14 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             second.call("gent_register", {"name": "Second tray fixture", "provider": "generic-mcp"})
             second_heading = "Second tray content"
             second.call("gent_dashboard_publish", {"expected_revision": 0, "title": "Second tray board",
-                        "html": f"<h1>{second_heading}</h1>"})
+                        "html": SIZING_BOARD})
             cleanup.callback(second.call, "gent_dashboard_delete", {"expected_revision": 1})
             main_tab = wait_for(process, lambda: find(pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True),
                                 "main dashboard after opening via gear")
             assert main_tab.getState().contains(pyatspi.STATE_SELECTED)
             main_doc = pyatspi.findAncestor(main_tab, lambda node: node.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
-            _, document, _ = open_panel(expected=second_heading)
+            _, document, native = open_panel(expected=second_heading)
+            exercise_board_sizes(process, document, native, areas[0], "Second tray board", title)
             for target in (title, "Second tray board"):
                 header = find(pyatspi.ROLE_HEADING, target, root=document, exact=True, showing=False)
                 card = pyatspi.findAncestor(header, lambda node: node.getRole() == pyatspi.ROLE_ARTICLE)

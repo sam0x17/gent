@@ -2,7 +2,9 @@
 
 ## Publish a dashboard
 
-Each registered chat can publish one dashboard. Open **Dashboard** in Gent Desktop on any participating node. A single board fills the pane. Multiple boards share it and wrap into fewer columns as the window narrows. The page scrolls vertically when the boards need more room. The tab refreshes from the local daemon while open.
+Each registered chat can publish one dashboard. Open **Dashboard** in Gent Desktop on any participating node. Each card fits the height of its content. Scroll through the list to read a long board or reach the next one. The main window fits as many columns as its width allows, and the tray panel uses one column. The tab refreshes from the local daemon while open.
+
+For a board that scrolls entirely with the list, let its sections take their height from their content. A section set to `100vh` followed by a footer always exceeds its frame height, so the footer can require a scroll inside that board. Widgets with their own scroll areas keep that behavior.
 
 Ask a Gent-connected chat to build a dashboard in plain language. For example, “Make a dashboard for this training run. Graph validation loss and show the last saved checkpoint.” To keep it current, tell the same chat, “Update the graph after each evaluation.” The chat publishes the values it observes as it works. Publishing dashboards requires Gent Pro. [Dashboard examples](https://gent.link/dashboards)
 

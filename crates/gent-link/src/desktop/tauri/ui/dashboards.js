@@ -1,5 +1,5 @@
-// Only the shell creates controls that send supervisor requests. Board documents
-// have their own opaque browsing contexts and no message channel into this page.
+// Only shell controls send supervisor requests. An embedded document can report
+// its height for layout through postMessage.
 window.gentDashboards = (() => {
   const { el, button, request, external, addRefreshIcon } = window.gentUI;
   const cards = new Map();
@@ -8,6 +8,18 @@ window.gentDashboards = (() => {
   let shown = false, polling = null, reading = false, stale = false;
   let refreshQueued = false;
   let tray = false;
+
+  window.addEventListener("message", event => {
+    const height = event.data?.gentBoardHeight;
+    if (!event.source || !Number.isSafeInteger(height) || height < 1) return;
+    for (const {frame} of cards.values()) {
+      if (frame?.contentWindow !== event.source) continue;
+      // WebKit stores layout coordinates in signed 26.6 fixed point.
+      const size = Math.min(height, 33554431) + "px";
+      if (frame.style.height !== size) frame.style.height = size;
+      break;
+    }
+  });
 
   function report(text, error = false) {
     feedback.textContent = text || "";
@@ -319,7 +331,6 @@ window.gentDashboards = (() => {
       }
       summary.hidden = !summary.textContent;
       const showExample = !tray && reply.example && !reply.rows.length;
-      list.classList.toggle("all-hidden", !!(showExample && reply.all_hidden));
       renderRows(showExample ? [reply.example] : reply.rows);
     } else if (reply.stale && !stale) {
       stale = true;

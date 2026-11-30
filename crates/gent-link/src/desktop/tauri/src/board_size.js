@@ -1,0 +1,94 @@
+(() => {
+  if (parent === window || parent !== top ||
+      !/^gent-board:\/\/localhost\/[0-9a-f]{32}$/.test(location.href)) return;
+
+  const root = document.documentElement;
+  // At the end of the document a wheel gesture should continue in the host
+  // list. Scrollable widgets within the board keep their authored behavior.
+  root.style.setProperty('overscroll-behavior-y', 'auto', 'important');
+  const range = document.createRange();
+  const sizes = new ResizeObserver(schedule);
+  let body, scheduled = false, contentChanged = false;
+  let lastWidth, lastViewport, lastHeight, lastReport;
+  let viewportContribution = 0;
+
+  function measure() {
+    scheduled = false;
+    if (!document.body) return;
+    if (body !== document.body) {
+      if (body) sizes.unobserve(body);
+      body = document.body;
+      sizes.observe(body);
+    }
+
+    // scrollHeight has a viewport-sized floor. The root border box includes
+    // collapsed margins in standards mode and can shrink below the old height.
+    const viewport = innerHeight, width = innerWidth;
+    const scroll = document.scrollingElement?.scrollHeight || 0;
+    const rootBox = root.getBoundingClientRect();
+    const bodyBox = body.getBoundingClientRect();
+    const style = getComputedStyle(body);
+    const quirksFloor = document.compatMode === 'BackCompat' && rootBox.height <= viewport;
+    let bottom = quirksFloor ? bodyBox.top : rootBox.bottom + (parseFloat(getComputedStyle(root).marginBottom) || 0);
+    // Use top-level boxes. A range across the entire document can include
+    // text hidden by a closed disclosure or an intentionally clipped widget.
+    for (const node of body.childNodes) {
+      if (node.nodeType === Node.ELEMENT_NODE) {
+        const box = node.getBoundingClientRect();
+        if (box.height || box.width) {
+          const margin = quirksFloor ? parseFloat(getComputedStyle(node).marginBottom) || 0 : 0;
+          bottom = Math.max(bottom, box.bottom + margin);
+        }
+      } else if (quirksFloor && node.nodeType === Node.TEXT_NODE) {
+        range.selectNodeContents(node);
+        bottom = Math.max(bottom, range.getBoundingClientRect().bottom);
+      }
+    }
+    if (quirksFloor) {
+      bottom += (parseFloat(style.paddingBottom) || 0) + (parseFloat(style.borderBottomWidth) || 0) +
+        (parseFloat(style.marginBottom) || 0);
+    } else if (body.scrollHeight > body.clientHeight && style.overflowY === 'visible') {
+      bottom = Math.max(bottom, bodyBox.top + body.clientTop + body.scrollHeight);
+    }
+    bottom += scrollY;
+    const height = Math.max(1, Math.ceil(bottom), scroll > viewport ? scroll : 0);
+
+    // With e.g. 100vh plus a footer, increasing the iframe height makes the
+    // document grow again. Discount the observed effect of changing only the
+    // viewport, so later footer edits report their own delta without ratcheting.
+    const heightOnlyResize = width === lastWidth && viewport !== lastViewport;
+    if (heightOnlyResize) {
+      const delta = height - lastHeight;
+      if (!delta) viewportContribution = 0;
+      else if (!contentChanged || delta === viewport - lastViewport) viewportContribution += delta;
+    }
+    const report = Math.max(1, height - viewportContribution);
+    lastWidth = width;
+    lastViewport = viewport;
+    lastHeight = height;
+    contentChanged = false;
+    if (report !== lastReport) {
+      lastReport = report;
+      parent.postMessage({gentBoardHeight: report}, 'tauri://localhost');
+    }
+  }
+
+  function schedule() {
+    if (!scheduled) {
+      scheduled = true;
+      requestAnimationFrame(measure);
+    }
+  }
+
+  function invalidate() {
+    contentChanged = true;
+    schedule();
+  }
+
+  sizes.observe(root);
+  new MutationObserver(invalidate).observe(document, {subtree: true, childList: true, characterData: true, attributes: true});
+  window.addEventListener('resize', schedule);
+  document.addEventListener('load', invalidate, true);
+  document.fonts?.addEventListener('loadingdone', invalidate);
+  measure();
+})();

@@ -314,8 +314,12 @@ public func resizeBy(_ pointer: UnsafeMutableRawPointer, _ dx: Int32, _ dy: Int3
 // Only the application schemes and bundled data assets are needed by the shell.
 // A content rule filters resource loads; it does not disable WebRTC transports.
 @_cdecl("gent_mac_protect_webview")
-public func protectWebView(_ pointer: UnsafeMutableRawPointer, _ ready: @escaping @convention(c) (Bool) -> Void) {
+public func protectWebView(_ pointer: UnsafeMutableRawPointer, _ boardSize: UnsafePointer<CChar>,
+                           _ ready: @escaping @convention(c) (Bool) -> Void) {
     let view = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
+    let content = view.configuration.userContentController
+    content.addUserScript(WKUserScript(source: String(cString: boardSize), injectionTime: .atDocumentEnd,
+                                       forMainFrameOnly: false, in: .world(name: "gent-board-size")))
     let rules = #"""
         [
           {"trigger":{"url-filter":"^https?://"},"action":{"type":"block"}},
@@ -326,7 +330,7 @@ public func protectWebView(_ pointer: UnsafeMutableRawPointer, _ ready: @escapin
     WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "GentDesktopOffline",
                                                             encodedContentRuleList: rules) { list, _ in
         guard let list else { ready(false); return }
-        view.configuration.userContentController.add(list)
+        content.add(list)
         ready(true)
     }
 }

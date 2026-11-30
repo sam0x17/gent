@@ -1,7 +1,15 @@
 //! Wait for the native WebKit filter before handing a private board to a frame.
-use std::{sync::OnceLock, time::Duration};
+use std::{ffi::CStr, sync::OnceLock, time::Duration};
 use tauri::WebviewWindow;
 use tokio::sync::watch;
+
+// Both engines inject at document end so static boards can report their initial
+// layout without relying on a load handler in a script-sandboxed document.
+const BOARD_SIZE: &CStr =
+    match CStr::from_bytes_with_nul(concat!(include_str!("board_size.js"), "\0").as_bytes()) {
+        Ok(script) => script,
+        Err(_) => panic!("board sizing script must contain no NUL bytes"),
+    };
 
 #[derive(Clone, Copy)]
 enum Policy {
@@ -56,17 +64,22 @@ pub(super) fn install(window: &WebviewWindow) -> tauri::Result<()> {
             unsafe extern "C" {
                 fn gent_protect_webkit(
                     view: *mut std::ffi::c_void,
+                    board_size: *const std::ffi::c_char,
                     ready: extern "C" fn(bool, bool),
                 );
             }
             // The native filter retains its content manager for the async compile.
             unsafe {
-                gent_protect_webkit(webview.inner().as_ptr().cast(), installed);
+                gent_protect_webkit(
+                    webview.inner().as_ptr().cast(),
+                    BOARD_SIZE.as_ptr(),
+                    installed,
+                );
             }
         }
         #[cfg(target_os = "macos")]
         unsafe {
-            crate::macos::protect_webview(webview.inner(), installed);
+            crate::macos::protect_webview(webview.inner(), BOARD_SIZE, installed);
         }
     })
 }

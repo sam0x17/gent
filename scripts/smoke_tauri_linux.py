@@ -128,7 +128,7 @@ def boards(process, cli, home, env, publisher, agent):
     summary = wait_for(process, lambda: find(None, "Restore hidden dashboards (1)", exact=True), "restore menu")
     example = wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Example dashboard", exact=True), "example board")
     article = pyatspi.findAncestor(example, lambda item: item.getRole() == pyatspi.ROLE_ARTICLE)
-    article.queryComponent().scrollTo(pyatspi.SCROLL_TOP_EDGE)
+    summary.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     document = pyatspi.findAncestor(summary, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
     viewport = document.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     board = article.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
@@ -140,13 +140,8 @@ def boards(process, cli, home, env, publisher, agent):
     subprocess.run(["xdotool", "key", "Return", "Tab"], check=True)
     choice = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, title + " · " + agent["name"]), "hidden publisher")
     wait_for(process, lambda: choice.getState().contains(pyatspi.STATE_FOCUSED), "keyboard restore choice")
-    # Opening the disclosure adds content below the board. The board keeps its height,
-    # and scrolling back to its heading moves the disclosure out of the viewport.
+    # The disclosure expands below the example, whose height comes from its document.
     assert article.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).height == board.height
-    opened_y = summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y
-    example.queryComponent().scrollTo(pyatspi.SCROLL_TOP_EDGE)
-    wait_for(process, lambda: summary.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).y > opened_y,
-             "Restore scrolled with the board")
     choice.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     subprocess.run(["xdotool", "key", "Return"], check=True)
     wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Second observed result"), "restored document")
