@@ -12,7 +12,7 @@ gi.require_version("GdkX11", "3.0")
 from gi.repository import Gdk, GdkX11
 
 
-def wait_for(process, read, description, timeout=30):
+def wait_for(process, read, description, timeout=30, *, interval=.15):
     until = time.monotonic() + timeout
     while time.monotonic() < until:
         if process.poll() is not None:
@@ -21,7 +21,7 @@ def wait_for(process, read, description, timeout=30):
         if result:
             print("verified", description, flush=True)
             return result
-        time.sleep(.15)
+        time.sleep(interval)
     raise RuntimeError(f"Timed out waiting for {description}")
 
 
@@ -255,10 +255,14 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
         wait_for(process, lambda: not find(pyatspi.ROLE_MENU_ITEM, menu_item, exact=True),
                  "dismissed native tray menu")
 
-    def open_panel(area=areas[0], expected=heading):
+    def map_panel(area):
         tray.activate(area.x + area.width // 2, area.y + 24)
-        window, = wait_for(process, lambda: visible_windows(panel_title), "separate tray window")
+        window, = wait_for(process, lambda: visible_windows(panel_title), "separate tray window", interval=.005)
         assert window != main
+        return window
+
+    def open_panel(area=areas[0], expected=heading):
+        window = map_panel(area)
         close = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True),
                          "tray close button")
         document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
@@ -303,8 +307,28 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
         other = subprocess.Popen(["xmessage", "-title", "Tray fixture application", "-geometry", "180x80", "Fixture"])
         try:
             xid, = wait_for(other, lambda: visible_windows("Tray fixture application"), "other app window")
-            subprocess.run(["xdotool", "windowactivate", "--sync", xid], check=True, timeout=5)
-            assert subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip() == xid
+            def focus_other():
+                subprocess.run(["xdotool", "windowactivate", "--sync", xid, "mousemove", "--window", xid,
+                                "28", "20", "click", "1"], check=True, timeout=5)
+                assert subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip() == xid
+
+            for opening, key in (("cold", "space"), ("warm", "Escape"), ("warm", "space")):
+                focus_other()
+                map_panel(areas[0])
+                # No AX or focus wait between X11 map and the untargeted first key.
+                subprocess.run(["xdotool", "key", key], check=True)
+                wait_for(process, lambda: not visible_windows(panel_title),
+                         f"first {key} dismissed the {opening} panel at map", timeout=5)
+            focus_other()
+            close, document, _ = open_panel()
+            assert close.getState().contains(pyatspi.STATE_FOCUSED), "Close lacked initial keyboard focus"
+            subprocess.run(["xdotool", "key", "Tab"], check=True)
+            wait_for(process, lambda: pyatspi.findDescendant(document, lambda item:
+                     item != close and item.getRole() != pyatspi.ROLE_DOCUMENT_WEB and
+                     item.getState().contains(pyatspi.STATE_FOCUSED)), "Tab moved focus inside the panel")
+            subprocess.run(["xdotool", "key", "Escape"], check=True)
+            wait_for(process, lambda: not visible_windows(panel_title), "Escape dismissed the panel after Tab")
+            focus_other()
             close, document, native = open_panel()
             panel_geometry(process, native, areas[0], areas[0].width // 2, areas[0].height // 2)
             toolbar = pyatspi.findAncestor(close, lambda item: item.getRole() in

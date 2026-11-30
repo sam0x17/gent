@@ -22,7 +22,7 @@
           ], {duration: 120, easing: "ease-out"});
         }
       } else dashboards.refresh();
-      close.focus({preventScroll: true});
+      if (document.activeElement === document.body) close.focus({preventScroll: true});
     }
     snapshot = null;
   }
@@ -83,7 +83,13 @@
       if (shown) dashboards.receive(m);
       // Native sends the opening snapshot before visibility. Never mount a
       // board document (or run its scripts) while the panel is hidden.
-      else if (Array.isArray(m.rows) || m.read_failed) snapshot = m;
+      else if (Array.isArray(m.rows) || m.read_failed) {
+        snapshot = m;
+        if (m.request_id) {
+          close.focus({preventScroll: true});
+          window.gent.showPreparedTray(m.request_id).catch(() => notice("bridge-error", "Could not open the dashboard panel.", true));
+        }
+      }
     }
     if (m?.visible === false) {
       closing = false;

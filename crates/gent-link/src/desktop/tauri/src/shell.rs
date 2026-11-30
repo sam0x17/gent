@@ -195,6 +195,12 @@ pub(crate) fn gent_bridge(
                 .map_err(|_| "Could not change dashboard fullscreen")?;
             Ok(None)
         }
+        "show_prepared_tray" if window.label() == TRAY => {
+            let request =
+                serde_json::from_value(value).map_err(|_| "Invalid dashboard open request")?;
+            crate::popup::show_prepared(&window, request);
+            Ok(None)
+        }
         "close_tray" if window.label() == TRAY => {
             crate::popup::dismiss(window.app_handle());
             Ok(None)

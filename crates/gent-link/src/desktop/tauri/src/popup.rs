@@ -2,7 +2,7 @@
 use crate::{build_window, platform, protocol, shell};
 use serde_json::{Value, json};
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, WebviewWindow};
 use uuid::Uuid;
 
 // The native grip handlers use these values on the Rust/C/Swift boundary.
@@ -23,6 +23,7 @@ enum Phase {
     #[default]
     Closed,
     Opening(Uuid),
+    Preparing(Uuid),
     Open,
 }
 
@@ -31,7 +32,7 @@ pub(super) struct Popup(Mutex<Phase>);
 
 pub(super) fn dismiss(app: &AppHandle) {
     let previous = std::mem::take(&mut *app.state::<Popup>().0.lock().expect("tray state"));
-    if previous == Phase::Open
+    if matches!(previous, Phase::Preparing(_) | Phase::Open)
         && let Some(window) = app.get_webview_window(shell::TRAY)
     {
         crate::dashboard_fullscreen::escape(app, shell::TRAY);
@@ -65,7 +66,7 @@ pub(super) fn activate(app: &AppHandle) {
 enum Action {
     Ignore,
     Menu,
-    Show,
+    Prepare,
     Update,
     Close,
 }
@@ -85,13 +86,13 @@ impl Phase {
                 && value["error"].is_null()
                 && value["read_failed"] != true
             {
-                *self = Phase::Open;
-                Action::Show
+                *self = Phase::Preparing(*pending);
+                Action::Prepare
             } else {
                 *self = Phase::Closed;
                 Action::Menu
             }
-        } else if *self != Phase::Open {
+        } else if !matches!(self, Phase::Preparing(_) | Phase::Open) {
             Action::Ignore
         } else if value["pro_required"] == true
             || value["rows"].as_array().is_some_and(Vec::is_empty)
@@ -101,6 +102,37 @@ impl Phase {
             Action::Update
         }
     }
+
+    fn ready_to_show(&mut self, id: Uuid) -> bool {
+        if *self != Phase::Preparing(id) {
+            return false;
+        }
+        *self = Phase::Open;
+        true
+    }
+}
+
+pub(super) fn show_prepared(window: &WebviewWindow, id: Uuid) {
+    let app = window.app_handle();
+    if !app
+        .state::<Popup>()
+        .0
+        .lock()
+        .expect("tray state")
+        .ready_to_show(id)
+    {
+        return;
+    }
+    // The page has installed its handlers and selected its initial control.
+    // The hidden webview still needs to become the native keyboard responder.
+    if let Err(error) = platform::show_popup(window).and_then(|()| window.as_ref().set_focus()) {
+        eprintln!("Gent Desktop could not show the dashboard panel: {error}");
+        dismiss(app);
+        platform::show_menu(app);
+        return;
+    }
+    app.state::<shell::Shell>()
+        .deliver(window, json!({"visible":true}));
 }
 
 pub(super) fn receive(app: &AppHandle, value: Value) {
@@ -119,22 +151,18 @@ pub(super) fn receive(app: &AppHandle, value: Value) {
                 app.state::<shell::Shell>().deliver(&window, value);
             }
         }
-        Action::Show => {
-            let window = app
+        Action::Prepare => {
+            match app
                 .get_webview_window(shell::TRAY)
                 .map(Ok)
-                .unwrap_or_else(|| build_window(app, shell::TRAY));
-            let result = window.and_then(|w| {
-                platform::show_popup(&w)?;
-                let shell = app.state::<shell::Shell>();
-                shell.deliver(&w, value);
-                shell.deliver(&w, json!({"visible":true}));
-                Ok(())
-            });
-            if let Err(error) = result {
-                eprintln!("Gent Desktop could not show the dashboard panel: {error}");
-                dismiss(app);
-                platform::show_menu(app);
+                .unwrap_or_else(|| build_window(app, shell::TRAY))
+            {
+                Ok(window) => app.state::<shell::Shell>().deliver(&window, value),
+                Err(error) => {
+                    eprintln!("Gent Desktop could not create the dashboard panel: {error}");
+                    dismiss(app);
+                    platform::show_menu(app);
+                }
             }
         }
     }
@@ -155,8 +183,12 @@ mod tests {
         ));
         assert!(matches!(phase.reply(&json!({"rows":[{}]})), Action::Ignore));
         let real = json!({"request_id":current.to_string(),"rows":[{"agent":"publisher"}]});
-        assert!(matches!(phase.reply(&real), Action::Show));
+        assert!(matches!(phase.reply(&real), Action::Prepare));
         assert!(matches!(phase.reply(&real), Action::Ignore));
+        assert!(!phase.ready_to_show(old));
+        assert!(phase.ready_to_show(current));
+        assert!(!phase.ready_to_show(current));
+        assert!(!Phase::Closed.ready_to_show(current));
         assert!(matches!(
             phase.reply(&json!({"unchanged":true})),
             Action::Update
