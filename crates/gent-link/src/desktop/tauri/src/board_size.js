@@ -73,6 +73,10 @@
     // document grow again. Discount the observed effect of changing only the
     // viewport, so later footer edits report their own delta without ratcheting.
     const heightOnlyResize = width === lastWidth && viewport !== lastViewport;
+    // An inverse vh layout can leave spare space. Refit it when a disclosure
+    // changes the content independently of the frame.
+    if (!heightOnlyResize && viewportContribution < 0 && height !== lastHeight &&
+        (interactionChanged || contentChanged)) viewportContribution = 0;
     if (heightOnlyResize) {
       const delta = height - lastHeight;
       const viewportDelta = viewport - lastViewport;
@@ -84,7 +88,10 @@
         ? naturalBottom - lastNaturalBottom : delta;
       const converging = height > visibleHeight && delta > 0 && (delta < viewportDelta ||
         (delta === viewportDelta && contentDelta > 0 && viewportDelta - contentDelta > 2 / 64));
-      if (!delta || converging || (interactionChanged && delta !== viewportDelta)) viewportContribution = 0;
+      // If shrinking the frame made the document taller, return to the side
+      // that fits it before suppressing further resize feedback.
+      const shrinkClipped = viewportDelta < 0 && delta > 0 && height > visibleHeight;
+      if (!delta || converging || shrinkClipped || (interactionChanged && delta !== viewportDelta)) viewportContribution = 0;
       else if (!contentChanged || delta === viewportDelta) viewportContribution += delta;
     }
     let report = Math.max(1, height - viewportContribution + scrollbarHeight);
