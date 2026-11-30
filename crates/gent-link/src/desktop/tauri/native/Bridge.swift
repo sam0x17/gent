@@ -37,6 +37,8 @@ private weak var trayControl: TrayControl?
 
 private final class TrayControl: NSView {
     weak var popup: NSWindow?
+    private weak var sizedPanel: NSWindow?
+    private var preferredSize = NSSize.zero
     let click: TrayClick
     let dismiss: TrayDismiss
     var localMonitor: Any?
@@ -108,8 +110,14 @@ private final class TrayControl: NSView {
         let anchor = statusWindow.convertToScreen(convert(bounds, to: nil))
         let visible = screen.visibleFrame
         let top = min(visible.maxY, anchor.minY)
-        let width = min(panel.frame.width, visible.width)
-        let height = min(panel.frame.height, top - visible.minY)
+        // A reusable panel can move from a small display back to a larger one.
+        // Clamp its original Tauri size independently on each presentation.
+        if sizedPanel !== panel {
+            preferredSize = panel.frame.size
+            sizedPanel = panel
+        }
+        let width = min(preferredSize.width, visible.width)
+        let height = min(preferredSize.height, top - visible.minY)
         guard width > 0, height > 0 else { return false }
         let x = max(visible.minX, min(floor(anchor.midX - width / 2), visible.maxX - width))
         panel.level = .floating
