@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the installed Linux launcher and WebKit accessibility tree in a private D-Bus session."""
-from contextlib import ExitStack
+from contextlib import closing, ExitStack
 import argparse
 import json
 import os
@@ -14,7 +14,7 @@ import tempfile
 import pyatspi
 
 from desktop_directory_fixture import exercise_nodes, exercise_chats
-from desktop_webkit_fixture import click, exercise_tray_dashboard, find, wait_for
+from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
 from desktop_tray_fixture import TrayHost
 from mcp_client import Client
@@ -216,9 +216,9 @@ def run(binary, presenter, scratch, state):
         publisher = Client([*cli, "mcp", "serve", "--binding", home / "publisher.key"])
         cleanup.callback(publisher.close)
         agent = publisher.call("gent_register", {"name":"WebKit fixture", "provider":"generic-mcp"})[0]["agent"]
-        tray = TrayHost(home / "desktop.sock")
-        cleanup.callback(tray.close)
-        exercise(cli, home, env, publisher, agent, [created["node"], remote, hosted], tray)
+        with closing(TrayHost(home / "desktop.sock")) as tray:
+            sizes = exercise(cli, home, env, publisher, agent, [created["node"], remote, hosted], tray)
+        restart_desktop(cli, home, env, sizes)
         assert daemon.poll() is None, "quitting Desktop stopped the daemon"
 
 
@@ -232,11 +232,34 @@ def stop(process):
             process.wait()
 
 
+def restart_desktop(cli, home, env, sizes):
+    heading = "Board after Desktop restart"
+    # A new publisher has no hidden-board preference from the previous run.
+    with ExitStack() as cleanup:
+        publisher = Client([*cli, "mcp", "serve", "--binding", home / "restart-board.key"])
+        cleanup.callback(publisher.close)
+        publisher.call("gent_register", {"name": "Restart fixture", "provider": "generic-mcp"})
+        publisher.call("gent_dashboard_publish", {"expected_revision": 0, "title": heading,
+                       "html": f"<h1>{heading}</h1><button>Fixture board focus</button>"})
+        cleanup.callback(publisher.call, "gent_dashboard_delete", {"expected_revision": 1})
+        tray = cleanup.enter_context(closing(TrayHost(home / "desktop.sock")))
+        process = subprocess.Popen([*cli, "desktop"], env=env)
+        cleanup.callback(stop, process)
+        wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, exact=True), "restarted Desktop shows board")
+        menu = tray.menu("Daemon running", lambda check, msg: wait_for(process, check, msg))
+        check_restarted_tray(process, tray, heading, sizes)
+        menu("Quit Gent Desktop")
+        assert process.wait(timeout=10) == 0
+    stored = json.loads((home / "desktop-tray-sizes.json").read_text())
+    assert sorted(stored.values()) == sorted(list(size) for size in sizes), (stored, sizes)
+    print("PASS tray sizes after full Desktop restart and fullscreen", sizes, flush=True)
+
+
 def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
         boards(process, cli, home, env, publisher, agent)
-        exercise_tray_dashboard(process, tray, publisher, cli, home)
+        sizes = exercise_tray_dashboard(process, tray, publisher, cli, home)
         click(process, pyatspi.ROLE_PAGE_TAB, "Status")
         exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
@@ -302,6 +325,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
     finally:
         stop(process)
     print("PASS Tauri/WebKit publish, refresh to publisher, new revision, hide/restore, delete, node rename, settings, reopen and quit")
+    return sizes
 
 
 if __name__ == "__main__":

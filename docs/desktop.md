@@ -20,7 +20,7 @@ Click the Gent menu-bar icon on macOS or the tray icon on Linux to open a compac
 
 By default, the panel opens at 50% of the available work area’s width and 50% of its height. On macOS and X11, it opens in the top-right corner of that area. On plain Wayland, the compositor can choose a different position.
 
-Drag a resize grip on any of the four edges or either bottom corner. Gent remembers the panel’s width and height separately for each display. When you reopen it on the same display during the current Gent Desktop session, it uses the size you chose there.
+Drag a resize grip on any of the four edges or either bottom corner. Gent remembers the width and height you chose for each display, including after you quit or update the app. If the usable screen area shrinks, the panel fits the available space and returns to your chosen size when space permits.
 
 On a card in the compact panel, click the circular arrow to request an update, choose a publisher action, or click **×** to hide that board. In the panel header, the gear opens the full Gent Desktop window, and a single click on **×** closes the panel. Outside fullscreen, you can also dismiss the panel by clicking outside it or pressing **Escape**.
 

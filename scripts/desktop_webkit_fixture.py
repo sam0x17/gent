@@ -302,11 +302,10 @@ def resize_panel(process, window, area, document):
 
 
 @contextmanager
-def panel_workarea(process, display):
+def panel_workarea(process, display, height=40):
     """Give the single-monitor CI desktop a real reserved area, including during fullscreen."""
     monitor = display.get_monitor(0).get_geometry()
     assert display.get_n_monitors() == 1 and (monitor.x, monitor.y) == (0, 0)
-    height = 40
     attrs = Gdk.WindowAttr()
     attrs.window_type = Gdk.WindowType.TOPLEVEL
     attrs.wclass = Gdk.WindowWindowClass.INPUT_OUTPUT
@@ -345,11 +344,49 @@ def panel_workarea(process, display):
 
 
 def exercise_tray_dashboard(process, tray, publisher, cli, home, *, workareas=None):
+    display = Gdk.Display.get_default()
+    if workareas is None and display.get_n_monitors() == 1:
+        with panel_workarea(process, display) as areas:
+            return exercise_panel(process, tray, publisher, cli, home, areas)
     if workareas is None:
-        with panel_workarea(process, Gdk.Display.get_default()) as areas:
-            exercise_panel(process, tray, publisher, cli, home, areas)
-    else:
-        exercise_panel(process, tray, publisher, cli, home, workareas)
+        workareas = [display.get_monitor(i).get_workarea() for i in range(display.get_n_monitors())]
+    return exercise_panel(process, tray, publisher, cli, home, workareas)
+
+
+def mapped_panel(process, tray, area):
+    tray.activate(area.x + area.width // 2, area.y + 24)
+    xid, = wait_for(process, lambda: visible_windows("Gent Dashboards"), "separate tray window", interval=.005)
+    return xid
+
+
+def panel_content(process, xid, heading):
+    close = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True),
+                     "tray close button")
+    document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+    wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, root=document, exact=True),
+             "authored dashboard in the tray window")
+    native = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), int(xid))
+    return close, document, native
+
+
+def check_restarted_tray(process, tray, heading, sizes):
+    display = Gdk.Display.get_default()
+    if display.get_n_monitors() == 1:
+        monitor = display.get_monitor(0).get_geometry()
+        width, height = sizes[0]
+        # First open on a smaller work area. The clamp must leave the preference intact.
+        with panel_workarea(process, display, monitor.height - height + 32) as (area,):
+            close, _, native = panel_content(process, mapped_panel(process, tray, area), heading)
+            panel_geometry(process, native, area, width, area.height)
+            pointer_click(close)
+            wait_for(process, lambda: not visible_windows("Gent Dashboards"), "closed clamped panel")
+        wait_for(process, lambda: display.get_monitor(0).get_workarea().height == monitor.height,
+                 "normal work area restored")
+    for i, (width, height) in enumerate(sizes):
+        area = display.get_monitor(i).get_workarea()
+        _, document, native = panel_content(process, mapped_panel(process, tray, area), heading)
+        panel_geometry(process, native, area, width, height)
+        exercise_fullscreen(process, native, document, heading, mini=True)
 
 
 def exercise_panel(process, tray, publisher, cli, home, areas):
@@ -370,24 +407,14 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
         wait_for(process, lambda: not find(pyatspi.ROLE_MENU_ITEM, menu_item, exact=True),
                  "dismissed native tray menu")
 
-    def map_panel(area):
-        tray.activate(area.x + area.width // 2, area.y + 24)
-        window, = wait_for(process, lambda: visible_windows(panel_title), "separate tray window", interval=.005)
-        assert window != main
-        return window
-
     def open_panel(area=areas[0], expected=heading):
-        window = map_panel(area)
-        close = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True),
-                         "tray close button")
-        document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
-        wait_for(process, lambda: find(pyatspi.ROLE_HEADING, expected, root=document, exact=True),
-                 "authored dashboard in the tray window")
+        window = mapped_panel(process, tray, area)
+        assert window != main
+        close, document, native = panel_content(process, window, expected)
         assert not find(pyatspi.ROLE_PAGE_TAB_LIST, "", root=document, showing=False)
         assert find(pyatspi.ROLE_PUSH_BUTTON, "Hide dashboard", root=document, exact=True)
         assert not find(pyatspi.ROLE_HEADING, "Example dashboard", root=document, showing=False)
         assert not find(pyatspi.ROLE_MENU_ITEM, menu_item, exact=True)
-        native = GdkX11.X11Window.foreign_new_for_display(display, int(window))
         return close, document, native
 
     state = publisher.call("gent_dashboard_get")[0]
@@ -429,7 +456,7 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
 
             for opening, key in (("cold", "space"), ("warm", "Escape"), ("warm", "space")):
                 focus_other()
-                map_panel(areas[0])
+                mapped_panel(process, tray, areas[0])
                 # No AX or focus wait between X11 map and the untargeted first key.
                 subprocess.run(["xdotool", "key", key], check=True)
                 wait_for(process, lambda: not visible_windows(panel_title),
@@ -528,6 +555,9 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             main_doc = pyatspi.findAncestor(main_tab, lambda node: node.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
             _, document, native = open_panel(expected=second_heading)
             exercise_board_sizes(process, document, native, areas[0], "Second tray board", title)
+            sizes = [window_bounds(native)[2:]]
+            if len(areas) > 1:
+                sizes.append((second_width, second_height + 16))
             for target in (title, "Second tray board"):
                 header = find(pyatspi.ROLE_HEADING, target, root=document, exact=True, showing=False)
                 card = pyatspi.findAncestor(header, lambda node: node.getRole() == pyatspi.ROLE_ARTICLE)
@@ -546,3 +576,4 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             open_menu(tray.activate, "primary activation menu with every board hidden")
     finally:
         publisher.call("gent_dashboard_delete", {"expected_revision": reply["revision"]})
+    return sizes

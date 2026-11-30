@@ -1,5 +1,7 @@
 #pragma once
 #include <gtk/gtk.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 void gent_sni_start(GdkPixbuf *icon, void (*primary)(void), void (*dismiss)(void));
 void gent_tray_legacy_visible(gboolean visible);
@@ -7,4 +9,7 @@ void gent_tray_anchor(gint x, gint y);
 void gent_tray_open_menu(void);
 gboolean gent_tray_wayland(void);
 GdkRectangle gent_dashboard_workarea(GdkMonitor *monitor);
+char *gent_dashboard_output_key(GdkMonitor *monitor);
+bool gent_tray_size_read(const char *display, int32_t *width, int32_t *height);
+void gent_tray_size_save(const char *display, int32_t width, int32_t height);
 void gent_dashboard_present(GtkWindow *window, GdkMonitor *monitor);

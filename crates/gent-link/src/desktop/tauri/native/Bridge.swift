@@ -31,6 +31,10 @@ public func hourCycle() -> Int32 {
 public typealias TrayClick = @convention(c) (Bool) -> Void
 public typealias TrayDismiss = @convention(c) () -> Void
 
+public typealias TraySizeRead = @convention(c) (UnsafePointer<CChar>, UnsafeMutablePointer<Int32>,
+                                               UnsafeMutablePointer<Int32>) -> Bool
+public typealias TraySizeSave = @convention(c) (UnsafePointer<CChar>, Int32, Int32) -> Void
+
 // The button owns this view. Tauri's tray also has a mouse target on the
 // button; handle presses above it so each press reaches exactly one action.
 private weak var trayControl: TrayControl?
@@ -38,6 +42,11 @@ private weak var trayControl: TrayControl?
 private extension NSScreen {
     var trayDisplayID: CGDirectDisplayID? {
         (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value
+    }
+
+    var trayDisplayKey: String? {
+        guard let id = trayDisplayID, let uuid = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue() else { return nil }
+        return (CFUUIDCreateString(nil, uuid) as String).lowercased()
     }
 }
 
@@ -49,31 +58,40 @@ private enum ResizeEdge: Int32 {
 private final class TrayControl: NSView {
     weak var popup: NSWindow?
     private var clickedDisplay: CGDirectDisplayID?
-    private var sizes: [CGDirectDisplayID: NSSize] = [:]
+    // A screen without a stable UUID can still remember a size for this session.
+    private var sessionSizes: [CGDirectDisplayID: NSSize] = [:]
     private var pressPoint: NSPoint?
-    private var resizeDrag: (edge: ResizeEdge, size: NSSize)?
+    private var resizeDrag: (edge: ResizeEdge, size: NSSize, screen: NSScreen, key: String?, latest: NSSize?)?
     private var dockedLevel: NSWindow.Level?
     private var changingFullscreen = false
     let click: TrayClick
     let dismiss: TrayDismiss
+    let readTraySize: TraySizeRead
+    let saveTraySize: TraySizeSave
     var localMonitor: Any?
     var globalMonitor: Any?
 
-    init(button: NSStatusBarButton, click: @escaping TrayClick, dismiss: @escaping TrayDismiss) {
+    init(button: NSStatusBarButton, click: @escaping TrayClick, dismiss: @escaping TrayDismiss,
+         read: @escaping TraySizeRead, save: @escaping TraySizeSave) {
         self.click = click
         self.dismiss = dismiss
+        self.readTraySize = read
+        self.saveTraySize = save
         super.init(frame: button.bounds)
         autoresizingMask = [.width, .height]
         setAccessibilityElement(false)
         button.addSubview(self, positioned: .above, relativeTo: nil)
         button.target = self
         button.action = #selector(activate)
+        NotificationCenter.default.addObserver(self, selector: #selector(willTerminate(_:)),
+                                               name: NSApplication.willTerminateNotification, object: nil)
     }
 
     required init?(coder: NSCoder) { nil }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func activate() {
+        finishResize()
         clickedDisplay = window?.screen?.trayDisplayID
         watchForDismissal()
         click(false)
@@ -100,8 +118,7 @@ private final class TrayControl: NSView {
             case .leftMouseDragged, .leftMouseUp:
                 self.drag(to: NSEvent.mouseLocation)
                 if event.type == .leftMouseUp {
-                    self.pressPoint = nil
-                    self.resizeDrag = nil
+                    self.finishResize()
                 }
             default:
                 if let target = event.window, target === self.popup {
@@ -127,6 +144,7 @@ private final class TrayControl: NSView {
     }
 
     func stopWatching() {
+        finishResize()
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
         localMonitor = nil
@@ -135,8 +153,6 @@ private final class TrayControl: NSView {
         NotificationCenter.default.removeObserver(self, name: NSApplication.didChangeScreenParametersNotification, object: nil)
         restoreLevel()
         popup = nil
-        pressPoint = nil
-        resizeDrag = nil
         clickedDisplay = nil
     }
 
@@ -160,10 +176,40 @@ private final class TrayControl: NSView {
             return
         }
         let area = screen.visibleFrame
-        let size = screen.trayDisplayID.flatMap { sizes[$0] }
+        let size = savedSize(on: screen, key: screen.trayDisplayKey)
             ?? NSSize(width: (area.width / 2).rounded(), height: (area.height / 2).rounded())
         place(panel, on: screen, size: size)
     }
+
+    private func savedSize(on screen: NSScreen, key: String?) -> NSSize? {
+        guard let key else { return screen.trayDisplayID.flatMap { sessionSizes[$0] } }
+        var width: Int32 = 0, height: Int32 = 0
+        guard readTraySize(key, &width, &height) else { return nil }
+        return NSSize(width: Int(width), height: Int(height))
+    }
+
+    private func saveResize(from start: NSSize, to size: NSSize, on screen: NSScreen, key: String?) {
+        guard size != start else { return }
+        // Keep the preferred extent of an untouched axis even if its visible frame was clipped.
+        let previous = savedSize(on: screen, key: key) ?? start
+        let preferred = NSSize(width: size.width == start.width ? previous.width : size.width,
+                               height: size.height == start.height ? previous.height : size.height)
+        if let key {
+            saveTraySize(key, Int32(preferred.width), Int32(preferred.height))
+        } else if let id = screen.trayDisplayID {
+            sessionSizes[id] = preferred
+        }
+    }
+
+    private func finishResize() {
+        if let drag = resizeDrag, let size = drag.latest {
+            saveResize(from: drag.size, to: size, on: drag.screen, key: drag.key)
+        }
+        pressPoint = nil
+        resizeDrag = nil
+    }
+
+    @objc private func willTerminate(_ note: Notification) { finishResize() }
 
     private func restoreLevel() {
         if let previous = dockedLevel {
@@ -176,8 +222,7 @@ private final class TrayControl: NSView {
         if !enabled && dockedLevel == nil { return true }
         guard popup === panel, let screen = selectedScreen, !enabled || panel.isVisible else { return false }
         if enabled == (dockedLevel != nil) { return true }
-        pressPoint = nil
-        resizeDrag = nil
+        finishResize()
         changingFullscreen = true
         defer { changingFullscreen = false }
         if enabled {
@@ -192,16 +237,17 @@ private final class TrayControl: NSView {
         return true
     }
 
-    private func resize(_ panel: NSWindow, on screen: NSScreen, to requested: NSSize) {
+    private func resize(_ panel: NSWindow, on screen: NSScreen, to requested: NSSize) -> NSSize? {
         let area = screen.visibleFrame
         let size = NSSize(width: min(area.width, max(240, requested.width.rounded())),
                           height: min(area.height, max(160, requested.height.rounded())))
-        if let id = screen.trayDisplayID { sizes[id] = size }
+        guard size != panel.frame.size else { return nil }
         place(panel, on: screen, size: size)
+        return size
     }
 
     private func drag(to point: NSPoint) {
-        guard let panel = popup, let screen = selectedScreen, let press = pressPoint, let drag = resizeDrag,
+        guard let panel = popup, let press = pressPoint, let drag = resizeDrag,
               point != press || panel.frame.size != drag.size else { return }
         let dx = point.x - press.x, dy = point.y - press.y   // AppKit y increases upwards.
         var size = drag.size
@@ -217,14 +263,14 @@ private final class TrayControl: NSView {
             size.width += dx
             size.height -= dy
         }
-        resize(panel, on: screen, to: size)
+        if let size = resize(panel, on: drag.screen, to: size) { resizeDrag?.latest = size }
     }
 
     func startResize(_ panel: NSWindow, edge: ResizeEdge) -> Bool {
         guard popup === panel, panel.isVisible, dockedLevel == nil else { return false }
         // A quick click can finish before the bridge call arrives. Keep its size.
-        if NSEvent.pressedMouseButtons & 1 != 0, pressPoint != nil {
-            resizeDrag = (edge, panel.frame.size)
+        if NSEvent.pressedMouseButtons & 1 != 0, pressPoint != nil, let screen = selectedScreen {
+            resizeDrag = (edge, panel.frame.size, screen, screen.trayDisplayKey, nil)
             drag(to: NSEvent.mouseLocation)
         }
         return true
@@ -232,14 +278,16 @@ private final class TrayControl: NSView {
 
     func resizeBy(_ panel: NSWindow, dx: Int32, dy: Int32) -> Bool {
         guard popup === panel, panel.isVisible, dockedLevel == nil, let screen = selectedScreen else { return false }
+        finishResize()
         let size = panel.frame.size
-        resize(panel, on: screen, to: NSSize(width: size.width + CGFloat(dx), height: size.height + CGFloat(dy)))
+        if let resized = resize(panel, on: screen, to: NSSize(width: size.width + CGFloat(dx), height: size.height + CGFloat(dy))) {
+            saveResize(from: size, to: resized, on: screen, key: screen.trayDisplayKey)
+        }
         return true
     }
 
     @objc private func screensChanged(_ note: Notification) {
-        pressPoint = nil
-        resizeDrag = nil
+        finishResize()
         if let panel = popup, let screen = selectedScreen { layout(panel, on: screen) }
     }
 
@@ -272,13 +320,14 @@ private final class TrayControl: NSView {
 }
 
 @_cdecl("gent_mac_install_tray")
-public func installTray(_ pointer: UnsafeRawPointer, _ click: @escaping TrayClick, _ dismiss: @escaping TrayDismiss) -> Bool {
+public func installTray(_ pointer: UnsafeRawPointer, _ click: @escaping TrayClick, _ dismiss: @escaping TrayDismiss,
+                        _ read: @escaping TraySizeRead, _ save: @escaping TraySizeSave) -> Bool {
     let item = Unmanaged<NSStatusItem>.fromOpaque(pointer).takeUnretainedValue()
     item.length = NSStatusItem.squareLength
     guard let button = item.button, let image = button.image else { return false }
     image.size = NSSize(width: 20, height: 20)
     button.image = image
-    let control = TrayControl(button: button, click: click, dismiss: dismiss)
+    let control = TrayControl(button: button, click: click, dismiss: dismiss, read: read, save: save)
     trayControl = control
     return true
 }

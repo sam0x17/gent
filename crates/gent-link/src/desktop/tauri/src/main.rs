@@ -14,6 +14,7 @@ mod macos;
 mod protection;
 mod protocol;
 mod shell;
+mod tray_sizes;
 
 use board::Boards;
 use serde_json::{Value, json};
@@ -85,7 +86,11 @@ fn menu_action(app: &AppHandle, id: &str) {
     }
 }
 
-fn receive(app: &AppHandle, value: Value) {
+fn receive(app: &AppHandle, mut value: Value) {
+    if let Some(sizes) = value.get_mut("tray_sizes") {
+        tray_sizes::restore(sizes.take());
+        return;
+    }
     if value["visibility_changed"] == true {
         if value["page"] == "dashboard" {
             popup::visibility_changed(app);

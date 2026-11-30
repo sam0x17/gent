@@ -37,6 +37,7 @@ pub(crate) mod notification_delivery;
 mod pages;
 mod release_channel;
 mod stats;
+mod tray_sizes;
 #[cfg(target_os = "linux")]
 pub(crate) use login::label as desktop_entry_id;
 pub(crate) use login::{installed, migrate, previously_configured, removed};
@@ -239,6 +240,11 @@ async fn supervise(
         let events = BufReader::new(child.stdout.take().unwrap()).lines();
         (child, input, events)
     };
+    match tray_sizes::initial(home) {
+        Ok(Some(saved)) => input.write_all(&saved).await?,
+        Ok(None) => (),
+        Err(error) => eprintln!("Gent Desktop could not load dashboard window sizes: {error}"),
+    }
     let mut pages = pages::Pages::default();
     let mut about = about::Cache::default();
     let mut about_jobs = tokio::task::JoinSet::new();
@@ -258,9 +264,6 @@ async fn supervise(
         #[cfg(not(target_os = "macos"))]
         let next_banner = std::future::pending();
         let message = tokio::select! {
-            // macOS kqueue can miss the last writer closing a named FIFO.
-            // open -W also wakes us when the GUI quits without another message.
-            _ = child.wait() => break,
             banner = next_banner => banner,
             _=&mut watch=>anyhow::bail!("account notification watch stopped"),
             Some(result) = jobs.join_next() => result?,
@@ -276,11 +279,25 @@ async fn supervise(
                 b"quit" => json!({"quit":true}),
                 _ => continue,
             },
-            line = events.next_line() => {
+            line = async {
+                // Drain a resize committed just before Quit. On macOS, open -W also
+                // wakes us when kqueue misses the last writer closing the FIFO.
+                tokio::select! {
+                    biased;
+                    line = events.next_line() => line,
+                    _ = child.wait() => Ok(None),
+                }
+            } => {
                 let Some(line) = line? else { break };
                 #[cfg(target_os = "macos")]
                 if deliveries.receive(&line) { continue; }
                 if line.starts_with('{') {
+                    if let Ok(request) = serde_json::from_str::<tray_sizes::Request>(&line) {
+                        if let Err(error) = request.save(home) {
+                            eprintln!("Gent Desktop could not save the dashboard window size: {error}");
+                        }
+                        continue;
+                    }
                     if let Ok(request) = serde_json::from_str::<stats::Request>(&line) {
                         // A live refresh may wait for peer reports. Keep daemon controls responsive.
                         if stats_jobs.is_empty() {

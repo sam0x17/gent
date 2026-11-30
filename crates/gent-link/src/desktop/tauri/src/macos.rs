@@ -19,6 +19,8 @@ unsafe extern "C" {
         item: *const c_void,
         click: extern "C" fn(bool),
         dismiss: extern "C" fn(),
+        read: unsafe extern "C" fn(*const c_char, *mut i32, *mut i32) -> bool,
+        save: unsafe extern "C" fn(*const c_char, i32, i32),
     ) -> bool;
     fn gent_mac_end_tray_tracking();
     fn gent_mac_show_popup(window: *mut c_void) -> bool;
@@ -65,7 +67,15 @@ pub(super) fn install_tray(app: &tauri::App, tray: &TrayIcon) -> tauri::Result<(
     let installed = tray.with_inner_tray_icon(|tray| {
         tray.ns_status_item().is_some_and(|item| {
             // Tauri owns the status item and runs this closure on the AppKit thread.
-            unsafe { gent_mac_install_tray(std::ptr::from_ref(&*item).cast(), click, dismiss) }
+            unsafe {
+                gent_mac_install_tray(
+                    std::ptr::from_ref(&*item).cast(),
+                    click,
+                    dismiss,
+                    crate::tray_sizes::gent_tray_size_read,
+                    crate::tray_sizes::gent_tray_size_save,
+                )
+            }
         })
     })?;
     if !installed {

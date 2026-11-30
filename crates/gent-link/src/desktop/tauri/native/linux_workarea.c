@@ -3,6 +3,30 @@
 #include "linux_tray.h"
 #include <gdk/gdkx.h>
 
+char *gent_dashboard_output_key(GdkMonitor *monitor) {
+    GdkDisplay *display = gdk_monitor_get_display(monitor);
+    const char *backend = GDK_IS_X11_DISPLAY(display) ? "x11" : "wayland";
+    const char *model = gdk_monitor_get_model(monitor);
+    const char *make = gdk_monitor_get_manufacturer(monitor);
+    gint matches = 0;
+    for (gint i = 0; i < gdk_display_get_n_monitors(display); ++i) {
+        GdkMonitor *other = gdk_display_get_monitor(display, i);
+        if (other == monitor) {
+            // GTK3 exposes the XRandR or xdg-output connector via GdkScreen.
+            G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+            g_autofree char *plug = gdk_screen_get_monitor_plug_name(gdk_display_get_default_screen(display), i);
+            G_GNUC_END_IGNORE_DEPRECATIONS
+            if (plug && *plug) return g_strdup_printf("%s:%s", backend, plug);
+        }
+        if (!g_strcmp0(model, gdk_monitor_get_model(other)) &&
+            !g_strcmp0(make, gdk_monitor_get_manufacturer(other))) ++matches;
+    }
+    if (!model || !*model || matches != 1) return NULL;
+    g_autofree char *vendor = g_uri_escape_string(make ? make : "", NULL, FALSE);
+    g_autofree char *product = g_uri_escape_string(model, NULL, FALSE);
+    return g_strdup_printf("%s-model:%s/%s", backend, vendor, product);
+}
+
 static gboolean cardinals(GdkWindow *window, const char *name, gulong *out, guint count) {
     g_autofree guchar *data = NULL;
     gint format = 0, length = 0;

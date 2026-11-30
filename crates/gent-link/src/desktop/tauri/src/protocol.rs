@@ -28,7 +28,7 @@ pub(crate) fn send(value: &Value) -> Result<(), &'static str> {
         Value::Object(_)
             if value["op"]
                 .as_str()
-                .is_some_and(|op| !op.starts_with("notification_")) =>
+                .is_some_and(|op| !op.starts_with("notification_") && op != "save_tray_size") =>
         {
             write(value)
         }
