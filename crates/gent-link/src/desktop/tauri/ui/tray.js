@@ -46,7 +46,7 @@
   const steps = {ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16]};
   for (const grip of byId("tray-grips").querySelectorAll("button")) {
     const edge = grip.dataset.edge;
-    const horizontal = edge.includes("left") ? -1 : edge.includes("right") ? 1 : 0;
+    const horizontal = edge.includes("left") ? -1 : 0;
     const vertical = edge === "top" ? -1 : edge.includes("bottom") ? 1 : 0;
     const shortcuts = Object.keys(steps).filter(key => steps[key][0] ? horizontal : vertical);
     grip.setAttribute("aria-keyshortcuts", shortcuts.join(" "));

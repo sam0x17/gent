@@ -12,4 +12,4 @@ GdkRectangle gent_dashboard_workarea(GdkMonitor *monitor);
 char *gent_dashboard_output_key(GdkMonitor *monitor);
 bool gent_tray_size_read(const char *display, int32_t *width, int32_t *height);
 void gent_tray_size_save(const char *display, int32_t width, int32_t height);
-void gent_dashboard_present(GtkWindow *window, GdkMonitor *monitor);
+void gent_dashboard_present(GtkWidget *webview, GdkMonitor *monitor);

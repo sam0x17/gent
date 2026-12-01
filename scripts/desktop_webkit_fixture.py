@@ -152,13 +152,13 @@ def exercise_board_sizes(process, document, window, area, tall_title, short_titl
              "CSS focus expansion fitted during the iframe shrink", timeout=5)
 
     # Cross the authored media breakpoint using the real panel control.
-    grip = find(pyatspi.ROLE_PUSH_BUTTON, "Resize right edge", root=document, exact=True)
+    grip = find(pyatspi.ROLE_PUSH_BUTTON, "Resize left edge", root=document, exact=True)
     assert grip.queryComponent().grabFocus()
     wait_for(process, lambda: abs(bounds(tall).height - original) <= 1,
              "blur restored the original board height", timeout=5)
     steps = (viewport.width - 400) // 16
     assert steps > 0
-    subprocess.run(["xdotool", "key", "--repeat", str(steps), "--delay", "55", "Left"], check=True)
+    subprocess.run(["xdotool", "key", "--repeat", str(steps), "--delay", "55", "Right"], check=True)
     panel_geometry(process, window, area, viewport.width - 16 * steps, viewport.height)
     wait_for(process, lambda: bounds(tall).height >= original + 199, "board reflowed in the narrowed panel", timeout=5)
 
@@ -170,8 +170,8 @@ def exercise_board_sizes(process, document, window, area, tall_title, short_titl
     end = bay.x + bay.width
     # WebKitGTK paints the overlay thumb at the right edge of the scrollport.
     x, y = end - 4, bay.y + 28
-    assert max(box.x + box.width for box in (bounds(tall), bounds(short))) <= x < end <= bounds(grip).x, \
-        "the scrollbar must be beside the cards and clear of the resize grip"
+    assert max(box.x + box.width for box in (bounds(tall), bounds(short))) <= x < end <= view.x + view.width, \
+        "the scrollbar must be beside the cards and inside the panel"
     subprocess.run(["xdotool", "mousemove", str(x), str(y), "sleep", "0.25", "mousedown", "1"], check=True)
     try:
         subprocess.run(["xdotool", "mousemove", str(x), str(y + 60)], check=True)
@@ -273,28 +273,38 @@ def resize_panel(process, window, area, document):
 
     width, height = area.width // 2, area.height // 2
     panel_geometry(process, window, area, width, height)
-    assert grip("bottom-right corner").queryComponent().grabFocus()
-    for key, dx, dy in [("Right", 16, 0), ("Down", 0, 16), ("Left", -16, 0), ("Up", 0, -16)]:
+    for removed in ("Resize right edge", "Resize bottom-right corner"):
+        assert not find(pyatspi.ROLE_PUSH_BUTTON, removed, exact=True, root=document, showing=False)
+    # Probe the old WebKit handles and the outermost native resize strip.
+    right = area.x + area.width
+    for x, y in [(right - 1, area.y + height // 2), (right - 6, area.y + height // 2),
+                 (right - 1, area.y + height - 1), (right - 9, area.y + height - 9),
+                 (right - 12, area.y + height - 1)]:
+        subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], check=True)
+        try:
+            subprocess.run(["xdotool", "sleep", "0.15", "mousemove", str(x - 40), str(y - 32),
+                            "sleep", "0.15"], check=True)
+        finally:
+            subprocess.run(["xdotool", "mouseup", "1"], check=True)
+        panel_geometry(process, window, area, width, height)
+    assert grip("bottom-left corner").queryComponent().grabFocus()
+    for key, dx, dy in [("Left", 16, 0), ("Down", 0, 16), ("Right", -16, 0), ("Up", 0, -16)]:
         subprocess.run(["xdotool", "key", key], check=True)
         width, height = width + dx, height + dy
         panel_geometry(process, window, area, width, height)
-    # Use diagonal travel on single-axis handles too. Right/top start at the
-    # screen boundary so the pointer moves inward for those two axes.
+    # Use diagonal travel on single-axis handles too.
     for edge, inset, dx, dy, dw, dh in [
-        ("top edge", 0, -12, 24, 0, -24), ("right edge", 0, -32, 8, -32, 0),
+        ("top edge", 0, -12, 24, 0, -24),
         ("bottom edge", 0, -18, 32, 0, 32), ("left edge", 0, -40, 14, 40, 0),
-        ("bottom-left corner", 0, -48, 32, 48, 32), ("bottom-right corner", 0, -32, 32, -32, 32),
+        ("bottom-left corner", 0, -48, 32, 48, 32),
         # Inside the native border strip the WebKit grip receives the press.
         ("bottom-left corner", 8, -12, 10, 12, 10),
     ]:
         box = grip(edge).queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
         gx, gy = box.x + box.width // 2, box.y + box.height // 2
         assert box.width > 0 and box.height > 0
-        left, right = area.x + area.width - width, area.x + area.width
         if "left" in edge:
-            gx = left + inset
-        if "right" in edge:
-            gx = right - 1 - inset
+            gx = area.x + area.width - width + inset
         if "top" in edge:
             gy = area.y + inset
         if "bottom" in edge:

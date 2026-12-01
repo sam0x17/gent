@@ -11,11 +11,9 @@ use uuid::Uuid;
 #[repr(i32)]
 pub(super) enum ResizeEdge {
     Top = 0,
-    Right = 1,
-    Bottom = 2,
-    Left = 3,
-    BottomLeft = 4,
-    BottomRight = 5,
+    Bottom = 1,
+    Left = 2,
+    BottomLeft = 3,
 }
 
 #[derive(Default, PartialEq)]

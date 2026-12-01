@@ -29,7 +29,8 @@ void gent_tray_anchor(gint x, gint y) {
     anchor_y = y;
 }
 
-void gent_tray_present(GtkWindow *window) {
+void gent_tray_present(GtkWidget *webview) {
+    GtkWindow *window = GTK_WINDOW(gtk_widget_get_toplevel(webview));
     GdkDisplay *display = gdk_display_get_default();
     GdkMonitor *monitor = NULL;
     if (gent_tray_wayland() && ((anchor_x == 0 && anchor_y == 0) || (anchor_x == -1 && anchor_y == -1))) {
@@ -39,7 +40,7 @@ void gent_tray_present(GtkWindow *window) {
             monitor = gdk_display_get_monitor_at_window(display, gtk_widget_get_window(GTK_WIDGET(active)));
     }
     if (!monitor) monitor = gdk_display_get_monitor_at_point(display, anchor_x, anchor_y);
-    gent_dashboard_present(window, monitor);
+    gent_dashboard_present(webview, monitor);
 }
 
 static void present_wayland_menu(GtkWindow *window) {

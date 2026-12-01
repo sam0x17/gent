@@ -52,7 +52,7 @@ private extension NSScreen {
 
 // Wire values match popup::ResizeEdge.
 private enum ResizeEdge: Int32 {
-    case top, right, bottom, left, bottomLeft, bottomRight
+    case top, bottom, left, bottomLeft
 }
 
 private final class TrayControl: NSView {
@@ -253,14 +253,10 @@ private final class TrayControl: NSView {
         var size = drag.size
         switch drag.edge {
         case .top: size.height += dy
-        case .right: size.width += dx
         case .bottom: size.height -= dy
         case .left: size.width -= dx
         case .bottomLeft:
             size.width -= dx
-            size.height -= dy
-        case .bottomRight:
-            size.width += dx
             size.height -= dy
         }
         if let size = resize(panel, on: drag.screen, to: size) { resizeDrag?.latest = size }

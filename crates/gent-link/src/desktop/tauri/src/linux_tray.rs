@@ -28,7 +28,7 @@ unsafe extern "C" {
     fn gent_tray_start();
     fn gent_tray_status(label: *const c_char);
     fn gent_tray_open_menu();
-    fn gent_tray_present(window: *mut c_void);
+    fn gent_tray_present(webview: *mut c_void);
     fn gent_dashboard_start_resize(window: *mut c_void, edge: i32) -> i32;
     fn gent_dashboard_fullscreen(window: *mut c_void, enabled: i32);
     fn gent_dashboard_resize_by(window: *mut c_void, dx: i32, dy: i32);
@@ -106,9 +106,7 @@ pub(super) fn show_menu(_app: &AppHandle) {
 }
 
 pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
-    let gtk = window.gtk_window()?;
-    unsafe { gent_tray_present(gtk.as_ptr().cast()) };
-    Ok(())
+    window.with_webview(|view| unsafe { gent_tray_present(view.inner().as_ptr().cast()) })
 }
 
 pub(super) fn start_resize(

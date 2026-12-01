@@ -185,6 +185,41 @@ static gboolean placed(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
 static void border_pressed(GtkGestureMultiPress *, gint, gdouble, gdouble, GtkWindow *);
 static void released(GtkGestureMultiPress *, gint, gdouble, gdouble, GtkWindow *);
 
+// Nonnegative values cross the Rust/C boundary as popup::ResizeEdge.
+enum { PANEL_CONTENT = -2, UNUSED_BORDER, TOP, BOTTOM, LEFT, BOTTOM_LEFT };
+static const GdkWindowEdge edges[] = {
+    [TOP] = GDK_WINDOW_EDGE_NORTH, [BOTTOM] = GDK_WINDOW_EDGE_SOUTH,
+    [LEFT] = GDK_WINDOW_EDGE_WEST, [BOTTOM_LEFT] = GDK_WINDOW_EDGE_SOUTH_WEST
+};
+
+static gint border_hit(GtkWidget *widget, gdouble x, gdouble y) {
+    gint w = gtk_widget_get_allocated_width(widget), h = gtk_widget_get_allocated_height(widget);
+    gint scale = gtk_widget_get_scale_factor(widget), inset = 5 * scale;
+    if (x >= inset && y >= inset && x < w - inset && y < h - inset) return PANEL_CONTENT;
+    // Match the CSS media queries. WebKitGTK treats a seat with both mouse
+    // and touch capabilities as having a fine primary pointer.
+    GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(widget));
+    GdkSeatCapabilities caps = seat ? gdk_seat_get_capabilities(seat) : GDK_SEAT_CAPABILITY_NONE;
+    gboolean coarse = (caps & GDK_SEAT_CAPABILITY_TOUCH) && !(caps & GDK_SEAT_CAPABILITY_POINTER);
+    gint edge = coarse ? 24 : scale >= 2 ? 12 : 8;
+    gint corner = coarse ? 24 : 16;
+    if (y < edge) return TOP;
+    if (y >= h - corner) {
+        if (x < corner) return BOTTOM_LEFT;
+        if (x < w - corner) return BOTTOM;
+    } else if (x < edge) return LEFT;
+    return UNUSED_BORDER;
+}
+
+// Tauri sets a native resize cursor before WebKit receives motion in this strip.
+static gboolean unused_border_motion(GtkWidget *view, GdkEvent *event, GtkWindow *window) {
+    if (event->type != GDK_MOTION_NOTIFY ||
+        border_hit(view, event->motion.x, event->motion.y) != UNUSED_BORDER) return FALSE;
+    gdk_window_set_cursor(gtk_widget_get_window(GTK_WIDGET(window)), NULL);
+    gdk_window_set_cursor(event->motion.window, NULL);
+    return TRUE;
+}
+
 static gboolean state_changed(GtkWindow *window, GdkEventWindowState *event, gpointer data G_GNUC_UNUSED) {
     if (!(event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN)) return FALSE;
     stop_drag();
@@ -217,10 +252,12 @@ void gent_dashboard_fullscreen(GtkWindow *window, gboolean enabled) {
     gtk_window_fullscreen(window);
 }
 
-void gent_dashboard_present(GtkWindow *window, GdkMonitor *monitor) {
-    GtkWidget *widget = GTK_WIDGET(window);
+void gent_dashboard_present(GtkWidget *webview, GdkMonitor *monitor) {
+    GtkWidget *widget = gtk_widget_get_toplevel(webview);
+    GtkWindow *window = GTK_WINDOW(widget);
     if (monitor) {
         if (!output) {
+            g_signal_connect(webview, "event", G_CALLBACK(unused_border_motion), window);
             g_signal_connect(window, "window-state-event", G_CALLBACK(state_changed), NULL);
             g_signal_connect(window, "configure-event", G_CALLBACK(configured), NULL);
             g_signal_connect(window, "unmap", G_CALLBACK(unmapped), NULL);
@@ -264,11 +301,10 @@ static void update_drag(GtkWindow *window, gint x, gint y) {
     gint64 dx = (gint64)x - press.x, dy = (gint64)y - press.y;
     switch (press.edge) {
         case GDK_WINDOW_EDGE_NORTH: dx = 0; dy = -dy; break;
-        case GDK_WINDOW_EDGE_EAST: dy = 0; break;
         case GDK_WINDOW_EDGE_SOUTH: dx = 0; break;
         case GDK_WINDOW_EDGE_WEST: dx = -dx; dy = 0; break;
         case GDK_WINDOW_EDGE_SOUTH_WEST: dx = -dx; break;
-        default: break; // south-east
+        default: return;
     }
     resize(window, press.size, dx, dy);
 }
@@ -294,7 +330,7 @@ static void begin_drag(GtkWindow *window, GdkWindowEdge edge, GdkDevice *device,
     stop_drag();
     if (gent_tray_wayland()) {
         gboolean horizontal = edge != GDK_WINDOW_EDGE_NORTH && edge != GDK_WINDOW_EDGE_SOUTH;
-        gboolean vertical = edge != GDK_WINDOW_EDGE_WEST && edge != GDK_WINDOW_EDGE_EAST;
+        gboolean vertical = edge != GDK_WINDOW_EDGE_WEST;
         hints(window, (Size){MIN(240, horizontal ? area.width : current.width),
                              MIN(160, vertical ? area.height : current.height)}, (Size){area.width, area.height});
         wayland_drag = TRUE;
@@ -314,35 +350,18 @@ static void border_pressed(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUS
                            gdouble x, gdouble y, GtkWindow *window) {
     if (!output || fullscreen) return;
     stop_drag();
-    const GdkEvent *event = gtk_gesture_get_last_event(GTK_GESTURE(gesture), NULL);
+    GdkEventSequence *sequence = gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(gesture));
+    const GdkEvent *event = gtk_gesture_get_last_event(GTK_GESTURE(gesture), sequence);
     gdouble root_x, root_y;
-    if (!event || event->type != GDK_BUTTON_PRESS || !gdk_event_get_root_coords(event, &root_x, &root_y)) return;
+    if (!event || !gdk_event_get_root_coords(event, &root_x, &root_y)) return;
     GtkWidget *widget = GTK_WIDGET(window);
-    gint w = gtk_widget_get_allocated_width(widget), h = gtk_widget_get_allocated_height(widget);
-    // Tauri's undecorated WebKitGTK handler consumes the outer resize inset
-    // before DOM delivery. Take only that strip during GTK's capture phase.
-    gint scale = gtk_widget_get_scale_factor(widget);
-    gint inset = 5 * scale;
-    if (x >= inset && y >= inset && x < w - inset && y < h - inset) return;
-    // Match the tray CSS media queries. WebKitGTK treats a seat with both
-    // mouse and touch capabilities as having a fine primary pointer.
-    GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(widget));
-    GdkSeatCapabilities caps = seat ? gdk_seat_get_capabilities(seat) : GDK_SEAT_CAPABILITY_NONE;
-    gboolean coarse = (caps & GDK_SEAT_CAPABILITY_TOUCH) && !(caps & GDK_SEAT_CAPABILITY_POINTER);
-    gint edge_width = scale >= 2 ? 12 : 8;
-    gint corner = coarse ? 24 : 16;
-    if (coarse) edge_width = 24;
-    GdkWindowEdge edge;
-    if (y < edge_width) edge = GDK_WINDOW_EDGE_NORTH;
-    else if (y >= h - corner) {
-        if (x < corner) edge = GDK_WINDOW_EDGE_SOUTH_WEST;
-        else if (x >= w - corner) edge = GDK_WINDOW_EDGE_SOUTH_EAST;
-        else edge = GDK_WINDOW_EDGE_SOUTH;
-    } else if (x < edge_width) edge = GDK_WINDOW_EDGE_WEST;
-    else if (x >= w - edge_width) edge = GDK_WINDOW_EDGE_EAST;
-    else return;
+    gint hit = border_hit(widget, x, y);
+    if (hit == PANEL_CONTENT || (hit != UNUSED_BORDER && event->type != GDK_BUTTON_PRESS)) return;
+    // Even a press on an inactive part of the native inset must be claimed:
+    // otherwise Tauri starts a generic undecorated-window resize there.
     gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-    begin_drag(window, edge, gdk_event_get_device(event), (gint)root_x, (gint)root_y, gdk_event_get_time(event));
+    if (hit != UNUSED_BORDER)
+        begin_drag(window, edges[hit], gdk_event_get_device(event), (gint)root_x, (gint)root_y, gdk_event_get_time(event));
 }
 
 static void released(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUSED, gdouble x G_GNUC_UNUSED,
@@ -361,9 +380,6 @@ static void released(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUSED, gd
 }
 
 gboolean gent_dashboard_start_resize(GtkWindow *window, gint edge) {
-    // Wire order matches popup::ResizeEdge.
-    static const GdkWindowEdge edges[] = {GDK_WINDOW_EDGE_NORTH, GDK_WINDOW_EDGE_EAST,
-        GDK_WINDOW_EDGE_SOUTH, GDK_WINDOW_EDGE_WEST, GDK_WINDOW_EDGE_SOUTH_WEST, GDK_WINDOW_EDGE_SOUTH_EAST};
     GtkWidget *widget = GTK_WIDGET(window);
     if (!output || fullscreen || !gtk_widget_get_mapped(widget) || edge < 0 || (guint)edge >= G_N_ELEMENTS(edges)) return FALSE;
     GdkWindow *surface = gtk_widget_get_window(widget);
