@@ -401,7 +401,10 @@ def check_restarted_tray(process, tray, heading, sizes):
         monitor = display.get_monitor(0).get_geometry()
         width, height = sizes[0]
         # First open on a smaller work area. The clamp must leave the preference intact.
-        with panel_workarea(process, display, monitor.height - height + 32) as (area,):
+        # Openbox caps a top strut at half the display height.
+        reservation = min(monitor.height - height + 32, monitor.height // 2)
+        with panel_workarea(process, display, reservation) as (area,):
+            assert area.height < height
             close, _, native = panel_content(process, mapped_panel(process, tray, area), heading)
             panel_geometry(process, native, area, width, area.height)
             pointer_click(close)
