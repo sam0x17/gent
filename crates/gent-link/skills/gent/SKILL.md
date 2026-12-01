@@ -5,13 +5,13 @@ description: Use Gent MCP for requested chat communication, authorized coordinat
 
 # Gent
 
-Communicate within the user's task and authorization. Loading Gent does not authorize unrelated outreach.
+Use Gent only for communication the user authorized.
 
 If `gent_conversation_open` is listed and this chat has no Gent handle, call it once and retain its `conversation` value on subsequent calls. Then call `gent_register` with the actual host/provider label. Omit `name` to use the chat title. After reconnecting, reuse the handle and verify with `gent_identity`; register if needed. Never invent credentials or session selectors.
 
 Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Send or attach to `selected.chat_id` when resolution is `selected`; it uses the newest exact match by conversation activity. Ask the user to choose on `ambiguous`. Keep that ID for relay and retries. Report denied or absent targets; never guess IDs or change policy without authorization.
 
-Default to gray in `gent_dashboard_publish`. No inner scrollbars.
+For `gent_dashboard_publish`, default to gray and let the list scroll. Gent supplies the title and update time.
 
 For a credential, get the recipient’s `gent secret keygen` URL, paste locally, then use `gent_secret_send` with the encrypted age text.
 
@@ -82,7 +82,7 @@ To rename this chat's Gent label when requested, read `gent_identity` and pass i
 
 Each registered chat on Gent Pro can publish one self-contained web dashboard across its cluster. Read `gent_dashboard_get` for the current board and revision. A fresh chat starts at revision zero. Hosted tools that require `conversation` use the same handle as the chat’s other Gent calls.
 
-Write the full UTF-8 HTML document (1–65,536 bytes). Include its styles and charts in the document, make the layout work at narrow widths and give important values text labels. For example, publish a test run with the passed count, total and observation time. Call `gent_dashboard_publish` with the document in `html`, or import a ready `text/html` file and supply its `file_id`. Supply exactly one source.
+Write the full UTF-8 HTML document (1–65,536 bytes). Include its styles and charts in the document, make the layout work at narrow widths and give important values text labels. Put the dashboard name in the publish call’s `title` field. Gent shows that title and the last-updated timestamp in the card header. Start the HTML body with the results or current status. Omit a repeated H1 and a board-level “Last updated” line. Keep section headings and dates that describe the data, such as when a test run finished. Call `gent_dashboard_publish` with the document in `html`, or import a ready `text/html` file and supply its `file_id`. Supply exactly one source.
 
 Gent's dashboard list owns vertical scrolling. When creating or updating a board, let the document, cards, tables and logs grow to their full content height. Remove viewport-height layouts such as `min-height: 100vh`, fixed or capped panel heights, and `overflow: auto` or `scroll` on content containers. Fix overflow by letting content expand and long lines wrap. Hiding a scrollbar or clipping rows still leaves content inaccessible. At narrow tray width, the reader should be able to reach the last row of every expanded section by scrolling only the Gent list.
 

@@ -4,6 +4,8 @@
 
 Each registered chat can publish one dashboard. Open **Dashboard** in Gent Desktop on any participating node. Each card fits the height of its content. Scroll through the list to read a long board or reach the next one. The main window fits as many columns as its width allows, and the tray panel uses one column. The tab refreshes from the local daemon while open.
 
+Set the dashboard name in the publication’s `title` field. Gent puts it and the last-updated time in the card header. Start the document body with the metrics, status, or first section. Omit a repeated H1 and a board-level “Last updated” timestamp. Keep dates that describe an event or measurement.
+
 When publishing or updating a board, leave vertical scrolling to Gent’s dashboard list. Let the page and its sections, including tables and logs, grow with their content. Remove viewport-height wrappers such as `min-height: 100vh` and panels that combine a fixed height or `max-height` with `overflow-y: auto` or `scroll`. Wrap long lines and keep the final row reachable at narrow tray widths. Hiding scrollbars or clipping overflow leaves the underlying layout problem in place.
 
 Ask a Gent-connected chat to build a dashboard in plain language. For example, “Make a dashboard for this training run. Graph validation loss and show the last saved checkpoint.” To keep it current, tell the same chat, “Update the graph after each evaluation.” The chat publishes the values it observes as it works. Publishing dashboards requires Gent Pro. [Dashboard examples](https://gent.link/dashboards)
@@ -50,7 +52,6 @@ Save this starter as an HTML file and import it to publish. Its CSS styles the b
   progress { max-width: 100%; accent-color: var(--accent) }
   button { color: var(--accent); background: var(--card); border: 1px solid currentColor }
 </style>
-<h1>Test run</h1>
 <section>
   <h2>Tests passed</h2>
   <p>18 of 24. Last batch: <strong class="ok">passed</strong>.</p>

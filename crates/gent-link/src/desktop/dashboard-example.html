@@ -8,7 +8,7 @@
 <style>
 :root { color-scheme: light dark; font: 15px/1.45 Inter, system-ui, sans-serif; color: #242424; background: #f6f6f6; --surface:#fff; --line:#d1d1d1; --muted:#595959; --green:#35794e; --track:#e2e2e2 }
 @media(prefers-color-scheme: dark){:root{color:#efefef;background:#303030;--surface:#3a3a3a;--line:#575757;--muted:#bbb;--green:#87c898;--track:#505050}}
-*{box-sizing:border-box}body{margin:0}main{max-width:62rem;margin:auto;padding:clamp(14px,4vw,36px)}h1,h2,p,ol{margin:0}h1{font-size:clamp(25px,4vw,40px);letter-spacing:-.04em}h2{font-size:1.05rem}p{color:var(--muted)}.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.8rem;margin:1.2rem 0}
+*{box-sizing:border-box}body{margin:0}main{max-width:62rem;margin:auto;padding:clamp(14px,4vw,36px)}h2,p,ol{margin:0}h2{font-size:1.05rem}p{color:var(--muted)}.results{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.8rem;margin:1.2rem 0}
 section{padding:1rem 1.2rem;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
 output{display:block;font-size:2.25rem;font-weight:640;letter-spacing:-.04em}small{font-size:1rem;font-weight:400;color:var(--muted)}
 progress{width:100%;height:12px;accent-color:var(--green)}ol{list-style:none;padding:0;display:grid;gap:.4rem;margin-top:.6rem}
@@ -18,7 +18,7 @@ li{display:grid;grid-template-columns:4rem 1fr 1rem;align-items:center;gap:.4rem
 </style>
 </head>
 <body><main>
-<h1>Test run</h1><p>Sample results from four batches</p>
+<p>Sample results from four batches</p>
 <div class="results"><section><h2>Tests passed</h2><output>18 <small>of 24</small></output><progress value="18" max="24" aria-label="18 of 24 tests passed"></progress></section>
 <section><h2>Tests passed per batch</h2><ol>
 <li>Batch 1 <span class="track"><span class="bar" style="width:50%"></span></span>3</li>

@@ -191,7 +191,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_dashboard_publish",
-            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. On every publish, let the page and its sections grow to their content height. Remove inner scroll areas and viewport-height wrappers so only Gent’s list scrolls and all rows remain reachable. For new HTML, default to gray pages and cards in light and dark themes, with color for status, graphs and buttons. Respect the user's palette. Optional ordered actions add host buttons that send their message to the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
+            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. Gent displays the supplied title and last-updated timestamp in the card header. Omit a duplicate H1 and publication timestamp from the HTML body. On every publish, let the page and its sections grow to their content height. Remove inner scroll areas and viewport-height wrappers so only Gent’s list scrolls and all rows remain reachable. For new HTML, default to gray pages and cards in light and dark themes, with color for status, graphs and buttons. Respect the user's palette. Optional ordered actions add host buttons that send their message to the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
             json!({"expected_revision":revision,"title":{"type":"string","maxLength":128},"file_id":{"type":"string","format":"uuid"},"html":{"type":"string","minLength":1,"maxLength":65536},"actions":actions}),
             vec!["expected_revision", "title"],
         ),
@@ -199,7 +199,7 @@ fn tools() -> Vec<Tool> {
             "gent_dashboard_define",
             concat!(
                 "Publish or replace this chat's dashboard in the cluster's Gent Pro gallery. Send the complete board with 1–32 widgets in display order, up to 32 KiB including encoding overhead. ",
-                "For a running job, lead with its phase or blocker, show progress and a measured trend, then offer a report link or refresh button if useful. Each write returns the next revision. ",
+                "Gent displays the board title and update time. For a running job, lead with its phase or blocker, show progress and a measured trend, then offer a report link or refresh button if useful. Each write returns the next revision. ",
                 r#"A fresh board could use `{"expected_revision":0,"board":{"title":"Index rebuild","widgets":[{"id":"files","kind":"progress","label":"Files indexed","value":12,"max":80}]}}`. "#,
                 "https://github.com/sam0x17/gent/blob/stable/docs/dashboards.md#publish-a-dashboard"
             ),
@@ -208,7 +208,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_dashboard_attach_html",
-            "Attach one private static HTML view to this chat's existing dashboard. Supply a ready Gent text/html file ID (UTF-8, 1–65536 bytes). Desktop can show the view locally or through a reachable compatible publishing carrier while the file remains accessible. The native widgets provide the fallback. A later board edit clears the attachment.",
+            "Attach one private static HTML view to this chat's existing dashboard. Gent supplies the title and last-updated time. Start the body with the content. Supply a ready Gent text/html file ID (UTF-8, 1–65536 bytes). Desktop can show the view locally or through a reachable compatible publishing carrier while the file remains accessible. The native widgets provide the fallback. A later board edit clears the attachment.",
             json!({"expected_revision":revision,"file_id":{"type":"string","format":"uuid"}}),
             vec!["expected_revision", "file_id"],
         ),
