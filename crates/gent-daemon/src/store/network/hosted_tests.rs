@@ -217,11 +217,10 @@ fn owner(store: &mut Store, home: &Path, action: OwnerOp) -> Value {
         .unwrap()
 }
 
-#[tokio::test]
-async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_identity() {
-    let mut pair = Pair::new().await;
+fn host_web_chat(
+    pair: &mut Pair,
+) -> (tempfile::TempDir, gent_crypto::NodeIdentity, String, String) {
     let parent = pair.stores[0].identity.node.id().to_owned();
-    let remote = pair.stores[1].identity.node.id().to_owned();
     let policy = Policy {
         rules: [Permission::Enumerate, Permission::Send, Permission::Receive]
             .map(|permission| Rule {
@@ -296,6 +295,198 @@ async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_id
     );
     pair.stores[0].reconcile_hosted_routes().unwrap();
     pair.pump();
+    (child_home, child, key, original)
+}
+
+#[tokio::test]
+async fn native_final_reaches_returned_carrier_when_sender_missed_intermediate_route() -> Result<()>
+{
+    let mut pair = Pair::new().await;
+    let (home, child, key, _) = host_web_chat(&mut pair);
+    let carrier = pair.stores[0].identity.node.id().to_owned();
+    let responder = pair.stores[1].identity.node.id().to_owned();
+    let gateway = config::read_private(&home.path().join("owner.key"))?;
+    let web = |pair: &mut Pair, action| {
+        pair.stores[0].execute(Request::HostedAgent {
+            epoch: None,
+            node_id: child.id().into(),
+            gateway_credential: gateway.clone(),
+            credential: key.clone(),
+            action,
+        })
+    };
+    let lease = OwnerOp::WebLease {
+        node_id: child.id().into(),
+        seconds: 20,
+    };
+    pair.owner(0, lease.clone())?;
+    let target = pair.agents[1].clone();
+    let attached = web(
+        &mut pair,
+        AgentOp::RelayAttach {
+            target,
+            request_id: Uuid::now_v7().to_string(),
+        },
+    )?;
+    let root = web(
+        &mut pair,
+        AgentOp::RelaySend {
+            attachment_id: attached["attachment"]["id"].as_str().unwrap().into(),
+            request_id: Uuid::now_v7().to_string(),
+            text: "request".into(),
+            files: vec![],
+            file_ids: vec![],
+        },
+    )?;
+    let turn = root["turn_id"].as_str().unwrap().to_owned();
+    let revision =
+        crate::store::hosted::snapshot::export(pair.homes[0].path(), child.id())?.revision;
+    pair.owner(
+        0,
+        OwnerOp::WebCommit {
+            epoch: None,
+            node_id: child.id().into(),
+            revision,
+        },
+    )?;
+    pair.stores[1].reconcile_hosted_routes()?;
+    pair.pump();
+    // Keep an unrelated native-to-native message unacknowledged on the same link.
+    let unrelated = pair.agent(
+        1,
+        AgentOp::Send {
+            recipient: pair.agents[0].clone(),
+            request_id: Uuid::now_v7().to_string(),
+            text: "native only".into(),
+            files: vec![],
+            file_ids: vec![],
+        },
+    )?;
+    pair.pump();
+    let answer = pair.agent(
+        1,
+        AgentOp::RelayRespond {
+            turn_id: turn.clone(),
+            request_id: Uuid::now_v7().to_string(),
+            text: "final".into(),
+            files: vec![],
+            file_ids: vec![],
+            outcome: gent_protocol::RelayResponseKind::Complete,
+        },
+    )?;
+    let reply = answer["message_id"].as_str().unwrap();
+    pair.agent(
+        1,
+        AgentOp::Ack {
+            message_id: turn.clone(),
+        },
+    )?;
+    let move_to = |pair: &mut Pair, host: &str| {
+        pair.owner(
+            0,
+            OwnerOp::Configure {
+                request_id: Uuid::new_v4().to_string(),
+                edit: ConfigurationEdit::HostNode {
+                    node_id: child.id().into(),
+                    parent: host.into(),
+                },
+            },
+        )
+    };
+    move_to(&mut pair, &responder)?;
+    // Deliver B's older data on the encrypted stream, withholding A's configuration stream.
+    let group: Vec<u8> = pair.stores[1].db.query_row(
+        "SELECT outgoing FROM network_links WHERE peer=?1",
+        [&carrier],
+        |r| r.get(0),
+    )?;
+    for _ in 0..100 {
+        pair.stores[1].data_prepare(&group)?;
+        let next = pair.stores[0].data_next(&group)?;
+        let Some(packet) = pair.stores[1].data_outgoing(&group, next)? else {
+            break;
+        };
+        pair.stores[0].data_receive(&packet)?;
+    }
+    let old_event = gent_crypto::scoped_id(
+        b"gent/message-event/v1\0",
+        &[carrier.as_bytes(), reply.as_bytes()],
+    )
+    .to_string();
+    assert!(
+        pair.stores[1]
+            .db
+            .prepare("SELECT 1 FROM network_sent WHERE id=?1")?
+            .exists([&old_event])?
+    );
+    assert!(
+        !pair.stores[0]
+            .db
+            .prepare("SELECT 1 FROM messages WHERE id=?1")?
+            .exists([reply])?
+    );
+    let received: bool = pair.stores[0].db.query_row(
+        "SELECT acknowledged FROM messages WHERE id=?1",
+        [&turn],
+        |row| row.get(0),
+    )?;
+    assert!(!received);
+    move_to(&mut pair, &carrier)?;
+    pair.pump();
+    pair.reopen(1);
+    pair.stores[1].reconcile_hosted_routes()?;
+    let queued = |pair: &Pair, message: &str| {
+        pair.stores[1]
+            .db
+            .prepare("SELECT 1 FROM network_events WHERE subject=?1")?
+            .exists([message])
+    };
+    assert!(
+        queued(&pair, reply)?,
+        "returning route must queue the missing final"
+    );
+    assert!(!queued(&pair, unrelated["message_id"].as_str().unwrap())?);
+    pair.stores[0].reconcile_hosted_routes()?;
+    pair.pump();
+    pair.owner(0, lease)?;
+    let status = web(
+        &mut pair,
+        AgentOp::RelayTurnStatus {
+            turn_id: turn,
+            after_message_id: None,
+        },
+    )?;
+    assert_eq!(status["state"], "completed");
+    assert_eq!(status["final_message_id"], reply);
+    assert_eq!(status["received"], true);
+    assert_eq!(status["responses"].as_array().unwrap().len(), 1);
+
+    // A later signed edit leaves the effective carrier intact; neither it nor idle ticks retry this reply.
+    pair.owner(
+        0,
+        OwnerOp::RenameNode {
+            name: "renamed-carrier".into(),
+        },
+    )?;
+    pair.pump();
+    for _ in 0..2 {
+        pair.stores[1].reconcile_hosted_routes()?;
+        assert!(
+            !pair.stores[1]
+                .db
+                .prepare("SELECT 1 FROM network_events WHERE traffic='data'")?
+                .exists([])?
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_identity() {
+    let mut pair = Pair::new().await;
+    let (child_home, child, key, original) = host_web_chat(&mut pair);
+    let parent = pair.stores[0].identity.node.id().to_owned();
+    let remote = pair.stores[1].identity.node.id().to_owned();
     // Resolve the logical child's last transport from the carrier's pinned
     // stream. The evidence remains diagnostic even without fresh presence.
     let group = pair.group();

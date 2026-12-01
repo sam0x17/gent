@@ -1,6 +1,7 @@
 //! Logical web identities share the hosting daemon's directory and queues.
 //! Hosting authenticates a chat carrier, never a configuration signer.
 use super::*;
+use uuid::Uuid;
 mod import;
 mod portable;
 #[cfg(test)]
@@ -50,6 +51,46 @@ fn grant_now() -> i64 {
     *clock = (wall, instant);
     wall.duration_since(UNIX_EPOCH)
         .map_or(i64::MAX, |d| d.as_secs() as i64)
+}
+
+/// Forget a reconciled carrier as soon as a verified update moves its node.
+/// Two moves can arrive in one configuration batch before the next sync tick.
+pub(crate) fn invalidate_moved_routes(
+    db: &Connection,
+    updates: &[gent_crypto::SignedState],
+) -> Result<()> {
+    invalidate_routes(db, |node, carrier| {
+        updates.iter().any(|update| {
+            update
+                .state
+                .nodes
+                .get(node)
+                .and_then(|n| n.hosted_by.as_deref())
+                .is_some_and(|host| host != carrier)
+        })
+    })
+}
+
+fn invalidate_routes(db: &Connection, invalidate: impl Fn(&str, &str) -> bool) -> Result<()> {
+    let previous: Option<String> = db
+        .query_row(
+            "SELECT value FROM metadata WHERE key='hosted_routes'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(previous) = previous {
+        let mut routes: BTreeMap<String, String> = serde_json::from_str(&previous)?;
+        let count = routes.len();
+        routes.retain(|node, carrier| !invalidate(node, carrier));
+        if routes.len() != count {
+            db.execute(
+                "UPDATE metadata SET value=?1 WHERE key='hosted_routes'",
+                [serde_json::to_string(&routes)?],
+            )?;
+        }
+    }
+    Ok(())
 }
 
 impl Store {
@@ -107,21 +148,7 @@ impl Store {
             lease_until=CASE WHEN ?3 IS NULL THEN 0 ELSE hosted_checkpoints.lease_until END",
             params![node, snapshot.revision, epoch],
         )?;
-        let previous: Option<String> = tx
-            .query_row(
-                "SELECT value FROM metadata WHERE key='hosted_routes'",
-                [],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if let Some(previous) = previous {
-            let mut routes: BTreeMap<String, String> = serde_json::from_str(&previous)?;
-            routes.remove(node);
-            tx.execute(
-                "UPDATE metadata SET value=?1 WHERE key='hosted_routes'",
-                [serde_json::to_string(&routes)?],
-            )?;
-        }
+        invalidate_routes(&tx, |previous, _| previous == node)?;
         check_epoch(&tx, node, epoch)?;
         tx.commit()?;
         Ok(json!({"restored":true,"revision":snapshot.revision}))
@@ -175,8 +202,9 @@ impl Store {
                 session.announce_activity(&agent.id)?;
             }
         }
-        // Routing changes must retain the original request/message identities.
-        // Re-enqueueing uses deterministic queue IDs and never repeats work.
+        // Keep the original messages and requests. Each reroute needs a fresh
+        // transport event: the old fragments may still be awaiting confirmation.
+        // Queue admission and recording the reconciled routes commit together.
         let ids = tx
             .prepare("SELECT id,request_id FROM messages ORDER BY rowid")?
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
@@ -188,7 +216,8 @@ impl Store {
             }
             let sender = session.get_agent(&message.sender)?;
             let recipient = session.get_agent(&message.recipient)?;
-            if !session.state.state().nodes.contains_key(&sender.node_id)
+            if !(changed(&sender.node_id) || changed(&recipient.node_id))
+                || !session.state.state().nodes.contains_key(&sender.node_id)
                 || !session.state.state().nodes.contains_key(&recipient.node_id)
             {
                 continue;
@@ -197,18 +226,9 @@ impl Store {
                 && !session.local_node(&recipient.node_id)
                 && !message.acknowledged
             {
-                if changed(&sender.node_id) || changed(&recipient.node_id) {
-                    let id = gent_crypto::scoped_id(
-                        b"gent/message-event/v1\0",
-                        &[
-                            session.state.transport_host(&recipient.node_id)?.as_bytes(),
-                            message.id.as_bytes(),
-                        ],
-                    );
-                    tx.execute("DELETE FROM network_sent WHERE id=?1", [id.to_string()])?;
-                }
-                session.queue_message(
+                session.queue_message_event(
                     session.state.transport_host(&recipient.node_id)?,
+                    Uuid::new_v4(),
                     &request,
                     &message,
                 )?;
@@ -216,19 +236,9 @@ impl Store {
                 && !session.local_node(&sender.node_id)
                 && message.acknowledged
             {
-                if changed(&sender.node_id) || changed(&recipient.node_id) {
-                    let id = gent_crypto::scoped_id(
-                        b"gent/receipt-event/v1\0",
-                        &[
-                            session.state.transport_host(&sender.node_id)?.as_bytes(),
-                            message.id.as_bytes(),
-                            &[1],
-                        ],
-                    );
-                    tx.execute("DELETE FROM network_sent WHERE id=?1", [id.to_string()])?;
-                }
-                session.receipt(
+                session.queue_receipt_event(
                     session.state.transport_host(&sender.node_id)?,
+                    Uuid::new_v4(),
                     &id,
                     true,
                     message.expires_at,

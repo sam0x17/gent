@@ -988,6 +988,7 @@ pub(crate) fn persist_authority(
         |row| row.get(0),
     )?;
     if runtime {
+        crate::store::hosted::invalidate_moved_routes(db, updates)?;
         let initialized: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='signed_authority')",
             [],

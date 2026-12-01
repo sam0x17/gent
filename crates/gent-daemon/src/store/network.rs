@@ -250,6 +250,15 @@ impl StoreSession<'_> {
             b"gent/message-event/v1\0",
             &[peer.as_bytes(), message.id.as_bytes()],
         );
+        self.queue_message_event(peer, id, request, message)
+    }
+    pub(super) fn queue_message_event(
+        &self,
+        peer: &str,
+        id: Uuid,
+        request: &str,
+        message: &Message,
+    ) -> Result<()> {
         self.queue(
             peer,
             id,
@@ -269,6 +278,20 @@ impl StoreSession<'_> {
         delivered: bool,
         expires: i64,
     ) -> Result<()> {
+        let id = scoped_id(
+            b"gent/receipt-event/v1\0",
+            &[peer.as_bytes(), message.as_bytes(), &[u8::from(delivered)]],
+        );
+        self.queue_receipt_event(peer, id, message, delivered, expires)
+    }
+    pub(super) fn queue_receipt_event(
+        &self,
+        peer: &str,
+        id: Uuid,
+        message: &str,
+        delivered: bool,
+        expires: i64,
+    ) -> Result<()> {
         let timestamp = requests::clock(self.db, self.timestamp)?;
         if expires
             .checked_add(history::RETENTION)
@@ -277,10 +300,6 @@ impl StoreSession<'_> {
         {
             return Ok(());
         }
-        let id = scoped_id(
-            b"gent/receipt-event/v1\0",
-            &[peer.as_bytes(), message.as_bytes(), &[u8::from(delivered)]],
-        );
         self.queue_expiring(
             peer,
             id,
