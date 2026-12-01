@@ -118,7 +118,6 @@ async fn secret_handoff_uses_ordinary_delivery_permissions_and_idempotence() -> 
     assert_eq!(messages[0]["text"], "");
     assert_eq!(messages[0]["files"], json!([good]));
     assert!(messages[0].get("attachments").is_none());
-    let expires = messages[0]["expires_at"].as_i64().unwrap();
     pair.policy(false);
     pair.pump();
     assert_eq!(
@@ -128,9 +127,15 @@ async fn secret_handoff_uses_ordinary_delivery_permissions_and_idempotence() -> 
     pair.policy(true);
     pair.pump();
     assert_eq!(pair.agent(1, read(&sent))?, expected);
-    pair.stores[1]
-        .db
-        .execute("UPDATE request_clock SET floor=?1", [expires])?;
+    // Age just the received handoff to the recipient's current logical time.
+    assert_eq!(
+        pair.stores[1].db.execute(
+            "UPDATE messages SET payload=json_set(payload,'$.created_at',floor-?2,'$.expires_at',floor)
+             FROM request_clock WHERE singleton=1 AND messages.id=?1",
+            params![sent["message_id"].as_str().unwrap(), EXCHANGE_TTL_SECONDS],
+        )?,
+        1
+    );
     assert_eq!(
         pair.agent(1, read(&sent)).unwrap_err().to_string(),
         UNAVAILABLE
