@@ -336,6 +336,50 @@ fn rename_keeps_original_input_hash_for_native_recovery() {
 }
 
 #[test]
+fn explicit_relay_next_observes_only_the_visible_root() {
+    let mut f = Fixture::new();
+    let d = relay(&mut f, vec![]);
+    let claim = ok(f.agent(1, d.claim()));
+    ok(f.agent(1, Fixture::submitted(&d.message, &claim)));
+    ok(f.agent(
+        1,
+        AgentOp::WorkBegin {
+            message_id: d.message.clone(),
+            expect_revision: 0,
+            description: "check relay eligibility".into(),
+        },
+    ));
+    let policy = config::load(f.home.path()).unwrap().policy;
+    ok(f.owner(OwnerOp::SetPolicy {
+        policy: Policy::default(),
+    }));
+    assert_eq!(ok(f.agent(1, AgentOp::RelayNext)), Value::Null);
+    let before = ok(f.agent(1, AgentOp::Identity));
+    assert_eq!(before["inbox_delivery"]["submitted_not_seen"], 1);
+    assert_eq!(
+        before["inbox_delivery"]["latest"]["delivery_status"],
+        "submitted_not_seen"
+    );
+
+    ok(f.owner(OwnerOp::SetPolicy { policy }));
+    let next = ok(f.agent(1, AgentOp::RelayNext));
+    assert_eq!(next["request"]["id"], d.message);
+    let after = ok(f.agent(1, AgentOp::Identity));
+    assert_eq!(after["inbox_delivery"]["submitted_not_seen"], 0);
+    assert_eq!(after["inbox_delivery"]["latest"]["delivery_status"], "seen");
+    let record = f.show(&d.message);
+    assert!(record["inbox_seen_at"].is_i64());
+    assert!(record["direct"]["turn_id"].is_null());
+    assert_eq!(record["direct"]["finished"], false);
+    f.advance(2);
+    assert_eq!(
+        ok(f.agent(1, AgentOp::RelayNext))["request"]["acknowledged"],
+        false
+    );
+    assert_eq!(f.show(&d.message), record);
+}
+
+#[test]
 fn manual_inbox_intake_stops_native_history_scans_without_reauthorizing_submission() {
     let mut f = Fixture::new();
     let d = Direct {

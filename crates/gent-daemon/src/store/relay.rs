@@ -392,12 +392,12 @@ impl StoreSession<'_> {
         )
     }
 
-    pub(super) fn relay_next(&self, who: &Agent) -> Result<Value> {
+    pub(super) fn next_relay_request(&self, who: &Agent) -> Result<Option<(Message, bool)>> {
         let Some(root) = self.relay_head(&who.id)? else {
-            return Ok(Value::Null);
+            return Ok(None);
         };
         let (_, cancel, _) = self.relay_turn_flags(&root.id)?;
-        Ok(json!({"request":root,"cancel_requested":cancel.is_some()}))
+        Ok(Some((root, cancel.is_some())))
     }
 
     pub(super) fn relay_turn_status(

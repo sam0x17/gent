@@ -79,6 +79,104 @@ async fn call(client: &reqwest::Client, url: &str, name: &str, arguments: Value)
 }
 
 #[tokio::test]
+async fn named_connector_can_follow_pending_send_and_wait_actions() {
+    let f = Fixture::new();
+    registry::capability::create(&f.home).unwrap();
+    let daemon = Daemon::start(&f.home).await;
+    let server = f.start().await;
+    let base = server.url.trim_end_matches("/mcp");
+    let url = registry::capability::url(&f.home, base, false).unwrap();
+    let client = client();
+    let caller =
+        call(&client, &url, "gent_conversation_open", json!({})).await["conversation"].clone();
+    call(
+        &client,
+        &url,
+        "gent_register",
+        json!({"conversation":caller,"name":"caller","provider":"web"}),
+    )
+    .await;
+    let target_call = |name, args| server.call(&client, &f.token, "target", name, args);
+    let target = target_call(
+        "gent_register",
+        json!({"name":"target","provider":"native"}),
+    )
+    .await;
+    let args = json!({"conversation":caller,"recipient":target["agent"]["id"],"request_id":request_id(),"text":"Question"});
+
+    // Rotate after admission so the initial send's status read loses its permit.
+    let rotate = async {
+        loop {
+            let inbox = target_call("gent_inbox", json!({})).await;
+            if let Some(id) = inbox[0]["id"].as_str() {
+                return (
+                    registry::capability::url(&f.home, base, true).unwrap(),
+                    id.to_owned(),
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (fallback, rotation) = tokio::join!(
+        call(&client, &url, "gent_send", args.clone()),
+        tokio::time::timeout(Duration::from_secs(5), rotate),
+    );
+    let (rotated, turn) = rotation.unwrap();
+    assert_eq!(fallback["state"], "pending");
+    assert_eq!(fallback["message_id"], turn);
+    assert!(
+        fallback["next_action"]["arguments"]
+            .get("after_message_id")
+            .is_none()
+    );
+    assert!(
+        fallback["instruction"]
+            .as_str()
+            .unwrap()
+            .contains("lookup unavailable")
+    );
+    let progress = target_call(
+        "gent_relay_respond",
+        json!({"turn_id":turn,"request_id":request_id(),"text":"Working","outcome":"progress"}),
+    )
+    .await;
+    // An identical send now takes the ordinary pending path with a response cursor.
+    let sent = call(&client, &rotated, "gent_send", args).await;
+    assert_eq!(sent["duplicate"], true);
+    assert_eq!(sent["state"], "pending");
+    assert_eq!(sent["next_after"], progress["message_id"]);
+    let wait = |result: &Value| {
+        assert_eq!(result["next_action"]["tool"], "gent_wait");
+        call(
+            &client,
+            &rotated,
+            "gent_wait",
+            result["next_action"]["arguments"].clone(),
+        )
+    };
+    let pending = wait(&fallback).await;
+    assert_eq!(pending["state"], "pending");
+    assert_eq!(pending["responses"][0]["id"], progress["message_id"]);
+    target_call(
+        "gent_reply",
+        json!({"message_id":turn,"request_id":request_id(),"text":"Done"}),
+    )
+    .await;
+    for result in [&sent, &pending] {
+        let arguments = &result["next_action"]["arguments"];
+        assert!(arguments["conversation"] == caller);
+        assert_eq!(arguments["after_message_id"], progress["message_id"]);
+        let completed = wait(result).await;
+        assert_eq!(completed["turn_id"], turn);
+        assert_eq!(completed["state"], "completed");
+        assert_eq!(completed["responses"].as_array().unwrap().len(), 1);
+        assert_eq!(completed["responses"][0]["text"], "Done");
+    }
+    server.close().await;
+    daemon.close(&f.home).await;
+}
+
+#[tokio::test]
 async fn url_authentication_rotation_and_revocation_keep_chat_identities() {
     let f = Fixture::new();
     registry::capability::create(&f.home).unwrap();

@@ -820,7 +820,7 @@ impl ServerHandler for GentMcp {
                     credential,
                     arguments,
                     operation == "relay_send",
-                    remote,
+                    remote.as_ref(),
                 )
                 .await
             } else {
@@ -829,7 +829,13 @@ impl ServerHandler for GentMcp {
                 {
                     arguments.insert("turn_id".into(), id);
                 }
-                relay_wait::run(&self.home, credential, Value::Object(arguments), remote).await
+                relay_wait::run(
+                    &self.home,
+                    credential,
+                    Value::Object(arguments),
+                    remote.as_ref(),
+                )
+                .await
             }
         } else {
             arguments.insert(

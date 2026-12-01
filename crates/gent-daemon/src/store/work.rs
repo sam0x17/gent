@@ -234,9 +234,9 @@ impl StoreSession<'_> {
 
     fn work_can_start(&self, who: &Agent, message: &Message) -> Result<()> {
         if message.relay.is_some() {
-            let next = self.relay_next(who)?;
             ensure!(
-                next["request"]["id"] == message.id && next["cancel_requested"] == false,
+                self.next_relay_request(who)?
+                    .is_some_and(|(root, cancelled)| root.id == message.id && !cancelled),
                 "relay work is not current or cancellation was requested"
             );
         }

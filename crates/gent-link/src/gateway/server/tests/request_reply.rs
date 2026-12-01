@@ -133,8 +133,8 @@ async fn mcp_send_waits_for_the_answer_and_non_blocking_send_returns_without_one
     assert_eq!(pending["state"], "pending");
     assert_eq!(pending["next_action"]["tool"], "gent_wait");
     assert_eq!(
-        pending["next_action"]["arguments"]["message_id"],
-        pending["message_id"]
+        pending["next_action"]["arguments"],
+        json!({"message_id":pending["message_id"]})
     );
     let waiting = server.call(
         &client,

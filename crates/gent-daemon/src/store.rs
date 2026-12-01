@@ -1542,7 +1542,13 @@ impl StoreSession<'_> {
                 turn_id,
                 after_message_id,
             } => self.relay_turn_status(&who, &turn_id, after_message_id.as_deref()),
-            AgentOp::RelayNext => self.relay_next(&who),
+            AgentOp::RelayNext => {
+                let Some((request, cancel_requested)) = self.next_relay_request(&who)? else {
+                    return Ok(Value::Null);
+                };
+                self.wake_observe(&who, &request.id)?;
+                Ok(json!({"request":request,"cancel_requested":cancel_requested}))
+            }
             AgentOp::RelayTurns { after_turn_id } => {
                 self.relay_turns(&who, after_turn_id.as_deref())
             }

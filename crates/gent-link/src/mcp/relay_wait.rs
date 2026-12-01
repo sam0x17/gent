@@ -39,7 +39,7 @@ pub(super) async fn send(
     credential: String,
     mut arguments: serde_json::Map<String, Value>,
     relay: bool,
-    remote: Option<Remote<'_>>,
+    remote: Option<&Remote<'_>>,
 ) -> Result<Value> {
     let started = Instant::now();
     arguments.insert(
@@ -78,6 +78,7 @@ pub(super) async fn send(
         Ok(result) => result,
         Err(_) => continuation(
             json!({"turn_id":id,"state":"pending","responses":[]}),
+            remote,
             "Response lookup unavailable. Continue waiting on the same message; do not resend.",
         ),
     };
@@ -86,18 +87,16 @@ pub(super) async fn send(
     Ok(result)
 }
 
-fn continuation(mut result: Value, instruction: &str) -> Value {
+fn continuation(mut result: Value, remote: Option<&Remote<'_>>, instruction: &str) -> Value {
     result["message_id"] = result["turn_id"].clone();
-    result["next_action"] = json!({"tool":"gent_wait", "arguments":{
-        "message_id": result["turn_id"], "after_message_id": result["next_after"],
-    }});
-    // Omit an absent cursor: tool schemas use optional strings, not nulls.
-    if result["next_after"].is_null() {
-        result["next_action"]["arguments"]
-            .as_object_mut()
-            .unwrap()
-            .remove("after_message_id");
+    let mut arguments = json!({"message_id":result["turn_id"]});
+    if let Some(cursor) = result["next_after"].as_str() {
+        arguments["after_message_id"] = json!(cursor);
     }
+    if let Some(Conversation::Handle(handle)) = remote.map(|r| &r.conversation) {
+        arguments["conversation"] = json!(handle);
+    }
+    result["next_action"] = json!({"tool":"gent_wait","arguments":arguments});
     result["instruction"] = json!(instruction);
     result
 }
@@ -124,7 +123,7 @@ pub(super) async fn run(
     home: &Path,
     credential: String,
     arguments: Value,
-    remote: Option<Remote<'_>>,
+    remote: Option<&Remote<'_>>,
 ) -> Result<Value> {
     let input: Input = serde_json::from_value(arguments).context("invalid relay wait arguments")?;
     ensure!(
@@ -134,7 +133,7 @@ pub(super) async fn run(
     let deadline = Instant::now() + Duration::from_secs(input.wait_seconds.max(1));
     loop {
         let result = tokio::time::timeout_at(deadline, async {
-            if let Some(remote) = &remote {
+            if let Some(remote) = remote {
                 ensure!(
                     remote.registry.credential_remote(remote.permit.clone(), remote.conversation.clone()).await? == credential,
                     "conversation authorization changed while waiting"
@@ -158,6 +157,7 @@ pub(super) async fn run(
             return Ok(if result["state"] == "pending" {
                 continuation(
                     result,
+                    remote,
                     "The request is still awaiting an answer. Continue with next_action now; do not resend or ask the user to check again. A receipt alone is not an answer.",
                 )
             } else {
