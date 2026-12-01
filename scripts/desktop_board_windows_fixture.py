@@ -1,0 +1,179 @@
+"""Exercise shared dashboard layout and per-board windows in the installed presenter."""
+from contextlib import closing, ExitStack
+import subprocess
+
+import pyatspi
+from desktop_tray_fixture import TrayHost
+from desktop_webkit_fixture import find, pointer_click, visible_windows, wait_for
+from mcp_client import Client
+
+
+BUTTON = pyatspi.ROLE_PUSH_BUTTON
+TITLES = ("Amber", "Blue", "Green")
+
+
+def document_for(item):
+    return pyatspi.findAncestor(item, lambda node: node.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+
+
+def control(process, label, root=None, role=BUTTON):
+    return wait_for(process, lambda: find(role, label, exact=True, root=root, showing=False), label)
+
+
+def card(root, title):
+    toggle = find(BUTTON, title, root=root, exact=True, showing=False)
+    return toggle and pyatspi.findAncestor(toggle, lambda node: node.getRole() == pyatspi.ROLE_ARTICLE)
+
+
+def layout(process, document, order, collapsed):
+    def ready():
+        cards = [card(document, title) for title in order]
+        if not all(cards) or [node.getIndexInParent() for node in cards] != list(range(len(cards))):
+            return False
+        for title, node in zip(order, cards):
+            toggle = find(BUTTON, title, root=node, exact=True, showing=False)
+            body = find(pyatspi.ROLE_HEADING, title + " content", root=node, exact=True, showing=False)
+            if toggle.getState().contains(pyatspi.STATE_EXPANDED) != (title not in collapsed):
+                return False
+            if bool(body) != (title not in collapsed):
+                return False
+        return True
+    wait_for(process, ready, f"board order {order}, collapsed {sorted(collapsed)}")
+
+
+def activate(item):
+    item.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    pointer_click(item)
+
+
+def drag(process, document, order, *, cancel):
+    handle = control(process, "Reorder " + order[-1], document)
+    handle.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    box = handle.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    x, y = box.x + box.width // 2, box.y + box.height // 2
+    subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1",
+                    "mousemove", str(x + 12), str(y)], check=True)
+    try:
+        regions = []
+        for i, title in enumerate(order, 1):
+            verb = "Current position" if i == len(order) else "Move to position"
+            regions.append(control(process, f"{verb} {i} of {len(order)}: {title}, {title} fixture", document))
+        boxes = [item.queryComponent().getExtents(pyatspi.DESKTOP_COORDS) for item in regions]
+        assert all(box.width > 0 and box.height > 0 for box in boxes)
+        assert all(a.y + a.height <= b.y + 1 for a, b in zip(boxes, boxes[1:]))
+        target = boxes[0]
+        subprocess.run(["xdotool", "mousemove", str(target.x + target.width // 2),
+                        str(target.y + target.height // 2)], check=True)
+        if cancel:
+            # Hold across the X server's autorepeat delay. One physical Escape
+            # cancels reorder even in a fullscreen window with iframe content.
+            subprocess.run(["xdotool", "keydown", "Escape", "sleep", "1.2", "keyup", "Escape"], check=True)
+    finally:
+        subprocess.run(["xdotool", "mouseup", "1"], check=True)
+
+
+def open_panel(process, tray):
+    tray.activate(60, 16)
+    wait_for(process, lambda: visible_windows("Gent Dashboards"), "mapped mini dashboard")
+    return document_for(control(process, "Close dashboard panel"))
+
+
+def fullscreen_window(xid):
+    state = subprocess.check_output(["xprop", "-id", xid, "_NET_WM_STATE"], text=True)
+    return "_NET_WM_STATE_FULLSCREEN" in state
+
+
+def board_window(process, gallery, title, fullscreen, publisher):
+    label = "Open dashboard in fullscreen" if fullscreen else "Open dashboard in new window"
+    activate(control(process, label, card(gallery, title)))
+    name = title + " — Gent Dashboard"
+    xid, = wait_for(process, lambda: visible_windows(name), "native window for " + title)
+    close = control(process, "Close dashboard window")
+    document = document_for(close)
+    control(process, title + " content", document, pyatspi.ROLE_HEADING)
+    assert all(not find(pyatspi.ROLE_HEADING, other + " content", root=document, exact=True, showing=False)
+               for other in TITLES if other != title)
+
+    if fullscreen:
+        wait_for(process, lambda: fullscreen_window(xid), "native board window fullscreen")
+        focus = control(process, "Focus " + title, document)
+        activate(focus)
+        wait_for(process, lambda: focus.getState().contains(pyatspi.STATE_FOCUSED), "focused board frame")
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+        wait_for(process, lambda: not fullscreen_window(xid), "Escape left board fullscreen")
+        assert visible_windows(name) == [xid]
+    else:
+        assert not fullscreen_window(xid)
+    activate(control(process, "Review " + title, document))
+    message, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "board action reached " + title)
+    assert message["text"].endswith("Review " + title + ".")
+    publisher.call("gent_ack", {"message_id": message["id"]})
+    activate(close)
+    wait_for(process, lambda: not visible_windows(name), "closed only " + title)
+    assert visible_windows("Gent Desktop")
+    if not fullscreen:
+        activate(control(process, label, card(gallery, title)))
+        reopened, = wait_for(process, lambda: visible_windows(name), "reopened window for " + title)
+        viewer = document_for(control(process, "Close dashboard window"))
+        control(process, title + " content", viewer, pyatspi.ROLE_HEADING)
+        subprocess.run(["xdotool", "windowactivate", "--sync", reopened, "key", "alt+F4"], check=True)
+        wait_for(process, lambda: not visible_windows(name), "window manager closed the reopened board")
+
+
+def exercise_board_windows(cli, home, env, stop):
+    order = ("Green", "Amber", "Blue")
+    with ExitStack() as publishers:
+        clients = {}
+        for title in TITLES:
+            client = Client([*cli, "mcp", "serve", "--binding", home / (title + ".key")])
+            publishers.callback(client.close)
+            clients[title] = client
+            client.call("gent_register", {"name": title + " fixture", "provider": "generic-mcp"})
+            client.call("gent_dashboard_publish", {"expected_revision": 0, "title": title,
+                        "html": f"<h1>{title} content</h1><button>Focus {title}</button>",
+                        "actions": [{"id": "review", "label": "Review " + title, "message": "Review " + title + "."}]})
+            publishers.callback(client.call, "gent_dashboard_delete", {"expected_revision": 1})
+        for restarted in (False, True):
+            with ExitStack() as session:
+                tray = session.enter_context(closing(TrayHost(home / "desktop.sock")))
+                process = subprocess.Popen([*cli, "desktop"], env=env)
+                session.callback(stop, process)
+                main = document_for(control(process, "Dashboard", role=pyatspi.ROLE_PAGE_TAB))
+                if not restarted:
+                    layout(process, main, TITLES, set())
+                    activate(control(process, "Blue", main))
+                    layout(process, main, TITLES, {"Blue"})
+                    drag(process, main, TITLES, cancel=True)
+                    layout(process, main, TITLES, {"Blue"})
+                    drag(process, main, TITLES, cancel=False)
+                layout(process, main, order, {"Blue"})
+                mini = open_panel(process, tray)
+                layout(process, mini, order, {"Blue"})
+                if not restarted:
+                    drag(process, mini, order, cancel=True)
+                    assert visible_windows("Gent Dashboards"), "first Escape during reorder dismissed the mini"
+                    layout(process, mini, order, {"Blue"})
+                    xid, = visible_windows("Gent Dashboards")
+                    activate(control(process, "Enter dashboard fullscreen", mini, role=None))
+                    wait_for(process, lambda: fullscreen_window(xid), "mini fullscreen before reorder")
+                    drag(process, mini, order, cancel=True)
+                    layout(process, mini, order, {"Blue"})
+                    assert fullscreen_window(xid), "cancelling reorder also left fullscreen"
+                    activate(control(process, "Focus Green", mini))
+                    subprocess.run(["xdotool", "key", "Escape"], check=True)
+                    wait_for(process, lambda: not fullscreen_window(xid), "next Escape returned mini to dock")
+                activate(control(process, "Blue", mini))
+                layout(process, mini, order, set())
+                layout(process, main, order, set())
+                if not restarted:
+                    activate(control(process, "Blue", mini))
+                    layout(process, main, order, {"Blue"})
+                    activate(control(process, "Close dashboard panel", mini))
+                    wait_for(process, lambda: not visible_windows("Gent Dashboards"), "mini closed")
+                    board_window(process, main, "Amber", False, clients["Amber"])
+                else:
+                    board_window(process, mini, "Blue", True, clients["Blue"])
+                    wait_for(process, lambda: not visible_windows("Gent Dashboards"), "mini dismissed on popout")
+                    layout(process, main, order, set())
+                tray.menu("Daemon running", lambda check, msg: wait_for(process, check, msg))("Quit Gent Desktop")
+                assert process.wait(timeout=10) == 0

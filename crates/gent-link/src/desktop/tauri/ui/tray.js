@@ -42,6 +42,17 @@
   desktop.addEventListener("click", () => {
     window.gent.openDesktop().catch(() => notice("bridge-error", "Could not open Gent Desktop.", true));
   });
+  const titlebar = byId("tray-bar");
+  function startMove(event) {
+    if (event.button !== 0 || event.ctrlKey || !window.gent || document.body.classList.contains("dashboard-fullscreen")) return;
+    if (event.target !== titlebar && !event.target.closest("h1")) return;
+    event.preventDefault();
+    window.gent.startTrayMove().catch(() => notice("bridge-error", "Could not move the dashboard panel.", true));
+  }
+  titlebar.addEventListener("mousedown", startMove);
+  titlebar.addEventListener("pointerdown", event => {
+    if (event.isPrimary && event.pointerType !== "mouse") startMove(event);
+  });
   const resizeError = () => notice("bridge-error", "Could not resize the dashboard panel.", true);
   const steps = {ArrowLeft: [-16, 0], ArrowRight: [16, 0], ArrowUp: [0, -16], ArrowDown: [0, 16]};
   for (const grip of byId("tray-grips").querySelectorAll("button")) {

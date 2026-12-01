@@ -1,5 +1,7 @@
 //! Linux panels send primary activation and context-menu requests over D-Bus.
 //! GTK owns the local fallback menu and the XEmbed icon on legacy panels.
+mod sway;
+
 use std::{
     cell::OnceCell,
     ffi::{CStr, CString, c_char, c_void},
@@ -29,6 +31,7 @@ unsafe extern "C" {
     fn gent_tray_status(label: *const c_char);
     fn gent_tray_open_menu();
     fn gent_tray_present(webview: *mut c_void);
+    fn gent_dashboard_start_move(window: *mut c_void) -> i32;
     fn gent_dashboard_start_resize(window: *mut c_void, edge: i32) -> i32;
     fn gent_dashboard_fullscreen(window: *mut c_void, enabled: i32);
     fn gent_dashboard_resize_by(window: *mut c_void, dx: i32, dy: i32);
@@ -107,6 +110,14 @@ pub(super) fn show_menu(_app: &AppHandle) {
 
 pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
     window.with_webview(|view| unsafe { gent_tray_present(view.inner().as_ptr().cast()) })
+}
+
+pub(super) fn start_move(window: &WebviewWindow) -> tauri::Result<()> {
+    let gtk = window.gtk_window()?;
+    if unsafe { gent_dashboard_start_move(gtk.as_ptr().cast()) } == 0 {
+        return Err(std::io::Error::other("Dashboard docking is unavailable for this drag").into());
+    }
+    Ok(())
 }
 
 pub(super) fn start_resize(

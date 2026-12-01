@@ -24,6 +24,7 @@ if [[ ${1:-} == --desktop-linux ]]; then
     # shellcheck disable=SC2016
     dbus-run-session -- xvfb-run -a sh -ec '
         openbox >/dev/null 2>&1 &
+        /usr/bin/python3 scripts/desktop_card_fixture.py
         exec /usr/bin/python3 scripts/smoke_tauri_linux.py "$@"
     ' sh "$cli_target/debug/gent" "$presenter_target/debug/gent-desktop"
     exit

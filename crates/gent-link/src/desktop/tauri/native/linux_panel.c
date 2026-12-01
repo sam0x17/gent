@@ -1,6 +1,7 @@
 // The dashboard's monitor, geometry and pointer state live on the GTK thread.
 #include "linux_tray.h"
 #include <gdk/gdkx.h>
+#include <gdk/gdkwayland.h>
 
 typedef struct { gint width, height; } Size;
 static const char saved_key[] = "gent-dashboard-user-size";
@@ -13,7 +14,55 @@ static gboolean dirty, wayland_released;
 static guint settle_timer;
 static guint placement_tick;
 static guint x11_timer;
+static gboolean moving, custom_dock, dock_dirty;
+static gint dock_offset = 10000;
+static GdkMonitor *session_dock;
+static gint session_offset;
+static guint64 sway_panel;
+static struct {
+    gint x, y, origin_x, origin_y, held_x, held_y;
+    gboolean pressed, traveled;
+} grab;
+
 static struct { GdkWindowEdge edge; gint x, y; Size size; } press;
+
+static gint dock_x(void) {
+    gint travel = area.width - current.width;
+    return area.x + (gint)(((gint64)travel * dock_offset + 5000) / 10000);
+}
+
+static gint offset_for(gint left) {
+    gint travel = area.width - current.width;
+    if (travel <= 0) return dock_offset;
+    return (gint)(((gint64)CLAMP(left - area.x, 0, travel) * 10000 + travel / 2) / travel);
+}
+
+static void save_dock(void) {
+    if (!dock_dirty) return;
+    g_set_object(&session_dock, output);
+    session_offset = dock_offset;
+    if (output_key) gent_tray_dock_save(output_key, dock_offset);
+    dock_dirty = FALSE;
+}
+
+// A disconnected preferred monitor falls back to the activation output without
+// replacing the stored choice. Identical anonymous monitors are session-only.
+static GdkMonitor *opening_output(GdkMonitor *fallback) {
+    GdkDisplay *display = gdk_monitor_get_display(fallback);
+    custom_dock = FALSE;
+    dock_offset = 10000;
+    for (gint i = 0; i < gdk_display_get_n_monitors(display); ++i) {
+        GdkMonitor *monitor = gdk_display_get_monitor(display, i);
+        g_autofree char *key = gent_dashboard_output_key(monitor);
+        gint offset;
+        if (session_dock == monitor) offset = session_offset;
+        else if (!key || !gent_tray_dock_read(key, &offset)) continue;
+        custom_dock = TRUE;
+        dock_offset = CLAMP(offset, 0, 10000);
+        return monitor;
+    }
+    return fallback;
+}
 
 static void resized(Size next) {
     Size *saved = g_object_get_data(G_OBJECT(output), saved_key);
@@ -42,24 +91,27 @@ static void hints(GtkWindow *window, Size min, Size max) {
     gtk_window_set_geometry_hints(window, NULL, &limits, GDK_HINT_MIN_SIZE | GDK_HINT_MAX_SIZE);
 }
 
-static void apply(GtkWindow *window, gboolean mapping) {
+static gboolean apply(GtkWindow *window, gboolean mapping) {
+    if (sway_panel && !gent_sway_place(sway_panel, dock_x(), area.y)) return FALSE;
     // A fixed initial request lets a decorationless window float on tiling Wayland compositors.
     if (mapping && gent_tray_wayland()) hints(window, current, current);
     else hints(window, (Size){MIN(240, current.width), MIN(160, current.height)},
                        (Size){area.width, area.height});
     gtk_window_resize(window, current.width, current.height);
-    if (!gent_tray_wayland()) gtk_window_move(window, area.x + area.width - current.width, area.y);
+    if (!gent_tray_wayland()) gtk_window_move(window, dock_x(), area.y);
+    return TRUE;
 }
 
 static void stop_drag(void) {
     save_size();
+    save_dock();
+    moving = FALSE;
     wayland_released = wayland_drag = x11_drag = FALSE;
     g_clear_handle_id(&settle_timer, g_source_remove);
     g_clear_handle_id(&x11_timer, g_source_remove);
 }
 
-static void restore(GtkWindow *window, gboolean mapping) {
-    stop_drag();
+static void restore_size(void) {
     Size *saved = g_object_get_data(G_OBJECT(output), saved_key);
     Size stored;
     if (!saved && output_key && gent_tray_size_read(output_key, &stored.width, &stored.height)) {
@@ -70,13 +122,24 @@ static void restore(GtkWindow *window, gboolean mapping) {
     // Clipping to a smaller workarea keeps the chosen size for when space returns.
     current = saved ? (Size){MIN(saved->width, area.width), MIN(saved->height, area.height)}
                     : (Size){area.width / 2 + area.width % 2, area.height / 2 + area.height % 2};
+}
+
+static void restore(GtkWindow *window, gboolean mapping) {
+    stop_drag();
+    restore_size();
     apply(window, mapping);
 }
 
+static gboolean read_workarea(GdkRectangle *bounds) {
+    if (sway_panel) return output_key && gent_sway_workarea(output_key, bounds);
+    *bounds = gent_dashboard_workarea(output);
+    return TRUE;
+}
+
 static void check_area(GtkWindow *window) {
-    if (!output || fullscreen || !gtk_widget_get_mapped(GTK_WIDGET(window))) return;
-    GdkRectangle next = gent_dashboard_workarea(output);
-    if (!gdk_rectangle_equal(&area, &next)) {
+    if (!output || fullscreen || moving || !gtk_widget_get_mapped(GTK_WIDGET(window))) return;
+    GdkRectangle next;
+    if (read_workarea(&next) && !gdk_rectangle_equal(&area, &next)) {
         area = next;
         restore(window, FALSE);
     }
@@ -87,7 +150,7 @@ static void monitor_changed(GdkMonitor *monitor G_GNUC_UNUSED, GParamSpec *prop 
     check_area(window);
 }
 
-static void select_output(GtkWindow *window, GdkMonitor *monitor) {
+static gboolean select_output(GtkWindow *window, GdkMonitor *monitor) {
     stop_drag();
     g_free(output_key);
     output_key = gent_dashboard_output_key(monitor);
@@ -97,7 +160,7 @@ static void select_output(GtkWindow *window, GdkMonitor *monitor) {
         g_signal_connect_object(output, "notify::workarea", G_CALLBACK(monitor_changed), window, 0);
         g_signal_connect_object(output, "notify::geometry", G_CALLBACK(monitor_changed), window, 0);
     }
-    area = gent_dashboard_workarea(output);
+    return read_workarea(&area);
 }
 
 static GdkFilterReturn root_property(GdkXEvent *native, GdkEvent *event G_GNUC_UNUSED, gpointer data) {
@@ -113,6 +176,8 @@ static GdkFilterReturn root_property(GdkXEvent *native, GdkEvent *event G_GNUC_U
 
 static void unmapped(GtkWidget *widget, gpointer data G_GNUC_UNUSED) {
     stop_drag();
+    sway_panel = 0;
+    grab.pressed = FALSE;
     if (placement_tick) {
         gtk_widget_remove_tick_callback(widget, placement_tick);
         placement_tick = 0;
@@ -133,7 +198,10 @@ static gboolean settled(gpointer data) {
     if (wayland_released || (pointer && gdk_device_get_window_at_position(pointer, NULL, NULL))) {
         GdkModifierType mods = 0;
         if (pointer) gdk_window_get_device_position(gtk_widget_get_window(widget), pointer, NULL, NULL, &mods);
-        if (wayland_released || !(mods & GDK_BUTTON1_MASK)) stop_drag();
+        if (wayland_released || !(mods & GDK_BUTTON1_MASK)) {
+            if (sway_panel) apply(GTK_WINDOW(widget), FALSE);
+            stop_drag();
+        }
     }
     return G_SOURCE_REMOVE;
 }
@@ -146,7 +214,7 @@ static void await_configure(GtkWindow *window) {
 static gboolean configured(GtkWindow *window, GdkEventConfigure *event,
                            gpointer data G_GNUC_UNUSED) {
     if (wayland_drag) {
-        check_area(window);
+        if (!sway_panel) check_area(window);
         if (!wayland_drag) return FALSE;
         if (gdk_window_get_state(event->window) & (GDK_WINDOW_STATE_FULLSCREEN | GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_TILED)) {
             stop_drag();
@@ -154,7 +222,13 @@ static gboolean configured(GtkWindow *window, GdkEventConfigure *event,
         }
         if (event->width > 0 && event->height > 0 && event->width <= area.width && event->height <= area.height &&
             (event->width != current.width || event->height != current.height)) {
+            gint right = dock_x() + current.width;
+            gboolean changed_width = event->width != current.width;
             resized((Size){event->width, event->height});
+            if (sway_panel && custom_dock && changed_width) {
+                dock_offset = offset_for(right - current.width);
+                dock_dirty = TRUE;
+            }
         }
         await_configure(window);
     }
@@ -172,7 +246,20 @@ static gboolean placed(GtkWidget *widget, GdkFrameClock *clock, gpointer data) {
     }
     if (presented < 3 && last - first < 30) return G_SOURCE_CONTINUE;
     placement_tick = 0;
-    if (presented < 3 || fullscreen) return G_SOURCE_REMOVE;
+    if (fullscreen || moving || wayland_drag) return G_SOURCE_REMOVE;
+    if (g_getenv("SWAYSOCK")) {
+        GdkRectangle frame;
+        sway_panel = gent_sway_panel(&frame);
+        if (sway_panel) {
+            GdkMonitor *preferred = opening_output(output);
+            if (select_output(GTK_WINDOW(widget), preferred)) {
+                restore(GTK_WINDOW(widget), FALSE);
+                return G_SOURCE_REMOVE;
+            }
+            sway_panel = 0;
+        }
+    }
+    if (presented < 3) return G_SOURCE_REMOVE;
     GdkWindow *surface = gtk_widget_get_window(widget);
     GdkMonitor *actual = gdk_display_get_monitor_at_window(gtk_widget_get_display(widget), surface);
     if (actual && actual != output) {
@@ -224,10 +311,8 @@ static gboolean state_changed(GtkWindow *window, GdkEventWindowState *event, gpo
     if (!(event->changed_mask & GDK_WINDOW_STATE_FULLSCREEN)) return FALSE;
     stop_drag();
     fullscreen = (event->new_window_state & GDK_WINDOW_STATE_FULLSCREEN) != 0;
-    if (!fullscreen && output && gtk_widget_get_mapped(GTK_WIDGET(window))) {
-        area = gent_dashboard_workarea(output);
+    if (!fullscreen && output && gtk_widget_get_mapped(GTK_WIDGET(window)) && read_workarea(&area))
         restore(window, FALSE);
-    }
     return FALSE;
 }
 
@@ -242,6 +327,12 @@ void gent_dashboard_fullscreen(GtkWindow *window, gboolean enabled) {
     stop_drag();
     fullscreen = TRUE;
     gtk_window_set_geometry_hints(window, NULL, NULL, 0);
+    if (gent_tray_wayland()) {
+        // GTK queues its hint update. GDK must also drop the workarea maximum
+        // before it processes the first fullscreen configure from xdg_toplevel.
+        GdkGeometry unconstrained = {0};
+        gdk_window_set_geometry_hints(gtk_widget_get_window(GTK_WIDGET(window)), &unconstrained, 0);
+    }
     GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(window));
     for (gint i = 0; i < gdk_display_get_n_monitors(display); ++i) {
         if (gdk_display_get_monitor(display, i) == output) {
@@ -273,14 +364,17 @@ void gent_dashboard_present(GtkWidget *webview, GdkMonitor *monitor) {
                 g_signal_connect(window, "destroy", G_CALLBACK(remove_filter), NULL);
             }
         }
-        select_output(window, monitor);
+        stop_drag();
+        select_output(window, gent_tray_wayland() ? monitor : opening_output(monitor));
         restore(window, TRUE);
     }
     // Tao creates hidden windows with hidden children and accept-focus off.
     gtk_window_set_accept_focus(window, TRUE);
     gtk_widget_show_all(widget);
     gtk_window_present(window);
-    if (gent_tray_wayland() && gdk_display_get_n_monitors(gtk_widget_get_display(widget)) > 1) {
+    if (gent_tray_wayland() && g_getenv("SWAYSOCK"))
+        gdk_wayland_window_set_application_id(gtk_widget_get_window(widget), "gent-dashboard-panel");
+    if (gent_tray_wayland() && (g_getenv("SWAYSOCK") || gdk_display_get_n_monitors(gtk_widget_get_display(widget)) > 1)) {
         gint64 *frame = g_new(gint64, 1);
         *frame = gdk_frame_clock_get_frame_counter(gtk_widget_get_frame_clock(widget));
         placement_tick = gtk_widget_add_tick_callback(widget, placed, frame, g_free);
@@ -288,12 +382,18 @@ void gent_dashboard_present(GtkWidget *webview, GdkMonitor *monitor) {
 }
 
 static void resize(GtkWindow *window, Size start, gint64 dx, gint64 dy) {
+    gint right = dock_x() + current.width;
     Size next = {
-        dx ? CLAMP(start.width + dx, MIN(240, area.width), area.width) : start.width,
+        dx ? CLAMP(start.width + dx, MIN(240, area.width), right - area.x) : start.width,
         dy ? CLAMP(start.height + dy, MIN(160, area.height), area.height) : start.height
     };
     if (next.width == current.width && next.height == current.height) return;
+    gboolean changed_width = next.width != current.width;
     resized(next);
+    if (custom_dock && changed_width) {
+        dock_offset = offset_for(right - current.width);
+        dock_dirty = TRUE;
+    }
     apply(window, FALSE);
 }
 
@@ -309,12 +409,62 @@ static void update_drag(GtkWindow *window, gint x, gint y) {
     resize(window, press.size, dx, dy);
 }
 
+static gboolean moved(GtkWindow *window, gint x, gint y) {
+    grab.traveled |= gtk_drag_check_threshold(GTK_WIDGET(window), grab.origin_x, grab.origin_y, x, y);
+    return grab.traveled;
+}
+
+static void finish_move(GtkWindow *window, gint x, gint y) {
+    if (!moved(window, x, y)) { stop_drag(); return; }
+    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(window));
+    GdkMonitor *target = gdk_display_get_monitor_at_point(display, x, y);
+    if (!target) { restore(window, FALSE); return; }
+    g_autoptr(GObject) previous = g_object_ref(G_OBJECT(output));
+    gint previous_offset = dock_offset;
+    if (select_output(window, target)) {
+        restore_size();
+        dock_offset = offset_for(x - MIN(grab.x, current.width - 1));
+        if (apply(window, FALSE)) {
+            if (previous != G_OBJECT(target) || dock_offset != previous_offset) {
+                custom_dock = dock_dirty = TRUE;
+                save_dock();
+            }
+            return;
+        }
+    }
+    // The compositor may have removed the target workspace while the button
+    // was held. A rejected drop must not become next open's preference.
+    dock_offset = previous_offset;
+    select_output(window, GDK_MONITOR(previous));
+    restore_size();
+}
+
+static gboolean finish_held_move(gpointer data) {
+    x11_timer = 0;
+    finish_move(GTK_WINDOW(data), grab.held_x, grab.held_y);
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean track_x11(gpointer data) {
     GtkWindow *window = GTK_WINDOW(data);
     GdkDevice *device = gdk_seat_get_pointer(gdk_display_get_default_seat(gtk_widget_get_display(GTK_WIDGET(window))));
     gint x, y;
     GdkModifierType mods = 0;
     if (device) gdk_window_get_device_position(gdk_get_default_root_window(), device, &x, &y, &mods);
+    if (moving) {
+        if (device && (mods & GDK_BUTTON1_MASK)) {
+            grab.held_x = x;
+            grab.held_y = y;
+            if (moved(window, x, y)) gtk_window_move(window, x - grab.x, y - grab.y);
+            return G_SOURCE_CONTINUE;
+        }
+        x11_timer = 0;
+        // Let a queued GTK release supply the exact drop. If WebKit consumed
+        // it, use the last held position; afterwards the pointer can move freely.
+        if (device) x11_timer = g_timeout_add(32, finish_held_move, window);
+        else restore(window, FALSE);
+        return G_SOURCE_REMOVE;
+    }
     if (mods & GDK_BUTTON1_MASK) {
         update_drag(window, x, y);
         return G_SOURCE_CONTINUE;
@@ -331,8 +481,9 @@ static void begin_drag(GtkWindow *window, GdkWindowEdge edge, GdkDevice *device,
     if (gent_tray_wayland()) {
         gboolean horizontal = edge != GDK_WINDOW_EDGE_NORTH && edge != GDK_WINDOW_EDGE_SOUTH;
         gboolean vertical = edge != GDK_WINDOW_EDGE_WEST;
-        hints(window, (Size){MIN(240, horizontal ? area.width : current.width),
-                             MIN(160, vertical ? area.height : current.height)}, (Size){area.width, area.height});
+        gint max_width = sway_panel && horizontal ? dock_x() + current.width - area.x : area.width;
+        hints(window, (Size){MIN(240, horizontal ? max_width : current.width),
+                             MIN(160, vertical ? area.height : current.height)}, (Size){max_width, area.height});
         wayland_drag = TRUE;
         gdk_window_begin_resize_drag_for_device(gtk_widget_get_window(GTK_WIDGET(window)), edge,
                                                 device, GDK_BUTTON_PRIMARY, x, y, time);
@@ -356,6 +507,15 @@ static void border_pressed(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUS
     if (!event || !gdk_event_get_root_coords(event, &root_x, &root_y)) return;
     GtkWidget *widget = GTK_WIDGET(window);
     gint hit = border_hit(widget, x, y);
+    grab.pressed = hit == PANEL_CONTENT && event->type == GDK_BUTTON_PRESS &&
+                   event->button.button == GDK_BUTTON_PRIMARY;
+    if (grab.pressed) {
+        grab.x = (gint)x;
+        grab.y = (gint)y;
+        grab.held_x = grab.origin_x = (gint)root_x;
+        grab.held_y = grab.origin_y = (gint)root_y;
+        grab.traveled = FALSE;
+    }
     if (hit == PANEL_CONTENT || (hit != UNUSED_BORDER && event->type != GDK_BUTTON_PRESS)) return;
     // Even a press on an inactive part of the native inset must be claimed:
     // otherwise Tauri starts a generic undecorated-window resize there.
@@ -364,19 +524,50 @@ static void border_pressed(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUS
         begin_drag(window, edges[hit], gdk_event_get_device(event), (gint)root_x, (gint)root_y, gdk_event_get_time(event));
 }
 
-static void released(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUSED, gdouble x G_GNUC_UNUSED,
-                     gdouble y G_GNUC_UNUSED, GtkWindow *window) {
+static void released(GtkGestureMultiPress *gesture, gint count G_GNUC_UNUSED, gdouble x,
+                     gdouble y, GtkWindow *window) {
+    grab.pressed = FALSE;
+    if (moving && sway_panel) {
+        // Wayland's implicit pointer grab delivers the release relative to the
+        // surface even on another monitor. Keep the toplevel anchored until drop.
+        finish_move(window, grab.origin_x + (gint)x - grab.x, grab.origin_y + (gint)y - grab.y);
+        return;
+    }
     if (wayland_drag) {
         wayland_released = TRUE;
         await_configure(window);
         return;
     }
-    if (!x11_drag) return;
+    if (!x11_drag && !moving) return;
     const GdkEvent *event = gtk_gesture_get_last_event(GTK_GESTURE(gesture), NULL);
     gdouble root_x, root_y;
-    if (event && gdk_event_get_root_coords(event, &root_x, &root_y))
+    if (event && gdk_event_get_root_coords(event, &root_x, &root_y)) {
+        if (moving) { finish_move(window, (gint)root_x, (gint)root_y); return; }
         update_drag(window, (gint)root_x, (gint)root_y);
+    }
     stop_drag();
+}
+
+gboolean gent_dashboard_start_move(GtkWindow *window) {
+    GtkWidget *widget = GTK_WIDGET(window);
+    if (!output || fullscreen || !gtk_widget_get_mapped(widget)) return FALSE;
+    if (!grab.pressed) return TRUE; // A click can end before the WebKit bridge runs.
+    GdkWindow *surface = gtk_widget_get_window(widget);
+    GdkDevice *device = gdk_seat_get_pointer(gdk_display_get_default_seat(gdk_window_get_display(surface)));
+    if (!device) return FALSE;
+    GdkModifierType mods = 0;
+    gdk_window_get_device_position(surface, device, NULL, NULL, &mods);
+    if (!(mods & GDK_BUTTON1_MASK)) return TRUE;
+    if (gent_tray_wayland()) {
+        GdkRectangle frame;
+        if (!sway_panel || gent_sway_panel(&frame) != sway_panel) return FALSE;
+        grab.origin_x = frame.x + grab.x;
+        grab.origin_y = frame.y + grab.y;
+    }
+    stop_drag();
+    moving = TRUE;
+    if (!gent_tray_wayland()) x11_timer = g_timeout_add(16, track_x11, window);
+    return TRUE;
 }
 
 gboolean gent_dashboard_start_resize(GtkWindow *window, gint edge) {
@@ -400,4 +591,5 @@ void gent_dashboard_resize_by(GtkWindow *window, gint dx, gint dy) {
     stop_drag();
     resize(window, current, dx, dy);
     save_size();
+    save_dock();
 }

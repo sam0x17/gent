@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Gent Dashboard</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <style>
+    header { display: flex; justify-content: flex-end; gap: 4px; padding: 4px 10px }
+    .dashboard-fullscreen > header { order: 1 }
+  </style>
+  <script defer src="ui.js"></script>
+  <script defer src="dashboards.js"></script>
+  <script defer src="popout.js"></script>
+</head>
+<body>
+  <header aria-label="Dashboard window controls">
+    <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen"></button>
+    <button type="button" id="close-dashboard" aria-label="Close dashboard window" title="Close dashboard window">×</button>
+  </header>
+  <p role="status" id="bridge-error" hidden></p>
+  <main id="dashboard-content"></main>
+</body>
+</html>

@@ -7,7 +7,7 @@ window.gentDashboards = (() => {
   let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
   let refreshQueued = false;
-  let tray = false;
+  let tray = false, single = false, ordering, pendingMove;
 
   window.addEventListener("message", event => {
     const height = event.data?.gentBoardHeight;
@@ -115,27 +115,74 @@ window.gentDashboards = (() => {
     return control;
   }
 
+  function openButton(card, fullscreen) {
+    const label = fullscreen ? "Open dashboard in fullscreen" : "Open dashboard in new window";
+    const control = describedButton(label, "", () => {
+      window.gent.openDashboard(card.row.agent, fullscreen)
+        .catch(() => report("Could not open this dashboard.", true));
+    });
+    control.disabled = !window.gent?.openDashboard;
+    control.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path/></svg>';
+    control.firstChild.firstChild.setAttribute("d", fullscreen ?
+      "M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5" : "M13 4h7v7m0-7L10 14m-1-8H4v14h14v-5");
+    return control;
+  }
+
   function createCard(row) {
     const node = el("article", null, "board-card");
     const header = el("header", null, "board-bar");
     const heading = el("div", null, "board-heading");
-    const title = el("h2"), chat = el("span", null, "board-publisher");
-    heading.append(title, chat);
+    const h2 = el("h2"), chat = el("span", null, "board-publisher");
+    heading.append(h2, chat);
     header.append(heading);
     const body = el("div", null, "board-document");
     const actions = el("div", null, "board-actions");
     node.append(header, body, actions);
-    const card = {node, title, chat, body, actions, row, source: null, frame: null};
+    const card = {node, title:h2, chat, body, actions, row, source:null, frame:null};
     if (row.agent) {
+      node.dataset.agent = row.agent;
       card.time = el("time", null, "board-updated");
       heading.append(card.time);
+      const tools = el("div", null, "board-tools");
+      if (!single) {
+        card.toggle = button("", () => {
+          request("dashboard_collapse", {agent:row.agent, collapsed:!card.row.collapsed})
+            .catch(() => report("Could not change dashboard visibility.", true));
+        }, "board-toggle");
+        body.id = "board-document-" + row.agent;
+        actions.id = "board-actions-" + row.agent;
+        card.toggle.setAttribute("aria-controls", body.id + " " + actions.id);
+        h2.append(card.toggle);
+        card.title = card.toggle;
+        card.move = describedButton("Reorder dashboard", "⠿", () => ordering.activate(node));
+        card.move.className = "board-move";
+        card.move.setAttribute("aria-describedby", "board-order-help");
+        card.move.setAttribute("aria-keyshortcuts", "ArrowUp ArrowDown ArrowLeft ArrowRight Home End");
+        card.move.addEventListener("keydown", event => ordering.key(event, node));
+        header.prepend(card.move);
+        // A press on an icon followed by release over the heading can produce a
+        // click targeting their common ancestor. Only a background press toggles it.
+        let backgroundPress = false;
+        header.addEventListener("pointerdown", event => {
+          backgroundPress = event.button === 0 && !event.target.closest("button");
+        });
+        header.addEventListener("click", event => {
+          if (backgroundPress && !event.target.closest("button")) card.toggle.click();
+          backgroundPress = false;
+        });
+        tools.append(openButton(card, false), openButton(card, true));
+      }
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
       addRefreshIcon(card.update);
-      const hide = describedButton("Hide dashboard", "×", () => {
-        request("dashboard_hide", {agent: card.row.agent}).catch(() => report("Could not hide dashboard.", true));
-      });
-      hide.className = "board-hide";
-      header.append(card.update, hide);
+      tools.append(card.update);
+      if (!single) {
+        const hide = describedButton("Hide dashboard", "×", () => {
+          request("dashboard_hide", {agent:row.agent}).catch(() => report("Could not hide dashboard.", true));
+        });
+        hide.className = "board-hide";
+        tools.append(hide);
+      }
+      header.append(tools);
     }
     return card;
   }
@@ -238,6 +285,19 @@ window.gentDashboards = (() => {
     card.chat.textContent = row.chat;
     if (card.time) updateTime(card);
     updateRefreshButton(card);
+    if (card.toggle) {
+      const collapsed = row.collapsed === true;
+      card.toggle.setAttribute("aria-expanded", String(!collapsed));
+      card.move.setAttribute("aria-label", "Reorder " + row.board.title);
+      card.move.title = "Reorder " + row.board.title + " · drag or use arrow keys";
+      if (collapsed && (card.body.contains(document.activeElement) || card.actions.contains(document.activeElement)))
+        card.toggle.focus({preventScroll:true});
+      card.body.hidden = card.actions.hidden = collapsed;
+      if (collapsed) {
+        removeDocument(card);
+        return;
+      }
+    }
     const widgets = row.agent ? (row.board.widgets || []).filter(w => w.kind === "button") : [];
     updateActions(card, widgets);
     const interactive = typeof row.board.html === "string";
@@ -247,6 +307,10 @@ window.gentDashboards = (() => {
 
   function renderRows(rows) {
     const keys = new Set(rows.map(row => row.agent || "example"));
+    const orderChanged = rows.length !== list.children.length ||
+      rows.some((row, i) => (row.agent || undefined) !== list.children[i]?.dataset.agent);
+    if (orderChanged) ordering?.close();
+    const focused = list.contains(document.activeElement) ? document.activeElement : null;
     for (const [key, card] of cards) {
       if (!keys.has(key)) {
         removeDocument(card);
@@ -257,18 +321,27 @@ window.gentDashboards = (() => {
     rows.forEach((row, i) => {
       const key = row.agent || "example";
       let card = cards.get(key);
-      if (!card || list.children[i] !== card.node) {
-        // Moving a mounted iframe reloads its one-use URL in WebKit.
-        if (card) {
-          removeDocument(card);
-          card.node.remove();
-        }
+      if (!card) {
         card = createCard(row);
         cards.set(key, card);
-        list.insertBefore(card.node, list.children[i] || null);
       }
+      if (list.children[i] !== card.node) {
+        // WebKit reloads a reparented iframe. Its URL is single-use.
+        if (card.node.isConnected && list.moveBefore) list.moveBefore(card.node, list.children[i] || null);
+        else {
+          removeDocument(card);
+          list.insertBefore(card.node, list.children[i] || null);
+        }
+      }
+      if (card.move) card.move.hidden = rows.length < 2;
       renderCard(card, row);
     });
+    if (focused?.isConnected && !focused.closest("[hidden]") && focused !== document.activeElement)
+      focused.focus({preventScroll:true});
+    if (orderChanged && pendingMove) {
+      ordering.moved(pendingMove);
+      pendingMove = null;
+    }
   }
 
   function setHidden(labels) {
@@ -327,12 +400,12 @@ window.gentDashboards = (() => {
       summary.replaceChildren();
       if (reply.pro_required) {
         summary.textContent = "Dashboards require Gent Pro for this cluster.";
-        if (!tray) summary.append(" ", external("View plans", "https://gent.link/pricing"));
+        if (!tray && !single) summary.append(" ", external("View plans", "https://gent.link/pricing"));
       } else if (!reply.rows.length && (reply.example || (tray && !reply.error))) {
         summary.textContent = reply.all_hidden ? "All dashboards are hidden." : "No chats have published a dashboard.";
       }
       summary.hidden = !summary.textContent;
-      const showExample = !tray && reply.example && !reply.rows.length;
+      const showExample = !single && !tray && reply.example && !reply.rows.length;
       renderRows(showExample ? [reply.example] : reply.rows);
     } else if (reply.stale && !stale) {
       stale = true;
@@ -350,14 +423,16 @@ window.gentDashboards = (() => {
     schedulePoll();
     if (rowIndex >= 0 && !hide.isConnected && (tray || !restore.hidden)) {
       const adjacent = list.children[Math.min(rowIndex, list.children.length - 1)];
-      const control = adjacent?.querySelector(".board-bar button:enabled") ||
+      const update = cards.get(adjacent?.dataset.agent)?.update;
+      const control = (update && !update.disabled ? update : adjacent?.querySelector(".board-toggle")) ||
         (tray ? document.getElementById("close-tray") : restore.querySelector("summary"));
-      control.focus();
+      control?.focus();
     }
   }
 
   function mount(container, options = {}) {
     tray = options.tray === true;
+    single = options.single === true;
     summary = el("p", null, "board-summary");
     feedback = el("p", null, "board-feedback");
     feedback.setAttribute("role", "status");
@@ -371,22 +446,37 @@ window.gentDashboards = (() => {
       bay.tabIndex = 0;
       bay.setAttribute("role", "region");
       bay.setAttribute("aria-label", "Dashboard list");
-    } else {
+    } else if (!single) {
       restore = el("details", null, "board-restore");
       restore.append(el("summary"), el("div"));
       restore.hidden = true;
       bay.append(restore);
     }
     container.replaceChildren(summary, feedback, retry, bay);
+    if (!single) {
+      const help = el("span", "Drag to reorder, use the arrow keys, or choose a position.", "sr-only");
+      help.id = "board-order-help";
+      const status = el("span", "", "sr-only");
+      status.setAttribute("role", "status");
+      container.append(help, status);
+      ordering = window.gentDashboardOrder(list, (agent, before) => {
+        pendingMove = agent;
+        request("dashboard_move", {agent, before}).catch(() => {
+          pendingMove = null;
+          report("Could not move the dashboard.", true);
+        });
+      }, text => { status.textContent = text; });
+    }
   }
 
   function visible(next) {
     if (next === shown) return;
     shown = next;
+    if (!shown) ordering?.close();
     if (shown) {
       if (tray) void readClock(); // The native popup opens with a full snapshot.
       else refresh();
-    } else if (tray) {
+    } else if (tray || single) {
       renderRows([]);
       refreshing.clear();
       refreshQueued = reading = stale = false;

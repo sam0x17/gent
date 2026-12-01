@@ -1,7 +1,8 @@
-//! The desktop owns visibility. The daemon owns the boards and their revisions.
+//! Desktop owns card visibility, order and collapse. The daemon owns the boards and revisions.
 use super::super::charts;
 use crate::owner;
 use anyhow::{Context, Result, ensure};
+use arrangement::{Arrangement, Edit};
 use gent_protocol::OwnerOp;
 use preferences::{Hidden, Label};
 use serde::{Deserialize, Serialize};
@@ -9,7 +10,9 @@ use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
+mod arrangement;
 mod grouping;
+pub(super) mod popout;
 mod preferences;
 mod remote;
 #[cfg(test)]
@@ -31,12 +34,30 @@ pub(super) struct Click {
 }
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Collapse {
+    agent: String,
+    collapsed: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Move {
+    agent: String,
+    // A missing destination is malformed. Only explicit null means the end.
+    #[serde(deserialize_with = "Option::deserialize")]
+    before: Option<String>,
+}
+
+#[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
     Dashboard(Layout),
     DashboardLayout(Layout),
     DashboardHide { agent: String },
     DashboardRestore { agent: String },
+    DashboardCollapse(Collapse),
+    DashboardMove(Move),
     DashboardClick(Click),
     DashboardRefresh(Revision),
 }
@@ -50,6 +71,10 @@ pub(super) enum TrayRequest {
     Read(Layout),
     #[serde(rename = "tray_dashboard_hide")]
     Hide { agent: String },
+    #[serde(rename = "tray_dashboard_collapse")]
+    Collapse(Collapse),
+    #[serde(rename = "tray_dashboard_move")]
+    Move(Move),
     #[serde(rename = "tray_dashboard_refresh")]
     Refresh(Revision),
     #[serde(rename = "tray_dashboard_click")]
@@ -74,6 +99,8 @@ impl TrayRequest {
             }
             Self::Read(layout) => Request::Dashboard(layout),
             Self::Hide { agent } => Request::DashboardHide { agent },
+            Self::Collapse(value) => Request::DashboardCollapse(value),
+            Self::Move(value) => Request::DashboardMove(value),
             Self::Refresh(board) => Request::DashboardRefresh(board),
             Self::Click(click) => Request::DashboardClick(click),
         };
@@ -135,18 +162,21 @@ struct View {
     // Only the last complete set of daemon pages lives in memory.
     rows: Vec<Row>,
     hidden: Hidden,
+    arrangement: Arrangement,
 }
 
 impl View {
     fn new(file: &Path, layout: Layout, mut rows: Vec<Row>) -> Result<Self> {
         layout.validate()?;
-        rows.sort_by_cached_key(|r| r.chat.to_lowercase());
         let hidden = preferences::for_rows(file, &rows)?;
+        let arrangement = Arrangement::for_rows(file, &rows)?;
+        arrangement.apply(&mut rows);
         Ok(Self {
             file: file.into(),
             layout,
             rows,
             hidden,
+            arrangement,
         })
     }
 
@@ -161,15 +191,7 @@ impl View {
         for line in rows.chunks_mut(self.layout.chart_widths.len()) {
             let width = usize::from(self.layout.chart_widths[line.len() - 1]);
             for row in line {
-                // Only the supervisor can supply presentation metadata. All
-                // indices refer to this board's complete widget array.
-                row.board.extra.remove("layout_v1");
-                if let Some(groups) = grouping::sections(&row.board.widgets) {
-                    row.board.extra.insert("layout_v1".into(), groups);
-                }
-                for widget in &mut row.board.widgets {
-                    charts::decorate(widget, &self.layout.palette, width);
-                }
+                row.decorate(&self.layout, width);
             }
         }
         json!({"rows":rows,"hidden":self.labels()})
@@ -190,9 +212,11 @@ impl View {
             .iter()
             .find(|row| row.agent == agent)
             .context("Dashboard is no longer available. Refresh the dashboard.")?;
+        let latest = Arrangement::load(&self.file)?;
         self.hidden = preferences::edit(&self.file, |hidden| {
             hidden.entry(agent).or_insert_with(|| Label::from(row));
         })?;
+        self.set_arrangement(latest);
         Ok(self.render())
     }
 
@@ -201,15 +225,38 @@ impl View {
             self.hidden.contains_key(&agent),
             "Dashboard is no longer hidden. Refresh the dashboard."
         );
+        let latest = Arrangement::load(&self.file)?;
+        self.hidden = preferences::edit(&self.file, |hidden| {
+            hidden.remove(&agent);
+        })?;
         // Reopening a hidden private file requires a fresh owner snapshot.
         if let Some(row) = self.rows.iter_mut().find(|row| row.agent == agent) {
             row.board.extra.remove("static_html");
             row.board.extra.remove("html");
         }
-        self.hidden = preferences::edit(&self.file, |hidden| {
-            hidden.remove(&agent);
-        })?;
+        self.set_arrangement(latest);
         Ok(self.render())
+    }
+
+    fn arrange(&mut self, agent: &str, edit: Edit) -> Result<Value> {
+        let latest = Arrangement::edit(
+            &self.file,
+            &self.rows,
+            &self.hidden,
+            publisher(agent)?,
+            edit,
+        )?;
+        self.set_arrangement(latest);
+        Ok(self.render())
+    }
+
+    fn set_arrangement(&mut self, latest: Arrangement) -> bool {
+        if latest == self.arrangement {
+            return false;
+        }
+        self.arrangement = latest;
+        self.arrangement.apply(&mut self.rows);
+        true
     }
 }
 
@@ -264,7 +311,7 @@ impl Page {
             Request::Dashboard(layout) => {
                 // On open, reuse private HTML only via a fresh digest confirmation.
                 // Dropping the old comparison state forces a complete first frame.
-                let rows = fetch(home, &file, self.view.as_ref()).await;
+                let rows = fetch(home, &file, self.view.as_ref(), None).await;
                 if matches!(surface, Surface::Tray { open_id: Some(_) }) {
                     self.view = None;
                 }
@@ -285,6 +332,17 @@ impl Page {
             Request::DashboardRestore { agent } => {
                 self.view_mut().and_then(|v| v.restore(publisher(&agent)?))
             }
+            Request::DashboardCollapse(Collapse { agent, collapsed }) => self
+                .view_mut()
+                .and_then(|v| v.arrange(&agent, Edit::Collapse(collapsed))),
+            Request::DashboardMove(Move { agent, before }) => self.view_mut().and_then(|v| {
+                v.arrange(
+                    &agent,
+                    Edit::Move {
+                        before: before.as_deref().map(publisher).transpose()?,
+                    },
+                )
+            }),
             Request::DashboardClick(Click {
                 agent,
                 revision,
@@ -401,7 +459,13 @@ impl Page {
         error: anyhow::Error,
     ) -> Result<Value> {
         self.fresh = false;
-        if self.view.is_some() {
+        if let Some(view) = &mut self.view {
+            // Local edits on the other surface also apply to a stale display.
+            if view.set_arrangement(Arrangement::load(file)?) {
+                let mut reply = view.render();
+                reply["error"] = error.to_string().into();
+                return Ok(reply);
+            }
             return Err(error);
         }
         // On first open the daemon can be offline. The user can still restore
@@ -414,9 +478,12 @@ impl Page {
 
     fn resize(&mut self, layout: Layout) -> Result<Value> {
         layout.validate()?;
-        let Some(view) = self.view.as_mut().filter(|v| v.layout != layout) else {
+        let Some(view) = self.view.as_mut() else {
             return Ok(json!({"unchanged":true,"layout_only":true}));
         };
+        if !view.set_arrangement(Arrangement::load(&view.file)?) && view.layout == layout {
+            return Ok(json!({"unchanged":true,"layout_only":true}));
+        }
         view.layout = layout;
         let mut reply = view.render();
         reply["layout_only"] = true.into();
@@ -431,15 +498,40 @@ impl Page {
         widget: Option<String>,
     ) -> Result<Value> {
         let id = publisher(agent)?;
+        let row = self
+            .view
+            .as_mut()
+            .filter(|view| self.fresh && !view.hidden.contains_key(&id))
+            .and_then(|view| view.rows.iter_mut().find(|row| row.agent == id))
+            .context("Dashboard changed. Refresh before clicking.")?;
+        row.action(home, revision, widget).await
+    }
+}
+
+impl Row {
+    fn decorate(&mut self, layout: &Layout, width: usize) {
+        // Only the supervisor can supply presentation metadata. All
+        // indices refer to this board's complete widget array.
+        self.board.extra.remove("layout_v1");
+        if let Some(groups) = grouping::sections(&self.board.widgets) {
+            self.board.extra.insert("layout_v1".into(), groups);
+        }
+        for widget in &mut self.board.widgets {
+            charts::decorate(widget, &layout.palette, width);
+        }
+    }
+
+    async fn action(
+        &mut self,
+        home: &Path,
+        revision: u64,
+        widget: Option<String>,
+    ) -> Result<Value> {
         ensure!(
-            self.fresh
-                && self
-                    .view
-                    .as_ref()
-                    .is_some_and(|v| v.visible().any(|r| r.agent == id && r.revision == revision)),
+            self.revision == revision,
             "Dashboard changed. Refresh before clicking."
         );
-        let agent = id.to_string();
+        let agent = self.agent.to_string();
         let request_id = Uuid::now_v7().to_string();
         if let Some(widget) = widget {
             owner(
@@ -464,16 +556,10 @@ impl Page {
         )
         .await?;
         let pending = result["refresh_pending"] == true;
-        if let Some(row) = self
-            .view
-            .as_mut()
-            .and_then(|v| v.rows.iter_mut().find(|r| r.agent == id))
-        {
-            if pending {
-                row.extra.insert("refresh_pending".into(), true.into());
-            } else {
-                row.extra.remove("refresh_pending");
-            }
+        if pending {
+            self.extra.insert("refresh_pending".into(), true.into());
+        } else {
+            self.extra.remove("refresh_pending");
         }
         Ok(json!({"refresh_pending":pending}))
     }
@@ -491,7 +577,12 @@ struct BoardPage {
     remote_html_candidates: std::collections::BTreeMap<String, Vec<Uuid>>,
 }
 
-async fn fetch(home: &Path, file: &Path, previous: Option<&View>) -> Result<Vec<Row>> {
+async fn fetch(
+    home: &Path,
+    file: &Path,
+    previous: Option<&View>,
+    selected: Option<Uuid>,
+) -> Result<Vec<Row>> {
     let mut after = None;
     let mut rows = Vec::new();
     loop {
@@ -505,11 +596,17 @@ async fn fetch(home: &Path, file: &Path, previous: Option<&View>) -> Result<Vec<
             .await?,
         )
         .context("invalid dashboard page")?;
-        if !page.remote_html_candidates.is_empty() {
+        if let Some(selected) = selected {
+            page.rows.retain(|row| row.agent == selected);
+        }
+        if !page.rows.is_empty() && !page.remote_html_candidates.is_empty() {
             let hidden = preferences::for_rows(file, &[])?;
             remote::project(home, &mut page, previous, &hidden).await;
         }
         rows.extend(page.rows);
+        if selected.is_some() && !rows.is_empty() {
+            return Ok(rows);
+        }
         let Some(cursor) = page.next else {
             return Ok(rows);
         };

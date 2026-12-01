@@ -5,26 +5,36 @@ private var fullscreenHooksKey: UInt8 = 0
 
 private final class FullscreenHooks: NSObject {
     private var monitor: Any?
-    private let tray: Bool
-    private let exited: @convention(c) (Bool) -> Void
+    private let label: String
+    private let changed: @convention(c) (UnsafePointer<CChar>, Bool) -> Void
 
-    init(window: NSWindow, tray: Bool, escape: @escaping @convention(c) (Bool) -> Bool,
-         exited: @escaping @convention(c) (Bool) -> Void) {
-        self.tray = tray
-        self.exited = exited
+    init(window: NSWindow, label: String, escape: @escaping @convention(c) (UnsafePointer<CChar>) -> Bool,
+         changed: @escaping @convention(c) (UnsafePointer<CChar>, Bool) -> Void) {
+        self.label = label
+        self.changed = changed
         super.init()
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
-            guard let window, event.window === window, event.keyCode == 53,
-                  event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty,
-                  escape(tray) else { return event }
-            return nil
+        // TrayControl owns Escape for the popup, including its final dismissal.
+        if label != "tray-dashboard" {
+            var consumedEscape = false
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak window] event in
+                guard let window, event.window === window, event.keyCode == 53,
+                      event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return event }
+                if !event.isARepeat { consumedEscape = label.withCString(escape) }
+                return consumedEscape ? nil : event
+            }
         }
+        NotificationCenter.default.addObserver(self, selector: #selector(didEnter),
+            name: NSWindow.didEnterFullScreenNotification, object: window)
         NotificationCenter.default.addObserver(self, selector: #selector(didExit),
             name: NSWindow.didExitFullScreenNotification, object: window)
     }
 
     @objc private func didExit(_ notification: Notification) {
-        exited(tray)
+        label.withCString { changed($0, false) }
+    }
+
+    @objc private func didEnter(_ notification: Notification) {
+        label.withCString { changed($0, true) }
     }
 
     deinit {
@@ -34,18 +44,19 @@ private final class FullscreenHooks: NSObject {
 }
 
 @_cdecl("gent_fullscreen_watch")
-public func gentFullscreenWatch(_ pointer: UnsafeRawPointer, _ tray: Bool,
-                                _ escape: @escaping @convention(c) (Bool) -> Bool,
-                                _ exited: @escaping @convention(c) (Bool) -> Void) {
+public func gentFullscreenWatch(_ pointer: UnsafeRawPointer, _ name: UnsafePointer<CChar>,
+                                _ escape: @escaping @convention(c) (UnsafePointer<CChar>) -> Bool,
+                                _ changed: @escaping @convention(c) (UnsafePointer<CChar>, Bool) -> Void) {
     let window = Unmanaged<NSWindow>.fromOpaque(pointer).takeUnretainedValue()
     guard objc_getAssociatedObject(window, &fullscreenHooksKey) == nil else { return }
-    if !tray {
+    let label = String(cString: name)
+    if label != "tray-dashboard" {
         // Tao calls toggleFullScreen: on this viewer. An accessory app's window
         // needs an explicit primary fullscreen role for AppKit to honor the toggle.
         window.collectionBehavior = window.collectionBehavior
             .subtracting([.fullScreenAuxiliary, .fullScreenNone]).union(.fullScreenPrimary)
     }
-    let hooks = FullscreenHooks(window: window, tray: tray, escape: escape, exited: exited)
+    let hooks = FullscreenHooks(window: window, label: label, escape: escape, changed: changed)
     objc_setAssociatedObject(window, &fullscreenHooksKey, hooks, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
 }
 

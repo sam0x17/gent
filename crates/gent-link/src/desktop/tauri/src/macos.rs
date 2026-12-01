@@ -19,12 +19,16 @@ unsafe extern "C" {
         item: *const c_void,
         click: extern "C" fn(bool),
         dismiss: extern "C" fn(),
+        escape_key: extern "C" fn() -> bool,
         read: unsafe extern "C" fn(*const c_char, *mut i32, *mut i32) -> bool,
         save: unsafe extern "C" fn(*const c_char, i32, i32),
+        read_dock: unsafe extern "C" fn(*const c_char, *mut i32) -> bool,
+        save_dock: unsafe extern "C" fn(*const c_char, i32),
     ) -> bool;
     fn gent_mac_end_tray_tracking();
     fn gent_mac_show_popup(window: *mut c_void) -> bool;
     fn gent_mac_set_tray_fullscreen(window: *mut c_void, enabled: bool) -> bool;
+    fn gent_mac_start_move(window: *mut c_void) -> bool;
     fn gent_mac_start_resize(window: *mut c_void, edge: i32) -> bool;
     fn gent_mac_resize_by(window: *mut c_void, dx: i32, dy: i32) -> bool;
     fn gent_mac_initialize(diagnose: bool, reply: extern "C" fn(*const u8, usize));
@@ -32,7 +36,8 @@ unsafe extern "C" {
     fn gent_mac_protect_webview(
         view: *mut c_void,
         board_size: *const c_char,
-        ready: extern "C" fn(bool),
+        context: *mut c_void,
+        ready: extern "C" fn(*mut c_void, bool, bool),
     );
 }
 
@@ -63,6 +68,11 @@ extern "C" fn dismiss() {
     }
 }
 
+extern "C" fn tray_escape_key() -> bool {
+    TRAY.get()
+        .is_some_and(|(app, _)| crate::dashboard_fullscreen::escape_key(app, crate::shell::TRAY))
+}
+
 pub(super) fn install_tray(app: &tauri::App, tray: &TrayIcon) -> tauri::Result<()> {
     let installed = tray.with_inner_tray_icon(|tray| {
         tray.ns_status_item().is_some_and(|item| {
@@ -72,8 +82,11 @@ pub(super) fn install_tray(app: &tauri::App, tray: &TrayIcon) -> tauri::Result<(
                     std::ptr::from_ref(&*item).cast(),
                     click,
                     dismiss,
+                    tray_escape_key,
                     crate::tray_sizes::gent_tray_size_read,
                     crate::tray_sizes::gent_tray_size_save,
+                    crate::tray_sizes::gent_tray_dock_read,
+                    crate::tray_sizes::gent_tray_dock_save,
                 )
             }
         })
@@ -117,6 +130,12 @@ pub(super) fn set_tray_fullscreen(window: &WebviewWindow, enabled: bool) -> taur
         "could not change dashboard panel fullscreen",
         move |ptr| unsafe { gent_mac_set_tray_fullscreen(ptr, enabled) },
     )
+}
+
+pub(super) fn start_move(window: &WebviewWindow) -> tauri::Result<()> {
+    with_panel(window, "could not move the dashboard panel", |ptr| unsafe {
+        gent_mac_start_move(ptr)
+    })
 }
 
 pub(super) fn start_resize(
@@ -166,9 +185,10 @@ fn with_panel(
 pub(super) unsafe fn protect_webview(
     view: *mut c_void,
     board_size: &CStr,
-    ready: extern "C" fn(bool),
+    context: *mut c_void,
+    ready: extern "C" fn(*mut c_void, bool, bool),
 ) {
-    unsafe { gent_mac_protect_webview(view, board_size.as_ptr(), ready) };
+    unsafe { gent_mac_protect_webview(view, board_size.as_ptr(), context, ready) };
 }
 
 pub(super) fn launch_unmanaged() -> Result<(), Box<dyn Error>> {

@@ -60,6 +60,12 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
 
     agent(publish(0, "<p>First</p>")).await?;
     let first = pages.respond(&home, main).await;
+    let popout = json!({"op":"popout_dashboard","agent":id,"request_id":ticket}).to_string();
+    let detached = pages.respond(&home, &popout).await;
+    assert_eq!(detached["page"], "popout_dashboard");
+    assert_eq!(detached["request_id"], ticket);
+    assert_eq!(detached["rows"][0]["board"], first["rows"][0]["board"]);
+    assert!(detached.get("hidden").is_none());
     for _ in 0..2 {
         let ticket = Uuid::new_v4().to_string().to_uppercase();
         let opened = pages.respond(&home, &open(&ticket)).await;
@@ -77,6 +83,21 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
         pages.respond(&home, main).await,
         json!({"page":"dashboard","unchanged":true})
     );
+
+    for (op, other, collapsed) in [
+        ("dashboard_collapse", tray, true),
+        ("tray_dashboard_collapse", main, false),
+    ] {
+        let edit = json!({"op":op,"agent":id,"collapsed":collapsed}).to_string();
+        let changed = pages.respond(&home, &edit).await;
+        assert_eq!(changed["visibility_changed"], true);
+        let observed = pages.respond(&home, other).await;
+        assert_eq!(observed["rows"], changed["rows"]);
+        assert_eq!(observed["rows"][0]["collapsed"], collapsed);
+        assert_eq!(observed["rows"][0]["revision"], 1);
+        assert_eq!(observed["rows"][0]["board"]["html"], "<p>First</p>");
+        assert_eq!(pages.respond(&home, other).await["unchanged"], true);
+    }
 
     agent(publish(1, "<p>Second</p>")).await?;
     for op in [tray, main] {
@@ -120,6 +141,7 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
     ] {
         let hide = json!({"op":hide_op,"agent":id}).to_string();
         let hidden = pages.respond(&home, &hide).await;
+        assert_eq!(pages.respond(&home, &popout).await["rows"], json!([]));
         assert_eq!(hidden["visibility_changed"], true);
         assert_eq!(hidden["rows"], json!([]));
         assert_eq!(hidden["hidden"][0]["agent"], *id);
@@ -161,6 +183,9 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
     assert_eq!(offline["rows"], json!([]));
     assert_eq!(offline["hidden"], json!([]));
     fs::remove_file(home.join("test-entitlement"))?;
+    let detached = pages.respond(&home, &popout).await;
+    assert_eq!(detached["rows"], json!([]));
+    assert_eq!(detached["pro_required"], true);
     let free = pages.respond(&home, &open(&ticket)).await;
     assert_eq!(free["request_id"], ticket);
     assert_eq!(free["rows"], json!([]));

@@ -13,6 +13,7 @@ import tempfile
 
 import pyatspi
 
+from desktop_board_windows_fixture import exercise_board_windows
 from desktop_directory_fixture import exercise_nodes, exercise_chats
 from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
@@ -219,6 +220,7 @@ def run(binary, presenter, scratch, state):
         with closing(TrayHost(home / "desktop.sock")) as tray:
             sizes = exercise(cli, home, env, publisher, agent, [created["node"], remote, hosted], tray)
         restart_desktop(cli, home, env, sizes)
+        exercise_board_windows(cli, home, env, stop)
         assert daemon.poll() is None, "quitting Desktop stopped the daemon"
 
 

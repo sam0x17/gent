@@ -201,16 +201,16 @@ def exercise_board_sizes(process, document, window, area, tall_title, short_titl
              "physical click reached the next board after the wheel scroll", timeout=5)
 
 
-def panel_geometry(process, window, area, width, height):
+def panel_geometry(process, window, area, width, height, *, left=None):
     """Read the presenter's X11 client bounds after the window manager applies the change."""
     current = None
     def read():
         nonlocal current
         current = window_bounds(window)
-        wanted = (area.x + area.width - width, area.y, width, height)
+        wanted = (area.x + area.width - width if left is None else left, area.y, width, height)
         return current if all(abs(a - b) <= 1 for a, b in zip(current, wanted)) else None
     try:
-        return wait_for(process, read, f"top-right {width}×{height} at work area "
+        return wait_for(process, read, f"docked {width}×{height} at work area "
                         f"{area.x},{area.y} {area.width}×{area.height}", timeout=8)
     except RuntimeError as error:
         raise AssertionError(f"{error}; observed X11 bounds {current}") from error
@@ -395,6 +395,23 @@ def panel_content(process, xid, heading):
     return close, document, native
 
 
+def move_panel(process, document, native, area, width, height):
+    heading = find(pyatspi.ROLE_HEADING, "Gent Dashboards", exact=True, root=document)
+    box = heading.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    x, y = box.x + 20, box.y + box.height // 2
+    start_x, start_y, _, _ = window_bounds(native)
+    left = area.x + (area.width - width) // 2
+    drop_x, drop_y = left + x - start_x, area.y + 80
+    subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1"], check=True)
+    try:
+        subprocess.run(["xdotool", "sleep", "0.2", "mousemove", str(drop_x), str(drop_y)], check=True)
+        wait_for(process, lambda: window_bounds(native)[:2] == (left, drop_y - (y - start_y)),
+                 "held titlebar followed the pointer", timeout=5)
+    finally:
+        subprocess.run(["xdotool", "mouseup", "1"], check=True)
+    panel_geometry(process, native, area, width, height, left=left)
+
+
 def check_restarted_tray(process, tray, heading, sizes):
     display = Gdk.Display.get_default()
     if display.get_n_monitors() == 1:
@@ -406,19 +423,22 @@ def check_restarted_tray(process, tray, heading, sizes):
         with panel_workarea(process, display, reservation) as (area,):
             assert area.height < height
             close, _, native = panel_content(process, mapped_panel(process, tray, area), heading)
-            panel_geometry(process, native, area, width, area.height)
+            panel_geometry(process, native, area, width, area.height, left=area.x + (area.width - width) // 2)
             pointer_click(close)
             wait_for(process, lambda: not visible_windows("Gent Dashboards"), "closed clamped panel")
         wait_for(process, lambda: display.get_monitor(0).get_workarea().height == monitor.height,
                  "normal work area restored")
-    for i, (width, height) in enumerate(sizes):
-        monitor = display.get_monitor(i)
+    # Activate on the first screen even when the last drag targeted another one.
+    xid = mapped_panel(process, tray, display.get_monitor(0).get_workarea())
+    _, document, native = panel_content(process, xid, heading)
+    monitor = display.get_monitor(len(sizes) - 1)
+    area = monitor.get_workarea()
+    width, height = sizes[-1]
+    panel_geometry(process, native, area, width, height, left=area.x + (area.width - width) // 2)
+    if len(sizes) > 1:
+        monitor = display.get_monitor(0)
         area = monitor.get_workarea()
-        close, document, native = panel_content(process, mapped_panel(process, tray, area), heading)
-        panel_geometry(process, native, area, width, height)
-        if i < len(sizes) - 1:
-            pointer_click(close)
-            wait_for(process, lambda: not visible_windows("Gent Dashboards"), "closed restored panel")
+        move_panel(process, document, native, area, *sizes[0])
     # Quit from fullscreen. The supervisor must retain the user's docked size.
     enter = find(None, "Enter dashboard fullscreen", root=document, exact=True)
     assert enter.queryAction().doAction(0)
@@ -596,6 +616,14 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             sizes = [window_bounds(native)[2:]]
             if len(areas) > 1:
                 sizes.append((second_width, second_height + 16))
+            destination = areas[len(sizes) - 1]
+            move_panel(process, document, native, destination, *sizes[-1])
+            close = find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True, root=document)
+            pointer_click(close)
+            wait_for(process, lambda: not visible_windows(panel_title), "closed user-positioned panel")
+            _, document, native = open_panel(expected=second_heading)
+            panel_geometry(process, native, destination, *sizes[-1],
+                           left=destination.x + (destination.width - sizes[-1][0]) // 2)
             for target in (title, "Second tray board"):
                 header = find(pyatspi.ROLE_HEADING, target, root=document, exact=True, showing=False)
                 card = pyatspi.findAncestor(header, lambda node: node.getRole() == pyatspi.ROLE_ARTICLE)

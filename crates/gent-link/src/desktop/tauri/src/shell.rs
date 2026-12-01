@@ -2,7 +2,10 @@ use crate::{board::Boards, protocol};
 use serde_json::Value;
 use std::{
     process::{Command, Stdio},
-    sync::Mutex,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use tauri::{Manager, Url, WebviewWindow};
 use uuid::Uuid;
@@ -11,34 +14,43 @@ pub(crate) const MAIN: &str = "main";
 pub(crate) const TRAY: &str = "tray-dashboard";
 
 pub(crate) struct Shell {
-    main: Page,
-    tray: Page,
+    main: Arc<Page>,
+    tray: Arc<Page>,
+    pub(super) popouts: crate::popout::Windows,
 }
 
 pub(crate) struct Page {
     // Each trusted top frame gets its own capability and startup queue.
     key: String,
     file: &'static str,
+    pub(super) protection: crate::protection::Filter,
+    reordering: AtomicBool,
     initial: Mutex<Option<Vec<Value>>>,
 }
 
 impl Shell {
     pub(crate) fn new() -> Self {
         Self {
-            main: Page::new("index.html"),
-            tray: Page::new("tray.html"),
+            main: Arc::new(Page::new("index.html")),
+            tray: Arc::new(Page::new("tray.html")),
+            popouts: Default::default(),
         }
     }
 
-    pub(crate) fn page(&self, label: &str) -> Result<&Page, &'static str> {
+    pub(crate) fn page(&self, label: &str) -> Result<Arc<Page>, &'static str> {
         match label {
-            MAIN => Ok(&self.main),
-            TRAY => Ok(&self.tray),
-            _ => Err("Unknown desktop window"),
+            MAIN => Ok(self.main.clone()),
+            TRAY => Ok(self.tray.clone()),
+            _ => self.popouts.page(label).ok_or("Unknown desktop window"),
         }
     }
 
-    fn authorize(&self, label: &str, url: Option<&Url>, key: &str) -> Result<&Page, &'static str> {
+    fn authorize(
+        &self,
+        label: &str,
+        url: Option<&Url>,
+        key: &str,
+    ) -> Result<Arc<Page>, &'static str> {
         let page = self.page(label)?;
         if key == page.key && url.is_some_and(|url| trusted(url, page.file)) {
             Ok(page)
@@ -55,9 +67,11 @@ impl Shell {
 }
 
 impl Page {
-    fn new(file: &'static str) -> Self {
+    pub(super) fn new(file: &'static str) -> Self {
         Self {
             file,
+            protection: Default::default(),
+            reordering: AtomicBool::new(false),
             key: Uuid::new_v4().simple().to_string(),
             initial: Mutex::new(Some(Vec::new())),
         }
@@ -74,12 +88,19 @@ impl Page {
     }
 
     fn deliver(&self, window: &WebviewWindow, value: Value) {
+        if value["visible"] == false {
+            self.reordering.store(false, Ordering::Relaxed);
+        }
         let mut initial = self.initial.lock().expect("desktop queue lock");
         if let Some(queue) = initial.as_mut() {
             queue.push(value);
         } else {
             self.dispatch(window, &value);
         }
+    }
+
+    pub(super) fn take_reordering(&self) -> bool {
+        self.reordering.swap(false, Ordering::Relaxed)
     }
 
     fn dispatch(&self, window: &WebviewWindow, value: &Value) {
@@ -92,7 +113,7 @@ impl Page {
         let file = self.file;
         if window.eval(format!(
             "if (location.protocol==='tauri:' && location.host==='localhost' && !location.search && (location.pathname==='/{file}' || ('{file}'==='index.html' && location.pathname==='/'))) window.dispatchEvent(new CustomEvent('gent-message',{{detail:JSON.parse({encoded})}}))"
-        )).is_err() {
+        )).is_err() && !crate::popout::is_window(window.label()) {
             window.app_handle().exit(1);
         }
     }
@@ -141,9 +162,15 @@ pub(crate) async fn gent_board(
     key: String,
     value: crate::board::Document,
 ) -> Result<String, &'static str> {
-    shell.authorize(window.label(), window.url().ok().as_ref(), &key)?;
-    let scripts = crate::protection::scripts(window.label()).await?;
-    window.state::<Boards>().prepare(value, scripts)
+    let page = shell.authorize(window.label(), window.url().ok().as_ref(), &key)?;
+    let scripts = page.protection.scripts().await?;
+    if crate::popout::is_window(window.label()) && !shell.popouts.may_prepare(window.label(), &page)
+    {
+        return Err("Dashboard is no longer available");
+    }
+    window
+        .state::<Boards>()
+        .prepare(window.label(), value, scripts)
 }
 
 #[cfg(target_os = "linux")]
@@ -189,10 +216,26 @@ pub(crate) fn gent_bridge(
         "hour_cycle" => Ok(crate::macos::hour_cycle().map(str::to_owned)),
         #[cfg(target_os = "linux")]
         "hour_cycle" => Ok(hour_cycle().map(str::to_owned)),
+        "open_dashboard" if matches!(window.label(), MAIN | TRAY) => {
+            let (agent, fullscreen): (String, bool) =
+                serde_json::from_value(value).map_err(|_| "Invalid dashboard window request")?;
+            crate::popout::open(&window, &agent, fullscreen)?;
+            Ok(None)
+        }
         "dashboard_fullscreen" => {
             let enabled = value.as_bool().ok_or("Expected a fullscreen state")?;
             crate::dashboard_fullscreen::set(&window, enabled)
                 .map_err(|_| "Could not change dashboard fullscreen")?;
+            Ok(None)
+        }
+        "dashboard_reordering" if matches!(window.label(), MAIN | TRAY) => {
+            let on = value
+                .as_bool()
+                .ok_or("Expected a dashboard reorder state")?;
+            page.reordering.store(
+                on && window.is_visible().unwrap_or(false),
+                Ordering::Relaxed,
+            );
             Ok(None)
         }
         "show_prepared_tray" if window.label() == TRAY => {
@@ -207,6 +250,11 @@ pub(crate) fn gent_bridge(
         }
         "open_desktop" if window.label() == TRAY => {
             crate::present(window.app_handle(), None);
+            Ok(None)
+        }
+        "start_tray_move" if window.label() == TRAY => {
+            crate::platform::start_move(&window)
+                .map_err(|_| "Could not move the dashboard panel")?;
             Ok(None)
         }
         "start_tray_resize" if window.label() == TRAY => {
@@ -232,6 +280,8 @@ pub(crate) fn gent_bridge(
             let op = match value["op"].as_str() {
                 Some("dashboard") => "tray_dashboard",
                 Some("dashboard_hide") => "tray_dashboard_hide",
+                Some("dashboard_collapse") => "tray_dashboard_collapse",
+                Some("dashboard_move") => "tray_dashboard_move",
                 Some("dashboard_click") => "tray_dashboard_click",
                 Some("dashboard_refresh") => "tray_dashboard_refresh",
                 _ => return Err("Unknown tray dashboard request"),
@@ -239,11 +289,14 @@ pub(crate) fn gent_bridge(
             value["op"] = op.into();
             protocol::send(&value).map(|()| None)
         }
-        "send" => protocol::send(&value).map(|()| None),
+        "send" if crate::popout::is_window(window.label()) => {
+            crate::popout::send(&window, value).map(|()| None)
+        }
+        "send" if window.label() == MAIN => protocol::send(&value).map(|()| None),
         "release_board" => {
             window
                 .state::<Boards>()
-                .release(value.as_str().ok_or("Invalid board URL")?);
+                .release(window.label(), value.as_str().ok_or("Invalid board URL")?);
             Ok(None)
         }
         "open" if window.label() == MAIN => {

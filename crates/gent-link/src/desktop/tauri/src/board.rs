@@ -23,7 +23,7 @@ pub(super) struct Document {
 }
 
 #[derive(Default)]
-pub(super) struct Boards(Mutex<HashMap<Uuid, (Instant, Document)>>);
+pub(super) struct Boards(Mutex<HashMap<Uuid, (String, Instant, Document)>>);
 
 pub(super) fn identifier(url: &str) -> Option<Uuid> {
     let id = url.strip_prefix(PREFIX)?;
@@ -34,6 +34,7 @@ pub(super) fn identifier(url: &str) -> Option<Uuid> {
 impl Boards {
     pub(super) fn prepare(
         &self,
+        label: &str,
         mut document: Document,
         scripts_available: bool,
     ) -> Result<String, &'static str> {
@@ -42,25 +43,41 @@ impl Boards {
         }
         document.interactive &= scripts_available;
         let mut entries = self.0.lock().expect("desktop board lock");
-        entries.retain(|_, (created, _)| created.elapsed() < LOAD_TIMEOUT);
+        entries.retain(|_, (_, created, _)| created.elapsed() < LOAD_TIMEOUT);
         let id = Uuid::new_v4();
-        entries.insert(id, (Instant::now(), document));
+        entries.insert(id, (label.into(), Instant::now(), document));
         Ok(format!("{PREFIX}{}", id.simple()))
     }
 
-    pub(super) fn release(&self, url: &str) {
+    pub(super) fn release(&self, label: &str, url: &str) {
         if let Some(id) = identifier(url) {
-            self.0.lock().expect("desktop board lock").remove(&id);
+            self.take(label, id);
         }
     }
 
-    pub(super) fn response(&self, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    fn take(&self, label: &str, id: Uuid) -> Option<Document> {
+        let mut entries = self.0.lock().expect("desktop board lock");
+        if entries.get(&id)?.0 != label {
+            return None;
+        }
+        entries
+            .remove(&id)
+            .filter(|(_, created, _)| created.elapsed() < LOAD_TIMEOUT)
+            .map(|(_, _, d)| d)
+    }
+
+    pub(super) fn clear(&self, label: &str) {
+        self.0
+            .lock()
+            .expect("desktop board lock")
+            .retain(|_, (owner, _, _)| owner != label);
+    }
+
+    pub(super) fn response(&self, label: &str, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
         let document = (request.method() == Method::GET)
             .then(|| identifier(&request.uri().to_string()))
             .flatten()
-            .and_then(|id| self.0.lock().expect("desktop board lock").remove(&id))
-            .filter(|(created, _)| created.elapsed() < LOAD_TIMEOUT)
-            .map(|(_, document)| document);
+            .and_then(|id| self.take(label, id));
         let (sandbox, scripts) = if document.as_ref().is_some_and(|d| d.interactive) {
             ("sandbox allow-scripts", "script-src 'unsafe-inline'")
         } else {
@@ -100,6 +117,7 @@ mod tests {
             let boards = Boards::default();
             let url = boards
                 .prepare(
+                    "owner",
                     Document {
                         html: "<article>Local result</article>".into(),
                         interactive,
@@ -108,7 +126,9 @@ mod tests {
                 )
                 .unwrap();
             let get = Request::get(&url).body(Vec::new()).unwrap();
-            let response = boards.response(&get);
+            boards.release("other", &url);
+            assert_eq!(boards.response("other", &get).status(), 404);
+            let response = boards.response("owner", &get);
             assert_eq!(response.status(), 200);
             assert_eq!(response.headers()["Cache-Control"], "no-store");
             let csp = response.headers()["Content-Security-Policy"]
@@ -117,7 +137,7 @@ mod tests {
             assert_eq!(csp.contains("sandbox allow-scripts"), scripts);
             assert!(!csp.contains("allow-same-origin"));
             assert!(csp.contains("connect-src 'none'"));
-            assert_eq!(boards.response(&get).status(), 404);
+            assert_eq!(boards.response("owner", &get).status(), 404);
         }
     }
 }

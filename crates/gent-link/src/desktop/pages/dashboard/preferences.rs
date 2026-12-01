@@ -40,7 +40,7 @@ pub(super) fn path(home: &Path, cfg: &Config) -> PathBuf {
     home.join(format!("desktop-hidden-boards-{digest:x}.json"))
 }
 
-fn read(file: &Path) -> Result<(Snapshot, Hidden)> {
+pub(super) fn read(file: &Path) -> Result<(Snapshot, Hidden)> {
     let snapshot = Snapshot::read(file)?;
     snapshot.private()?;
     let hidden = match &snapshot.text {

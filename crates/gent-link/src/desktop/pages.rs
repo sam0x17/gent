@@ -15,6 +15,7 @@ use std::path::Path;
 enum PageRequest {
     Dashboard(dashboard::Request),
     Tray(dashboard::TrayRequest),
+    Popout(dashboard::popout::Request),
     Other(Request),
 }
 
@@ -172,6 +173,7 @@ impl Pages {
         use dashboard::Surface;
         let (request, surface) = match serde_json::from_str::<PageRequest>(line) {
             Ok(PageRequest::Dashboard(request)) => (request, Surface::Main),
+            Ok(PageRequest::Popout(request)) => return request.respond(home).await,
             Ok(PageRequest::Tray(tray)) => tray.into_dashboard(),
             Ok(PageRequest::Other(request)) => return self.other(home, request).await,
             Err(_) => return json!({"page":"settings","error":"Invalid desktop request"}),
@@ -198,13 +200,22 @@ impl Pages {
             request,
             dashboard::Request::DashboardHide { .. } | dashboard::Request::DashboardRestore { .. }
         );
+        let arrangement = matches!(
+            request,
+            dashboard::Request::DashboardCollapse(_) | dashboard::Request::DashboardMove(_)
+        );
         let mut reply = page.respond(home, request, &surface).await;
         if visibility && reply.get("error").is_none() {
             // The other window must reread visibility before using cached private HTML or controls.
             *other = dashboard::Page::default();
-            if reply["pro_required"] != true {
-                reply["visibility_changed"] = true.into();
-            }
+        }
+        // Order and collapse only change presentation. Keep the other surface's
+        // confirmed rows so it can render those preferences even if offline.
+        if (visibility || arrangement)
+            && reply.get("error").is_none()
+            && reply["pro_required"] != true
+        {
+            reply["visibility_changed"] = true.into();
         }
         if read && reply.get("error").is_some() {
             reply["read_failed"] = true.into();

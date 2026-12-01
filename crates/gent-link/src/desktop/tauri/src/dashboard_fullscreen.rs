@@ -2,7 +2,7 @@
 //! already in OS fullscreen keeps that state when the dashboard controls return.
 use crate::{platform, shell};
 use serde_json::json;
-use std::sync::Mutex;
+use std::{collections::HashMap, sync::Mutex};
 use tauri::{AppHandle, Manager, WebviewWindow};
 
 #[derive(Clone, Copy)]
@@ -11,18 +11,15 @@ struct Session {
 }
 
 #[derive(Default)]
-pub(super) struct Fullscreen {
-    main: Mutex<Option<Session>>,
-    tray: Mutex<Option<Session>>,
-}
+pub(super) struct Fullscreen(Mutex<HashMap<String, Session>>);
 
 impl Fullscreen {
-    fn session(&self, label: &str) -> &Mutex<Option<Session>> {
-        match label {
-            shell::MAIN => &self.main,
-            shell::TRAY => &self.tray,
-            _ => unreachable!("fullscreen is available only to the two presenter windows"),
-        }
+    pub(super) fn forget(&self, label: &str) -> Option<bool> {
+        self.0
+            .lock()
+            .expect("dashboard fullscreen")
+            .remove(label)
+            .map(|s| s.entered_native)
     }
 }
 
@@ -42,39 +39,69 @@ fn change_window(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
 
 pub(super) fn set(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
     let state = window.state::<Fullscreen>();
-    let session = state.session(window.label());
+    let label = window.label();
     if enabled {
-        if session.lock().expect("dashboard fullscreen").is_none() {
-            let entered_native = !crate::fullscreen_native::is_fullscreen(window)?;
-            *session.lock().expect("dashboard fullscreen") = Some(Session { entered_native });
-            if entered_native && let Err(error) = change_window(window, true) {
-                session.lock().expect("dashboard fullscreen").take();
+        if !state
+            .0
+            .lock()
+            .expect("dashboard fullscreen")
+            .contains_key(label)
+        {
+            // A popout owns its fullscreen state. On its first show GTK may
+            // still be mapping the window and have no GdkWindow to query.
+            let enter = crate::popout::is_window(label)
+                || !crate::fullscreen_native::is_fullscreen(window)?;
+            state.0.lock().expect("dashboard fullscreen").insert(
+                label.into(),
+                Session {
+                    entered_native: enter,
+                },
+            );
+            if enter && let Err(error) = change_window(window, true) {
+                state.forget(label);
                 return Err(error);
             }
         }
-    } else {
-        // Native transitions can synchronously deliver window notifications.
-        let previous = session.lock().expect("dashboard fullscreen").take();
-        if previous.is_some_and(|s| s.entered_native)
-            && let Err(error) = change_window(window, false)
-        {
-            *session.lock().expect("dashboard fullscreen") = previous;
-            return Err(error);
-        }
+    } else if state.forget(label) == Some(true)
+        && let Err(error) = change_window(window, false)
+    {
+        state.0.lock().expect("dashboard fullscreen").insert(
+            label.into(),
+            Session {
+                entered_native: true,
+            },
+        );
+        return Err(error);
     }
-    let active = session.lock().expect("dashboard fullscreen").is_some();
-    notify(window, active);
+    notify(window, enabled);
     Ok(())
 }
 
-// Also used on window dismissal and when a menu action switches away from Dashboard.
+pub(super) fn cancel_reorder(app: &AppHandle, label: &str) -> bool {
+    if !matches!(label, shell::MAIN | shell::TRAY) {
+        return false;
+    }
+    let shell = app.state::<shell::Shell>();
+    if let Some(window) = app.get_webview_window(label)
+        && shell.page(label).is_ok_and(|page| page.take_reordering())
+    {
+        shell.deliver(&window, json!({"dashboard_reorder_cancel":true}));
+        return true;
+    }
+    false
+}
+
+pub(super) fn escape_key(app: &AppHandle, label: &str) -> bool {
+    cancel_reorder(app, label) || escape(app, label)
+}
+
 pub(super) fn escape(app: &AppHandle, label: &str) -> bool {
     let active = app
         .state::<Fullscreen>()
-        .session(label)
+        .0
         .lock()
         .expect("dashboard fullscreen")
-        .is_some();
+        .contains_key(label);
     if active
         && let Some(window) = app.get_webview_window(label)
         && let Err(error) = set(&window, false)
@@ -84,15 +111,22 @@ pub(super) fn escape(app: &AppHandle, label: &str) -> bool {
     active
 }
 
-pub(super) fn native_exit(app: &AppHandle, label: &str) {
-    let was_active = app
-        .state::<Fullscreen>()
-        .session(label)
-        .lock()
-        .expect("dashboard fullscreen")
-        .take()
-        .is_some();
-    if was_active && let Some(window) = app.get_webview_window(label) {
+pub(super) fn native_change(app: &AppHandle, label: &str, active: bool) {
+    let state = app.state::<Fullscreen>();
+    let Some(window) = app.get_webview_window(label) else {
+        return;
+    };
+    if active {
+        if crate::popout::is_window(label) {
+            state.0.lock().expect("dashboard fullscreen").insert(
+                label.into(),
+                Session {
+                    entered_native: true,
+                },
+            );
+            notify(&window, true);
+        }
+    } else if state.forget(label).is_some() {
         notify(&window, false);
     }
 }

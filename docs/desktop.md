@@ -18,13 +18,15 @@ Closing the window hides it in the tray. **Quit Gent Desktop** exits the compani
 
 Click the Gent menu-bar icon on macOS or the tray icon on Linux to open a compact panel of published boards. It uses the same visible boards as the full **Dashboard** tab. If no boards are published or all are hidden, the click opens the tray menu.
 
-By default, the panel opens at 50% of the available work area’s width and 50% of its height. On macOS and X11, it opens in the top-right corner of that area. On plain Wayland, the compositor can choose a different position.
+By default, the panel opens at 50% of the available work area’s width and 50% of its height. On macOS, X11 and Sway, the panel starts in the top-right corner. Drag the **Gent Dashboards** titlebar to slide it along the top edge or move it to another monitor. The panel follows the pointer on macOS and X11. On Sway it docks at the new position when you release it. Gent remembers the display and horizontal position for the next time you open the panel. Other Wayland compositors control window placement.
 
 Drag the top or bottom grip to change the panel’s height, the left grip to change its width, or the bottom-left corner to change both. Gent remembers the width and height you chose for each display, including after you quit or update the app. If the usable screen area shrinks, the panel fits the available space and returns to your chosen size when space permits.
 
-On a card in the compact panel, click the circular arrow to request an update, choose a publisher action, or click **×** to hide that board. In the panel header, the gear opens the full Gent Desktop window, and a single click on **×** closes the panel. Outside fullscreen, you can also dismiss the panel by clicking outside it or pressing **Escape**.
+Click a dashboard’s title to collapse or expand that card. Drag its title to change the order. During the drag, the gallery folds all cards into labeled rows and marks where the card will land. Release to place it, or press **Escape** to cancel. Each card returns to its previous expanded or collapsed state. The compact panel and full **Dashboard** tab share the saved layout for this profile.
 
-Use the fullscreen toggle in the compact panel or in the full app’s **Dashboard** tab to expand the entire dashboard view. Click the toggle again or press **Escape** to return to the same view at its previous size.
+Use the pop-out button in a card’s header to open that dashboard in its own window. The adjacent fullscreen button opens that dashboard alone in fullscreen. The fullscreen button in the gallery titlebar still expands the whole gallery.
+
+In the compact panel header, the gear opens the full Gent Desktop window, and **×** closes the panel. Outside fullscreen, you can also dismiss the panel by clicking outside it or pressing **Escape**.
 
 **Dashboard** shows the web pages your chats publish. The circular arrow beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.
 

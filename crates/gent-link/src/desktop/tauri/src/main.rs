@@ -4,6 +4,7 @@ mod dashboard_fullscreen;
 mod fullscreen_native;
 #[cfg(target_os = "linux")]
 mod linux_tray;
+mod popout;
 mod popup;
 #[cfg(target_os = "linux")]
 use linux_tray as platform;
@@ -89,7 +90,17 @@ fn menu_action(app: &AppHandle, id: &str) {
 fn receive(app: &AppHandle, mut value: Value) {
     if let Some(sizes) = value.get_mut("tray_sizes") {
         tray_sizes::restore(sizes.take());
+        if let Some(dock) = value.get_mut("tray_dock") {
+            tray_sizes::restore_dock(dock.take());
+        }
         return;
+    }
+    if value["page"] == "popout_dashboard" {
+        popout::receive(app, &value);
+        return;
+    }
+    if matches!(value["page"].as_str(), Some("dashboard" | "tray_dashboard")) {
+        popout::gallery_changed(app, &value);
     }
     if value["visibility_changed"] == true {
         if value["page"] == "dashboard" {
@@ -143,7 +154,7 @@ fn read_supervisor(app: AppHandle) {
     });
 }
 
-fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWindow> {
+fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     let page = app.state::<Shell>();
     let page = page.page(label).expect("desktop window label");
     let file = page.file();
@@ -171,6 +182,19 @@ fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWi
             .decorations(false)
             .always_on_top(true)
             .skip_taskbar(true)
+    } else if popout::is_window(label) {
+        // Reopening the same publisher creates a fresh private WebKitGTK
+        // context. Tauri caches scheme registrations by data directory.
+        #[cfg(target_os = "linux")]
+        let builder = builder.data_directory(
+            app.path()
+                .app_cache_dir()?
+                .join(format!("board-context-{}", uuid::Uuid::new_v4())),
+        );
+        builder
+            .title("Gent Dashboard")
+            .inner_size(820., 600.)
+            .min_inner_size(320., 240.)
     } else {
         builder
             .title("Gent Desktop")
@@ -178,8 +202,12 @@ fn build_window(app: &AppHandle, label: &'static str) -> tauri::Result<WebviewWi
             .min_inner_size(460.0, 360.0)
     };
     let window = builder.build()?;
-    protection::install(&window)?;
-    fullscreen_native::install(&window)?;
+    if let Err(error) = protection::install(&window, &page.protection)
+        .and_then(|()| fullscreen_native::install(&window))
+    {
+        let _ = window.destroy();
+        return Err(error);
+    }
     Ok(window)
 }
 
@@ -223,7 +251,9 @@ fn run() -> Result<()> {
         .on_menu_event(|app, event| menu_action(app, event.id().as_ref()))
         .manage(Boards::default())
         .register_uri_scheme_protocol("gent-board", |ctx, req| {
-            ctx.app_handle().state::<Boards>().response(&req)
+            ctx.app_handle()
+                .state::<Boards>()
+                .response(ctx.webview_label(), &req)
         })
         .invoke_handler(tauri::generate_handler![
             shell::gent_bridge,
@@ -253,7 +283,11 @@ fn run() -> Result<()> {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == shell::TRAY {
+            if popout::is_window(window.label()) {
+                if matches!(event, WindowEvent::Destroyed) {
+                    popout::closed(window.app_handle(), window.label());
+                }
+            } else if window.label() == shell::TRAY {
                 match event {
                     WindowEvent::CloseRequested { api, .. } => {
                         api.prevent_close();

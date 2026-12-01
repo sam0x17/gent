@@ -8,12 +8,13 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="dashboard.css">
   <script defer src="ui.js"></script>
+  <script defer src="dashboard_order.js"></script>
   <script defer src="dashboards.js"></script>
   <script defer src="tray.js"></script>
 </head>
 <body class="tray">
-  <header class="tray-bar">
-    <h1><span class="brand"><img src="inkling.svg" alt="" width="24" height="24">Gent</span> Dashboards</h1>
+  <header id="tray-bar" class="tray-bar">
+    <h1><span class="brand"><img src="inkling.svg" alt="" draggable="false" width="24" height="24">Gent</span> Dashboards</h1>
     <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen"></button>
     <button type="button" id="open-desktop" aria-label="Open Gent Desktop" title="Open Gent Desktop">
       <svg viewBox="0 1 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">

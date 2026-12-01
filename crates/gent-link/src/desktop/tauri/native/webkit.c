@@ -6,7 +6,8 @@
 
 struct Filter {
     WebKitUserContentManager *manager;
-    void (*ready)(bool installed, bool interactive);
+    void *context;
+    void (*ready)(void *context, bool installed, bool interactive);
     bool interactive;
 };
 
@@ -18,7 +19,7 @@ static void installed(GObject *source, GAsyncResult *result, gpointer data) {
         webkit_user_content_manager_add_filter(filter->manager, rule);
         webkit_user_content_filter_unref(rule);
     }
-    filter->ready(rule != NULL, filter->interactive);
+    filter->ready(filter->context, rule != NULL, filter->interactive);
     g_object_unref(filter->manager);
     g_free(filter);
 }
@@ -60,18 +61,18 @@ static bool disable_speculation(WebKitSettings *settings) {
 }
 #endif
 
-void gent_protect_webkit(WebKitWebView *view, const char *board_size, void (*ready)(bool, bool)) {
+void gent_protect_webkit(WebKitWebView *view, const char *board_size, void *context, void (*ready)(void *, bool, bool)) {
     WebKitSettings *settings = webkit_web_view_get_settings(view);
     WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(view);
     if (!settings || !manager) {
-        ready(false, false);
+        ready(context, false, false);
         return;
     }
     WebKitUserScript *script = webkit_user_script_new_for_world(board_size,
         WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES, WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END,
         "gent-board-size", NULL, NULL);
     if (!script) {
-        ready(false, false);
+        ready(context, false, false);
         return;
     }
     webkit_user_content_manager_add_script(manager, script);
@@ -79,6 +80,7 @@ void gent_protect_webkit(WebKitWebView *view, const char *board_size, void (*rea
     webkit_settings_set_enable_webrtc(settings, FALSE);
     webkit_settings_set_enable_media_stream(settings, FALSE);
     struct Filter *filter = g_new0(struct Filter, 1);
+    filter->context = context;
     filter->ready = ready;
     filter->manager = g_object_ref(manager);
 #if WEBKIT_CHECK_VERSION(2, 42, 0)

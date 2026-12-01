@@ -244,7 +244,7 @@ async fn supervise(
     match tray_sizes::initial(home) {
         Ok(Some(saved)) => input.write_all(&saved).await?,
         Ok(None) => (),
-        Err(error) => eprintln!("Gent Desktop could not load dashboard window sizes: {error}"),
+        Err(error) => eprintln!("Gent Desktop could not load the dashboard window layout: {error}"),
     }
     let mut pages = pages::Pages::default();
     let mut about = about::Cache::default();
@@ -297,7 +297,7 @@ async fn supervise(
                 if line.starts_with('{') {
                     if let Ok(request) = serde_json::from_str::<tray_sizes::Request>(&line) {
                         if let Err(error) = request.save(home) {
-                            eprintln!("Gent Desktop could not save the dashboard window size: {error}");
+                            eprintln!("Gent Desktop could not save the dashboard window layout: {error}");
                         }
                         continue;
                     }

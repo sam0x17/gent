@@ -98,6 +98,8 @@ async fn free_desktop_clears_cached_boards_and_refuses_old_clicks() {
         r#"{"op":"dashboard_layout"}"#,
         r#"{"op":"dashboard_hide","agent":"old"}"#,
         r#"{"op":"dashboard_restore","agent":"old"}"#,
+        r#"{"op":"dashboard_move","agent":"old","before":null}"#,
+        r#"{"op":"dashboard_collapse","agent":"old","collapsed":true}"#,
         r#"{"op":"dashboard_click","agent":"old","revision":1,"widget":"run"}"#,
         r#"{"op":"dashboard"}"#,
     ] {
@@ -461,6 +463,10 @@ async fn dashboard_fetch_preserves_newer_daemon_fields_and_widget_kinds() {
     let mut pages = Pages::default();
     let (_, reply) = tokio::join!(serve, pages.respond(&home, r#"{"op":"dashboard"}"#));
     let mut rendered = reply["rows"][0].clone();
+    assert_eq!(
+        rendered.as_object_mut().unwrap().remove("collapsed"),
+        Some(json!(false))
+    );
     let graph = rendered["board"]["widgets"][1].as_object_mut().unwrap();
     assert!(graph.remove("chart_svg").unwrap().is_string());
     graph.remove("chart_description");
@@ -671,4 +677,5 @@ async fn remote_dashboard_reuses_only_a_freshly_confirmed_body() {
     .unwrap();
 }
 
+mod cards;
 mod tray;

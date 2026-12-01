@@ -9,6 +9,56 @@ type Sizes = BTreeMap<String, [i32; 2]>;
 
 thread_local! {
     static SIZES: RefCell<Sizes> = const { RefCell::new(BTreeMap::new()) };
+    static DOCK: RefCell<Option<(String, i32)>> = const { RefCell::new(None) };
+}
+
+pub(super) fn restore_dock(value: serde_json::Value) {
+    if let Ok((display, offset)) = serde_json::from_value::<(String, i32)>(value)
+        && (0..=10_000).contains(&offset)
+    {
+        DOCK.set(Some((display, offset)));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn gent_tray_dock_read(
+    display: *const c_char,
+    offset: *mut i32,
+) -> bool {
+    // As for saved sizes, native supplies the live output identity and a writable integer.
+    let Ok(display) = unsafe { CStr::from_ptr(display) }.to_str() else {
+        return false;
+    };
+    DOCK.with_borrow(|dock| match dock {
+        Some((saved, x)) if saved == display => {
+            unsafe { *offset = *x };
+            true
+        }
+        _ => false,
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(super) unsafe extern "C" fn gent_tray_dock_save(display: *const c_char, offset: i32) {
+    let Ok(display) = unsafe { CStr::from_ptr(display) }.to_str() else {
+        return;
+    };
+    if !(0..=10_000).contains(&offset)
+        || display.is_empty()
+        || display.len() > 512
+        || display.chars().any(char::is_control)
+    {
+        return;
+    }
+    let next = (display.to_owned(), offset);
+    if DOCK.with_borrow(|saved| saved.as_ref() != Some(&next))
+        && crate::protocol::write(
+            &serde_json::json!({"op":"save_tray_dock","display":display,"offset":offset}),
+        )
+        .is_ok()
+    {
+        DOCK.set(Some(next));
+    }
 }
 
 pub(super) fn restore(value: serde_json::Value) {
