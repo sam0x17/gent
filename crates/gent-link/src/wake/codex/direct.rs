@@ -2,6 +2,11 @@
 //! assistant text from an arbitrary turn. Reading history never starts work.
 use super::*;
 use gent_protocol::wake::WakeRecord;
+use std::collections::HashSet;
+
+const HISTORY_BYTES: usize = 32 * 1024 * 1024;
+
+mod history;
 
 fn matched(turn: &Value, record: &WakeRecord) -> Result<bool> {
     let items = turn["items"]
@@ -94,24 +99,15 @@ pub(super) async fn collect(
     socket: &Path,
     thread: &str,
     credential: &str,
+    submitted_reply: Option<(&str, &str)>,
 ) -> Result<()> {
     let target = WakeTarget::Codex {
         thread_id: thread.into(),
     };
-    let pending = agent(
-        home,
-        credential,
-        AgentOp::WakeDirectPending {
-            target: target.clone(),
-        },
-    )
-    .await?;
+    let pending = agent(home, credential, AgentOp::WakeDirectPending { target }).await?;
     let pending = pending["pending"]
         .as_array()
         .context("invalid direct wake list")?;
-    if pending.is_empty() {
-        return Ok(());
-    }
     let mut pending = pending
         .iter()
         .map(|v| {
@@ -123,27 +119,90 @@ pub(super) async fn collect(
             ))
         })
         .collect::<Result<Vec<_>>>()?;
+    if let Some((recipient, message)) = submitted_reply {
+        pending.retain(|(record, reply)| {
+            *reply
+                && record.agent == recipient
+                && record.message_id == message
+                && record.submission_id.is_some()
+        });
+    }
+    if pending.is_empty() {
+        return Ok(());
+    }
+    if pending.iter().any(|(r, _)| r.submission_id.is_some()) {
+        let result = tokio::time::timeout(
+            RPC_TIMEOUT,
+            scan(home, socket, thread, credential, &mut pending, true),
+        )
+        .await
+        .context("native reply collection timed out")
+        .and_then(|result| result);
+        if submitted_reply.is_some() || pending.is_empty() {
+            return result;
+        }
+        // Older adapters could journal a queue ID. An attached coordinator
+        // can still find that input by client ID and hash in full history.
+    }
+    scan(home, socket, thread, credential, &mut pending, false).await
+}
+
+async fn scan(
+    home: &Path,
+    socket: &Path,
+    thread: &str,
+    credential: &str,
+    pending: &mut Vec<(WakeRecord, bool)>,
+    exact: bool,
+) -> Result<()> {
+    let target = WakeTarget::Codex {
+        thread_id: thread.into(),
+    };
     let mut failed = false;
-    let mut host = Host::connect_with_limit(socket, 32 * 1024 * 1024).await?;
-    let mut cursor = Value::Null;
+    let mut host = Host::connect_with_limit(socket, HISTORY_BYTES).await?;
+    let (view, limit) = if exact {
+        ("notLoaded", 128)
+    } else {
+        ("full", 16)
+    };
+    let mut submissions: HashSet<_> = pending
+        .iter()
+        .filter_map(|(r, _)| r.submission_id.clone())
+        .collect();
+    let mut cursors = HashSet::new();
+    let mut cursor = None;
     for _ in 0..128 {
-        let page = host.rpc("thread/turns/list", json!({"threadId":thread,"limit":16,"sortDirection":"desc","itemsView":"full","cursor":cursor})).await?;
+        let page = host.rpc("thread/turns/list", json!({"threadId":thread,"limit":limit,"sortDirection":"desc","itemsView":view,"cursor":cursor})).await?;
         let turns = page["data"]
             .as_array()
             .context("invalid native turn page")?;
-        ensure!(turns.len() <= 16, "oversized native turn page");
+        ensure!(turns.len() <= limit, "oversized native turn page");
         for turn in turns {
+            let id = turn["id"].as_str().context("missing native turn ID")?;
+            let known = submissions.remove(id);
+            if exact && !known {
+                continue;
+            }
+            // Only a full turn proves isolation. Summary and notLoaded are
+            // native views with deliberately incomplete item arrays.
+            let hydrated;
+            let turn = match turn.get("itemsView") {
+                Some(view) if view == "full" => turn,
+                None if !exact => turn, // Legacy response to a full-view request.
+                view if known && view.is_none_or(|v| v == "notLoaded" || v == "summary") => {
+                    hydrated = history::hydrate(&mut host, thread, turn).await?;
+                    &hydrated
+                }
+                _ => continue,
+            };
             let mut handled = Vec::new();
             for (index, (record, automatic_reply)) in pending.iter().enumerate() {
-                if !matched(turn, record)? {
+                if (exact && record.submission_id.as_deref() != Some(id)) || !matched(turn, record)?
+                {
                     continue;
                 }
-                let turn_id = turn["id"]
-                    .as_str()
-                    .context("missing native turn ID")?
-                    .to_owned();
                 ensure!(
-                    crate::integration::wake::valid_thread(&turn_id),
+                    crate::integration::wake::valid_thread(id),
                     "invalid native turn ID"
                 );
                 let result = async {
@@ -154,7 +213,7 @@ pub(super) async fn collect(
                             message_id: record.message_id.clone(),
                             attempt_id: record.attempt_id.clone(),
                             target: target.clone(),
-                            turn_id: turn_id.clone(),
+                            turn_id: id.into(),
                         },
                     )
                     .await?;
@@ -173,7 +232,7 @@ pub(super) async fn collect(
                                 message_id: record.message_id.clone(),
                                 attempt_id: record.attempt_id.clone(),
                                 target: target.clone(),
-                                turn_id,
+                                turn_id: id.into(),
                                 text,
                             },
                         )
@@ -189,15 +248,14 @@ pub(super) async fn collect(
                 pending.remove(index);
             }
         }
-        if pending.is_empty() || page["nextCursor"].is_null() {
+        if pending.is_empty() || (exact && submissions.is_empty()) {
             break;
         }
-        let next = page["nextCursor"].as_str().context("invalid turn cursor")?;
-        ensure!(
-            !next.is_empty() && next.len() <= 512 && cursor != next,
-            "invalid native pagination"
-        );
-        cursor = json!(next);
+        cursor = history::next_cursor(&page, &mut cursors)?;
+        if cursor.is_none() {
+            break;
+        }
+        ensure!(!turns.is_empty(), "empty native continuation page");
     }
     ensure!(!failed, "one or more native replies could not be collected");
     Ok(())

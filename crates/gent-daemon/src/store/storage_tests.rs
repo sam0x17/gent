@@ -142,7 +142,10 @@ async fn pending_recipient_and_eligibility_polls_leave_cluster_transport_asleep(
     for _ in 0..2 {
         let demand = store.execute(Request::Owner {
             credential: owner.clone(),
-            action: OwnerOp::WakePendingAgents { after: None },
+            action: OwnerOp::WakePendingAgents {
+                after: None,
+                include_submitted_replies: false,
+            },
         })?;
         assert_eq!(demand["agents"], json!([]));
         let eligibility = store.execute(Request::Agent {

@@ -194,19 +194,35 @@ async fn sweep(
     Ok(())
 }
 
-/// The daemon reconciles existing managed attachments without taking the MCP
-/// wake lease. A current coordinator racing this pass uses the same journal.
+/// The MCP coordinator owns new input. After it detaches, the daemon may
+/// collect a result only for the exact submitted relay on a managed binding.
 pub(crate) async fn catch_up(
     home: &Path,
     socket: &Path,
     thread: &str,
     recipient: &str,
+    fresh: bool,
+    submitted_reply: Option<&str>,
 ) -> Result<()> {
     let registry = Registry::codex(home, socket)?;
-    if registry.coordinator()?.is_none()
+    let attached = registry.coordinator()?.is_none();
+    if attached && fresh {
+        if let Some(credential) = registry.credential(thread)? {
+            dispatch(home, &registry, thread, &credential, Some(recipient)).await?;
+        }
+    } else if !attached
+        && let Some(message) = submitted_reply
         && let Some(credential) = registry.credential(thread)?
+        && crate::integration::refresh::codex_sockets(home)?.contains(socket)
     {
-        dispatch(home, &registry, thread, &credential, Some(recipient)).await?;
+        direct::collect(
+            home,
+            socket,
+            thread,
+            &credential,
+            Some((recipient, message)),
+        )
+        .await?;
     }
     Ok(())
 }
@@ -224,7 +240,7 @@ async fn dispatch(
     let recovery = if recipient.is_some() {
         Ok(())
     } else {
-        direct::collect(home, socket, thread, credential).await
+        direct::collect(home, socket, thread, credential, None).await
     };
     // Registration may still be in flight. Revoked or otherwise unavailable
     // agents leave the pending path without any external host operation.

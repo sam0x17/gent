@@ -229,7 +229,11 @@ async fn idle_sockets_and_unrelated_recipients_do_not_trigger_host_probes() -> R
             let mut line = Vec::new();
             socket.read_until(b'\n', &mut line).await?;
             let Request::Owner {
-                action: OwnerOp::WakePendingAgents { after },
+                action:
+                    OwnerOp::WakePendingAgents {
+                        after,
+                        include_submitted_replies: true,
+                    },
                 ..
             } = serde_json::from_slice(&line)?
             else {

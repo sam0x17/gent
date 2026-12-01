@@ -1168,7 +1168,10 @@ impl StoreSession<'_> {
                 child_id,
                 error,
             } => self.wake_spawn_result(id, child_id, error),
-            OwnerOp::WakePendingAgents { after } => self.wake_pending_agents(after.as_deref()),
+            OwnerOp::WakePendingAgents {
+                after,
+                include_submitted_replies,
+            } => self.wake_pending_agents(after.as_deref(), include_submitted_replies),
             OwnerOp::WakeDirectTurnEvidence {
                 completed_relay,
                 agent_credential,

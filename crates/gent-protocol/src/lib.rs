@@ -909,6 +909,8 @@ pub enum OwnerOp {
     /// Owner-only pending recipient IDs; does not expose message content.
     WakePendingAgents {
         after: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_submitted_replies: bool,
     },
     /// Local supervisor lookup for one retained Codex dispatch. Metadata only.
     WakeDirectTurnEvidence {

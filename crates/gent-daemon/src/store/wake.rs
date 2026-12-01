@@ -160,33 +160,62 @@ impl StoreSession<'_> {
         Ok(())
     }
 
-    pub(super) fn wake_pending_agents(&self, after: Option<&str>) -> Result<Value> {
+    pub(super) fn wake_pending_agents(
+        &self,
+        after: Option<&str>,
+        include_submitted_replies: bool,
+    ) -> Result<Value> {
         if let Some(after) = after {
             id(after)?;
         }
         let mut statement = self.db.prepare(
-            "SELECT a.id,a.credential_hash FROM agents a
-            WHERE a.node_id=?1 AND a.revoked=0 AND a.id>?3 AND EXISTS(
-                SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.acknowledged=0
-                AND json_extract(m.payload,'$.expires_at')>?2
-                AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id))
-            ORDER BY a.id LIMIT 129",
+            "SELECT a.id,a.credential_hash,
+                EXISTS(SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.acknowledged=0
+                    AND json_extract(m.payload,'$.expires_at')>?2
+                    AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id)) AS fresh,
+                CASE WHEN ?4 THEN (
+                    SELECT r.id FROM relay_turns r JOIN wake_dispatches w ON w.message_id=r.id
+                    JOIN messages m ON m.id=r.id WHERE r.target=a.id AND w.agent=a.id
+                    AND r.final_message IS NULL AND r.closed_reason IS NULL
+                    AND json_extract(m.payload,'$.expires_at')>?2
+                    AND json_extract(w.payload,'$.target.host')='codex'
+                    AND json_extract(w.payload,'$.state')='submitted'
+                    AND json_extract(w.payload,'$.direct.finished')=0 ORDER BY r.rowid LIMIT 1
+                ) END AS submitted
+             FROM agents a WHERE a.node_id=?1 AND a.revoked=0 AND a.id>?3
+             AND (fresh OR submitted IS NOT NULL) ORDER BY a.id LIMIT 129",
         )?;
-        let mut recipients = statement
-            .query_map(
-                params![self.identity.node.id(), self.timestamp, after.unwrap_or("")],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let more = recipients.len() > 128;
-        recipients.truncate(128);
-        let agents: Vec<_> = recipients.iter().map(|(id, _)| id).collect();
-        let next = if more { agents.last().copied() } else { None };
-        let binding_tags: BTreeMap<_, _> = recipients
-            .iter()
-            .map(|(id, digest)| (id, wake_binding_tag(digest)))
-            .collect();
-        Ok(json!({"agents":agents,"next":next,"binding_tags":binding_tags}))
+        let mut rows = statement.query(params![
+            self.identity.node.id(),
+            self.timestamp,
+            after.unwrap_or(""),
+            include_submitted_replies
+        ])?;
+        let mut agents = Vec::new();
+        let mut binding_tags = BTreeMap::new();
+        let mut submitted_replies = BTreeMap::new();
+        let mut next = None;
+        while let Some(row) = rows.next()? {
+            if binding_tags.len() == 128 {
+                next = binding_tags
+                    .last_key_value()
+                    .map(|(id, _)| String::clone(id));
+                break;
+            }
+            let id: String = row.get(0)?;
+            binding_tags.insert(id.clone(), wake_binding_tag(row.get_ref(1)?.as_str()?));
+            if row.get::<_, bool>(2)? {
+                agents.push(id.clone());
+            }
+            if let Some(message) = row.get::<_, Option<String>>(3)? {
+                submitted_replies.insert(id, message);
+            }
+        }
+        let mut page = json!({"agents":agents,"next":next,"binding_tags":binding_tags});
+        if include_submitted_replies {
+            page["submitted_replies"] = json!(submitted_replies);
+        }
+        Ok(page)
     }
     pub(super) fn wake_check(
         &self,

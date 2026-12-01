@@ -135,9 +135,15 @@ async fn opt_in_registration_preserves_native_bindings_duplicates_and_pending_de
     )
     .await
     .unwrap();
-    let pending = crate::owner(&home, OwnerOp::WakePendingAgents { after: None })
-        .await
-        .unwrap();
+    let pending = crate::owner(
+        &home,
+        OwnerOp::WakePendingAgents {
+            after: None,
+            include_submitted_replies: false,
+        },
+    )
+    .await
+    .unwrap();
     assert_eq!(pending["agents"], json!([second.agent]));
     assert!(!pending.to_string().contains("synthetic request"));
     let inbox = agent(&home, &second_key, AgentOp::Inbox).await.unwrap();
@@ -166,9 +172,15 @@ async fn opt_in_registration_preserves_native_bindings_duplicates_and_pending_de
     .await
     .unwrap();
     assert_eq!(
-        crate::owner(&home, OwnerOp::WakePendingAgents { after: None })
-            .await
-            .unwrap()["agents"],
+        crate::owner(
+            &home,
+            OwnerOp::WakePendingAgents {
+                after: None,
+                include_submitted_replies: false
+            }
+        )
+        .await
+        .unwrap()["agents"],
         json!([])
     );
     assert!(sent.is_object());
