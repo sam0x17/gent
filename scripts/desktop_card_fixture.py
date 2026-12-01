@@ -14,13 +14,15 @@ UI = Path(__file__).resolve().parents[1] / "crates/gent-link/src/desktop/tauri/u
 PAGE = """<!doctype html><meta charset="utf-8">
 <link rel="stylesheet" href="style.css"><link rel="stylesheet" href="dashboard.css">
 <style>#clip{overflow:auto;height:350px;margin:24px}#dashboard-content{height:480px}</style>
+<button id="dashboard-fullscreen" style="position:fixed;right:0;top:0">Fullscreen</button>
 <div id="bridge-error" hidden></div><div id="clip"><div style="height:64px"></div>
 <div id="dashboard-content"></div><div style="height:120px"></div></div>
 <script>
 const issued=[], released=[], calls=[], opened=[], tracking=[];
 let pointer;
 document.addEventListener("pointerdown",event=>{pointer=event.pointerId},true);
-let held;
+let held, fullscreenClicks=0;
+document.getElementById("dashboard-fullscreen").onclick=()=>{fullscreenClicks++};
 window.gent={
   send: async message => {calls.push(message)},
   setDashboardReordering: async active => {tracking.push(active)},
@@ -103,10 +105,17 @@ class Fixture:
     def input(*args):
         subprocess.run(["xdotool", *args], check=True, timeout=5)
 
-    def drag(self):
-        self.mouse('card("B").querySelector(".board-toggle")')
+    def drag(self, selector='card("B").querySelector(".board-toggle")'):
+        self.mouse(selector)
         self.input("mousedown", "1", "mousemove_relative", "--", "9", "0")
         wait(lambda: self.js("return !!panel()"), "drag crossed the threshold")
+
+    def click_toolbar(self):
+        before = self.js("return fullscreenClicks")
+        self.mouse('document.getElementById("dashboard-fullscreen")')
+        self.input("click", "1")
+        wait(lambda: self.js("return fullscreenClicks") == before + 1,
+             "the first physical toolbar click activated Fullscreen once")
 
 
 def main():
@@ -118,6 +127,22 @@ def main():
         assert f.js('return card("A").querySelector(".board-toggle").getAttribute("aria-expanded")') == "false"
         frames = f.js("return issued")
         scroll = f.js("return [clip.scrollTop,bay().scrollTop]")
+        # Release the cancelled drag over an opaque document, then physically
+        # click a shell control outside the gallery, as in the windowed tray.
+        frame = 'card("B").querySelector("iframe")'
+        assert f.js('return document.elementFromPoint(...point('+frame+')) === '+frame)
+        for control in (".board-move", ".board-toggle"):
+            f.drag(f'card("A").querySelector("{control}")')
+            f.mouse(frame)
+            if control == ".board-move":
+                f.input("key", "Escape")
+            else:
+                f.js('dispatchEvent(new CustomEvent("gent-message",{detail:{dashboard_reorder_cancel:true}}))')
+            wait(lambda: f.js("return !panel()"), "Escape cancelled the held drag")
+            f.input("mouseup", "1")
+            f.click_toolbar()
+            assert f.js("return !panel() && !calls.length")
+            assert f.js("return tracking.splice(0)") == [True, False]
         f.drag()
         geom = f.js("""return {panel:rect(panel()),clip:rect(clip),bay:rect(bay()),
           slots:[...panel().children].map(n=>rect(n)),labels:[...panel().children].map(n=>n.textContent)}""")
@@ -161,6 +186,9 @@ def main():
         assert f.js('return [...document.querySelectorAll(".board-card")].map(n=>n.dataset.agent)') == ["A","C","B"]
         assert f.js('return document.activeElement===card("B").querySelector(".board-move")')
         assert f.js('return rows.map(r=>card(r.agent).querySelector(".board-toggle").ariaExpanded)') == ["false","true","true"]
+        f.click_toolbar()
+        assert f.js("return !panel() && !calls.length")
+        f.js('card("B").querySelector(".board-move").focus()')
         f.input("key", "Up")
         wait(lambda: f.js("return calls.length"), "keyboard move")
         assert f.js("return calls.splice(0)") == [{"op":"dashboard_move","agent":"B","before":"C"}]

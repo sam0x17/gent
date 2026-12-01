@@ -44,9 +44,10 @@ window.gentDashboardOrder = (list, move, announce) => {
   }
 
   function close() {
-    const capture = gesture;
+    // Escape can uncover an iframe underneath a still-pressed pointer. Keep
+    // capture on the header until the browser releases it on pointerup/cancel.
+    // WebKit needs that pointerup to finish the click on the original header.
     gesture = null;
-    if (capture?.node.hasPointerCapture(capture.id)) capture.node.releasePointerCapture(capture.id);
     cancelAnimationFrame(tick);
     tick = 0;
     source = null;
@@ -152,7 +153,7 @@ window.gentDashboardOrder = (list, move, announce) => {
         (control && !control.matches(".board-move, .board-toggle"))) return;
     close();
     const capture = control || bar;
-    gesture = {id:event.pointerId, node:capture, card:node, startX:event.clientX, startY:event.clientY};
+    gesture = {id:event.pointerId, card:node, startX:event.clientX, startY:event.clientY};
     capture.setPointerCapture(event.pointerId);
   });
   list.addEventListener("pointermove", event => {
