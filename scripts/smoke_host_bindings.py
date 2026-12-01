@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise host binding transitions over real MCP/RPC without model calls."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import subprocess
@@ -10,6 +11,7 @@ import tomllib
 import uuid
 from mcp_client import Client
 from mcp_fixtures import PNG
+from relay_checks import assert_reply_hint
 
 
 def main():
@@ -112,13 +114,13 @@ def main():
             assert call('chat-old', 'gent_inbox', agent='child') == []
             inbox, raw = call('chat-old', 'gent_inbox', raw=True)
             assert inbox[0]['id'] == sent['message_id'] and inbox[0]['files'][0]['data_base64'] == PNG
-            assert f"must call gent_reply with message_id {sent['message_id']}" in raw['content'][-1]['text']
+            assert_reply_hint(raw, f"To reply, call gent_reply with message_id {sent['message_id']}.", optional=True)
             reply = call('chat-old', 'gent_reply', {'message_id': sent['message_id'],
                          'request_id': call('chat-old', 'gent_request_ids')['request_ids'][0],
                          'text': 'Native receipt fixture'})
             inbox, raw = codex.call('gent_inbox', meta=a)
             assert inbox[0]['id'] == reply['message_id']
-            assert f"must call gent_reply with message_id {reply['message_id']}" in raw['content'][-1]['text']
+            assert_reply_hint(raw, f"To reply, call gent_reply with message_id {reply['message_id']}.", optional=True)
 
             def codex_call(name, args):
                 return codex.call(name, args, meta=a)
@@ -131,13 +133,36 @@ def main():
 
             for sender, receiver, target in ((codex_call, claude_call, old), (claude_call, codex_call, aid)):
                 attachment = sender('gent_relay_attach', {'target': target, 'request_id': fresh(sender)})[0]['attachment']['id']
-                turn = sender('gent_relay_send_non_blocking', {'attachment_id': attachment, 'request_id': fresh(sender),
-                                                               'text': 'Synthetic relay fixture'})[0]['turn_id']
-                next_turn, raw = receiver('gent_relay_next', {})
-                assert next_turn['request']['id'] == turn
-                assert f'must call gent_relay_respond with turn_id {turn} and outcome complete' in raw['content'][-1]['text']
-                receiver('gent_relay_respond', {'turn_id': turn, 'request_id': fresh(receiver),
-                                                'outcome': 'complete', 'text': 'Fixture complete'})
+                for tool in ('gent_send', 'gent_relay_send'):
+                    isolated = tool == 'gent_send'
+                    address = {'recipient': target} if isolated else {'attachment_id': attachment}
+                    args = dict(address, request_id=fresh(sender), text='Synthetic request')
+                    answer = '  Fixture complete\nsecond line  \n'
+                    with ThreadPoolExecutor(max_workers=1) as worker:
+                        sending = worker.submit(sender, tool, args)
+                        deadline = time.monotonic() + 8
+                        while True:
+                            head, raw = receiver('gent_relay_next', {})
+                            if head:
+                                break
+                            assert time.monotonic() < deadline, 'request missing from relay_next'
+                            time.sleep(.05)
+                        turn = head['request']['id']
+                        action = (f'Call gent_reply with message_id {turn}.' if isolated else
+                                  f'Call gent_relay_respond with turn_id {turn} and outcome complete.')
+                        assert_reply_hint(raw, action)
+                        inbox, raw = receiver('gent_inbox', {})
+                        assert any(m['id'] == turn and m['text'] == args['text'] for m in inbox)
+                        assert_reply_hint(raw, action)
+                        assert not sending.done(), 'blocking tool returned before the receiver answered'
+                        reply_args = {'request_id': fresh(receiver), 'text': answer}
+                        if isolated:
+                            receiver('gent_reply', dict(reply_args, message_id=turn))
+                        else:
+                            receiver('gent_relay_respond', dict(reply_args, turn_id=turn, outcome='complete'))
+                        status = sending.result()[0]
+                        assert status['state'] == 'completed'
+                        assert [m['text'] for m in status['responses']] == [answer]
             claude.close()
             claude = connect('claude-code')
             assert call('chat-old', 'gent_identity')['agent']['id'] == old

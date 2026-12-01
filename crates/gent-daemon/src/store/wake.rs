@@ -244,7 +244,9 @@ impl StoreSession<'_> {
                 }
             }
         }
-        Ok(json!({"agent":who.id,"pending":pending,"limits":limits(),"explicit_reply_prompt":true}))
+        Ok(
+            json!({"agent":who.id,"pending":pending,"limits":limits(),"explicit_reply_prompt":true,"reply_prompt_version":gent_protocol::wake::PromptFormat::VERSION}),
+        )
     }
 
     pub(super) fn wake_claim(

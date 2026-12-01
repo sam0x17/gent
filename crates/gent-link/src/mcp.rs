@@ -56,7 +56,7 @@ impl GentMcp {
             .unwrap()
             .clone();
         non_blocking.name = "gent_send_non_blocking".into();
-        non_blocking.description = Some("Send a notification that wakes the recipient without waiting or requiring a response. Use for status updates and messages where no answer is needed. Returns durable submission, not delivery. Keep request_id for exact retries.".into());
+        non_blocking.description = Some("Send a notification. Gent tells the recipient that a reply is optional and that any reply must be sent through Gent. Returns the accepted message ID immediately. Keep request_id for exact retries.".into());
         tools.push(non_blocking);
         let mut relay_non_blocking = tools
             .iter()
@@ -64,7 +64,7 @@ impl GentMcp {
             .unwrap()
             .clone();
         relay_non_blocking.name = "gent_relay_send_non_blocking".into();
-        relay_non_blocking.description = Some("Submit a response-required relay turn without waiting here. Use only when the caller will retrieve its answer later. Keep the returned turn_id; never send again to check progress.".into());
+        relay_non_blocking.description = Some("Submit a relay request and return its turn_id immediately. The recipient is told that this message expects a reply through Gent. Retrieve the answer later using the same turn_id.".into());
         tools.push(relay_non_blocking);
         if matches!(self.credentials, Credentials::Remote(_)) {
             tools.retain(|t| {
@@ -416,7 +416,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_send",
-            "Send a response-required message and wait for the target's answer. Use for questions and talking to another chat. Select recipient from gent_chats or gent_resolve. Use a fresh request_id; identical retries never resend. If a host time limit returns pending, immediately continue with gent_wait using message_id until an answer or terminal error; do not ask the user to check again. For notifications needing no answer use gent_send_non_blocking.",
+            "Send a blocking request. Gent tells the recipient that this message expects a reply and gives them the Gent tool and message ID to answer. Select the recipient from gent_chats or gent_resolve. Use a fresh request_id and keep it for identical retries. If the bounded wait returns pending, continue immediately with gent_wait using the same message_id until an answer or terminal error. Use gent_send_non_blocking for an optional-reply notification.",
             json!({"recipient":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"text":text,"files":{"type":"array","maxItems":4,"items":file},"file_ids":file_ids}),
             vec!["recipient", "request_id", "text"],
         ),
@@ -931,6 +931,7 @@ impl ServerHandler for GentMcp {
                     None
                 };
                 let mut content = vec![ContentBlock::text(value.to_string())];
+                content.extend(receiving::reminders(operation, &value));
                 content.extend(viewed_image);
                 if matches!(
                     operation,
@@ -967,7 +968,6 @@ impl ServerHandler for GentMcp {
                         }
                     }
                 }
-                content.extend(receiving::reminders(operation, &value));
                 CallToolResult::success(content)
             }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
@@ -1084,7 +1084,9 @@ mod instruction_tests {
                 "message_id",
                 "gent_relay_respond",
                 "relay.turn_id",
-                "A reply only in this chat is insufficient",
+                "This message expects a reply",
+                "you must use Gent to reply to this message directly",
+                "This message does not require a reply",
             ] {
                 assert!(instructions[..detailed].contains(rule), "{rule}");
             }

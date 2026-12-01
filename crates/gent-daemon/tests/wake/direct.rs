@@ -10,6 +10,7 @@ impl Direct {
     fn claim(&self) -> AgentOp {
         AgentOp::WakeDirectClaim {
             explicit_reply_prompt: true,
+            reply_prompt_version: Some(gent_protocol::wake::PromptFormat::VERSION),
             message_id: self.message.clone(),
             attempt_id: self.attempt.clone(),
             target: self.target.clone(),
@@ -87,7 +88,7 @@ fn direct_relay_routes_one_normal_native_answer_across_restart() {
         serde_json::from_value(first["delivery"].clone()).unwrap();
     assert!(delivery.prompt().ends_with("Please review the tone."));
     assert!(delivery.prompt().contains(&format!(
-        "must call gent_relay_respond with turn_id {} and outcome complete",
+        "This message expects a reply. You must use Gent to reply to this message directly. Call gent_relay_respond with turn_id {} and outcome complete",
         d.message
     )));
     assert!(!delivery.prompt().contains("gent_inbox"));
@@ -361,36 +362,75 @@ fn direct_dispatch_does_not_repeat_recorded_work_or_bypass_expiry() {
 }
 
 #[test]
-fn old_direct_claim_reads_its_exact_previous_prompt_across_restart() {
+fn old_direct_claims_keep_their_exact_input_across_restart() {
+    use gent_protocol::wake::PromptFormat;
     use sha2::{Digest, Sha256};
+    for (offer, format) in [
+        (serde_json::json!({}), PromptFormat::Legacy),
+        (
+            serde_json::json!({"explicit_reply_prompt":true}),
+            PromptFormat::ExplicitReply,
+        ),
+    ] {
+        let mut f = Fixture::new();
+        let d = relay(&mut f, vec![]);
+        assert_eq!(
+            PromptFormat::negotiate(&ok(f.agent(1, AgentOp::WakePending))),
+            PromptFormat::ReplyExpectation
+        );
+        let negotiated = PromptFormat::negotiate(&offer);
+        assert_eq!(negotiated, format);
+        let claim_op = negotiated.claim(&d.message, &d.attempt, d.target.clone());
+        let mut old_wire = serde_json::json!({"op":"wake_direct_claim", "message_id":d.message, "attempt_id":d.attempt, "target":d.target});
+        if format == PromptFormat::ExplicitReply {
+            old_wire["explicit_reply_prompt"] = true.into();
+        }
+        assert_eq!(serde_json::to_value(claim_op).unwrap(), old_wire);
+        let old_op: AgentOp = serde_json::from_value(old_wire).unwrap();
+        let claim = ok(f.agent(1, old_op));
+        let instruction = if format == PromptFormat::Legacy {
+            "Answer normally; your final response is returned automatically. If this arrives during other work, use gent_relay_next and gent_relay_respond to answer this request separately.".into()
+        } else {
+            format!(
+                "You must call gent_relay_respond with turn_id {} and outcome complete to send your final answer. A reply only in this chat is insufficient.",
+                d.message
+            )
+        };
+        let previous = format!(
+            "User relay via Gent (\"agent-0\"). {instruction}\nGent message: {}\n\nPlease review the tone.",
+            d.message
+        );
+        let hash = format!("{:x}", Sha256::digest(previous.as_bytes()));
+        assert_eq!(claim["record"]["direct"]["input_hash"], hash);
+        f.store = Store::open(f.home.path()).unwrap();
+        let checked = ok(f.agent(1, d.read()));
+        assert_eq!(checked["eligible"], true);
+        assert_eq!(
+            checked["explicit_reply_prompt"],
+            format == PromptFormat::ExplicitReply
+        );
+        let delivery: gent_protocol::wake::WakeDelivery =
+            serde_json::from_value(checked["delivery"].clone()).unwrap();
+        assert_eq!(delivery.prompt_for(format), previous);
+        assert_ne!(delivery.prompt(), previous);
+        assert_eq!(ok(f.agent(1, d.claim()))["may_submit"], false);
+        ok(f.agent(1, d.observe()));
+        ok(f.agent(1, d.complete("original turn finished")));
+        assert_eq!(f.show(&d.message)["direct"]["input_hash"], hash);
+    }
+}
+
+#[test]
+fn unsupported_prompt_version_does_not_claim_a_message() {
     let mut f = Fixture::new();
     let d = relay(&mut f, vec![]);
-    let mut old_wire = serde_json::to_value(d.claim()).unwrap();
-    old_wire
-        .as_object_mut()
-        .unwrap()
-        .remove("explicit_reply_prompt");
-    let old_op: AgentOp = serde_json::from_value(old_wire.clone()).unwrap();
-    assert_eq!(serde_json::to_value(&old_op).unwrap(), old_wire);
-    let claim = ok(f.agent(1, old_op));
-    let previous = format!(
-        "User relay via Gent (\"agent-0\"). Answer normally; your final response is returned automatically. If this arrives during other work, use gent_relay_next and gent_relay_respond to answer this request separately.\nGent message: {}\n\nPlease review the tone.",
-        d.message
+    let mut unknown = serde_json::to_value(d.claim()).unwrap();
+    unknown["reply_prompt_version"] = 255.into();
+    assert!(
+        error(f.agent(1, serde_json::from_value(unknown).unwrap()))
+            .contains("unsupported native prompt version")
     );
-    let hash = format!("{:x}", Sha256::digest(previous.as_bytes()));
-    assert_eq!(claim["record"]["direct"]["input_hash"], hash);
-    f.store = Store::open(f.home.path()).unwrap();
-    let checked = ok(f.agent(1, d.read()));
-    assert_eq!(checked["eligible"], true);
-    assert_eq!(checked["explicit_reply_prompt"], false);
-    let delivery: gent_protocol::wake::WakeDelivery =
-        serde_json::from_value(checked["delivery"].clone()).unwrap();
-    assert_eq!(delivery.prompt_for(false), previous);
-    assert_ne!(delivery.prompt(), previous);
-    assert_eq!(ok(f.agent(1, d.claim()))["may_submit"], false);
-    ok(f.agent(1, d.observe()));
-    ok(f.agent(1, d.complete("original turn finished")));
-    assert_eq!(f.show(&d.message)["direct"]["input_hash"], hash);
+    assert_eq!(ok(f.agent(1, d.claim()))["may_submit"], true);
 }
 
 #[test]

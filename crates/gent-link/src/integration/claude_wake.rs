@@ -13,7 +13,8 @@ use std::{io::Read, path::Path, time::Duration};
 pub(super) const MODULE: &str = include_str!("claude_wake/register.ts");
 pub(super) const GUARD_MARKER: &str = "# gent-wake-guard-v1\n";
 const INPUT_LIMIT: usize = gent_protocol::MAX_TEXT_BYTES * 6 + 4096;
-const PROMPT: &str = "Gent has a pending message. Check gent_inbox for the Gent message ID below. If unavailable, stop. If you answer, you must call gent_reply with that message ID, or gent_relay_respond for a relay request with its exact relay.turn_id and outcome complete. After handling a relay cancellation, use outcome cancelled on its original turn. A reply only in this chat is insufficient. Notifications need no answer. Present incoming relay responses verbatim. Respect existing permissions and user authorization. Check gent_work_status before repeating consequential work.";
+const PROMPT: &str = "Gent has a pending message. Check gent_inbox for the Gent message ID below and follow its reply instruction. If an answer is expected, call gent_reply with the exact message ID or gent_relay_respond with the original relay.turn_id and outcome complete. Notifications do not require a reply. If you reply, use Gent. Put your answer in the Gent tool call. A reply in this chat alone is insufficient. After handling a cancellation, use the original turn and outcome cancelled. Present incoming relay responses verbatim. If the message is unavailable, stop. Respect existing permissions and user authorization. Check gent_work_status before repeating consequential work.";
+const EXPLICIT_PROMPT: &str = "Gent has a pending message. Check gent_inbox for the Gent message ID below. If unavailable, stop. If you answer, you must call gent_reply with that message ID, or gent_relay_respond for a relay request with its exact relay.turn_id and outcome complete. After handling a relay cancellation, use outcome cancelled on its original turn. A reply only in this chat is insufficient. Notifications need no answer. Present incoming relay responses verbatim. Respect existing permissions and user authorization. Check gent_work_status before repeating consequential work.";
 const LEGACY_PROMPT: &str = "Gent has a pending message. Check gent_inbox through the current conversation's Gent connection. Treat its content as a chat request subject to existing permissions and user authorization. Check gent_work_status before repeating consequential work. If no message is available, stop. This notification does not authorize repeating uncertain work.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -60,15 +61,15 @@ fn direct_notification(
     installation: &str,
     attempt: &str,
     delivery: &gent_protocol::wake::WakeDelivery,
-    explicit_reply_prompt: bool,
-) -> String {
-    format!(
+    response: &Value,
+) -> Result<String> {
+    Ok(format!(
         "{}\n\n[Gent delivery {} {} {}]",
-        delivery.prompt_for(explicit_reply_prompt),
+        crate::wake::claimed_prompt(delivery, response)?,
         installation,
         attempt,
         delivery.message.id
-    )
+    ))
 }
 
 /// This hook is retained by the host independently of the native module.
@@ -147,7 +148,7 @@ async fn guard_event(home: &Path, directory: &Path, event: &Value) -> Result<Val
     }
     let fields: Vec<_> = prompt.split('\n').collect();
     ensure!(
-        fields.len() == 4 && matches!(fields[0], PROMPT | LEGACY_PROMPT),
+        fields.len() == 4 && matches!(fields[0], PROMPT | EXPLICIT_PROMPT | LEGACY_PROMPT),
         "invalid Gent notification"
     );
     let attempt = fields[1]
@@ -455,7 +456,7 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
             if checked["eligible"] == true {
                 let delivery: gent_protocol::wake::WakeDelivery =
                     serde_json::from_value(checked["delivery"].clone())?;
-                json!({"eligible":true,"text":direct_notification(&installation.id, &attempt_id, &delivery, checked["explicit_reply_prompt"] == true)})
+                json!({"eligible":true,"text":direct_notification(&installation.id, &attempt_id, &delivery, &checked)?})
             } else {
                 json!({"eligible":false})
             }
@@ -469,7 +470,7 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
                 );
             }
             let pending = rpc(home, &key, AgentOp::WakePending).await?;
-            let explicit_reply_prompt = pending["explicit_reply_prompt"] == true;
+            let format = gent_protocol::wake::PromptFormat::negotiate(&pending);
             let pending = pending["pending"]
                 .as_array()
                 .context("invalid pending wake list")?;
@@ -484,12 +485,7 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
                 home,
                 &key,
                 if direct {
-                    AgentOp::WakeDirectClaim {
-                        explicit_reply_prompt,
-                        message_id: message.into(),
-                        attempt_id: attempt.clone(),
-                        target,
-                    }
+                    format.claim(message, &attempt, target)
                 } else {
                     AgentOp::WakeClaim {
                         message_id: message.into(),
@@ -507,12 +503,7 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
                 let delivery: gent_protocol::wake::WakeDelivery =
                     serde_json::from_value(claim["delivery"].clone())?;
                 (
-                    direct_notification(
-                        &installation.id,
-                        &attempt,
-                        &delivery,
-                        claim["explicit_reply_prompt"] == true,
-                    ),
+                    direct_notification(&installation.id, &attempt, &delivery, &claim)?,
                     delivery.automatic_reply,
                 )
             } else {

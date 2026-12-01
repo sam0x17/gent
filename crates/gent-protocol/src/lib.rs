@@ -509,6 +509,8 @@ pub enum AgentOp {
         /// Opt in only when WakePending advertises the same prompt format.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         explicit_reply_prompt: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_prompt_version: Option<u8>,
     },
     WakeDirectPending {
         target: wake::WakeTarget,

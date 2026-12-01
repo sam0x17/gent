@@ -1491,12 +1491,17 @@ impl StoreSession<'_> {
                 attempt_id,
                 target,
                 explicit_reply_prompt,
+                reply_prompt_version,
             } => self.wake_direct_claim(
                 &who,
                 &message_id,
                 &attempt_id,
                 target,
-                explicit_reply_prompt,
+                gent_protocol::wake::PromptFormat::requested(
+                    explicit_reply_prompt,
+                    reply_prompt_version,
+                )
+                .context("unsupported native prompt version")?,
             ),
             AgentOp::WakeDirectPending { target } => self.wake_direct_pending(&who, &target),
             AgentOp::WakeDirectRead {

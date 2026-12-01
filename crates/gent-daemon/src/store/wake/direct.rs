@@ -1,7 +1,7 @@
 //! Direct native delivery and exactly one recorded response per dispatched turn.
 //! Host execution remains outside this journal; recovery only reads host results.
 use super::*;
-use gent_protocol::wake::{DirectTurnEvidence, DirectWake, WakeDelivery};
+use gent_protocol::wake::{DirectTurnEvidence, DirectWake, PromptFormat, WakeDelivery};
 
 const MAX_PENDING: usize = 512;
 
@@ -138,7 +138,7 @@ impl StoreSession<'_> {
         message: &str,
         attempt: &str,
         host: WakeTarget,
-        explicit_reply_prompt: bool,
+        format: PromptFormat,
     ) -> Result<Value> {
         let source = self.message(message)?;
         if source
@@ -180,7 +180,7 @@ impl StoreSession<'_> {
             .to_owned();
         let delivery = self.direct_delivery(source)?;
         record.direct = Some(DirectWake {
-            input_hash: hash(&delivery.prompt_for(explicit_reply_prompt)),
+            input_hash: hash(&delivery.prompt_for(format)),
             reply_request_id: request,
             turn_id: None,
             finished: false,
@@ -190,7 +190,7 @@ impl StoreSession<'_> {
         self.wake_write(&record)?;
         result["record"] = json!(record);
         result["delivery"] = json!(delivery);
-        result["explicit_reply_prompt"] = json!(explicit_reply_prompt);
+        result["explicit_reply_prompt"] = json!(format != PromptFormat::Legacy);
         Ok(result)
     }
 
@@ -206,10 +206,9 @@ impl StoreSession<'_> {
         if result["eligible"] == true {
             let delivery = self.direct_delivery(self.message(message)?)?;
             let input_hash = record.direct.unwrap().input_hash;
-            let current = input_hash == hash(&delivery.prompt());
-            if current || input_hash == hash(&delivery.prompt_for(false)) {
+            if let Some((format, _)) = delivery.recorded_prompt(|p| hash(p) == input_hash) {
                 result["delivery"] = json!(delivery);
-                result["explicit_reply_prompt"] = json!(current);
+                result["explicit_reply_prompt"] = json!(format != PromptFormat::Legacy);
             } else {
                 result["eligible"] = json!(false);
             }

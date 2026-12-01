@@ -652,8 +652,13 @@ async fn agents_exchange_images_receipts_and_relay_turns_across_gateway_and_daem
             json!({"name":"gent_inbox","arguments":{},"_meta":{"test/conversation":"b"}}),
         )
         .await;
-    assert_eq!(inbox["result"]["content"][1]["type"], "image");
-    assert_eq!(inbox["result"]["content"][1]["data"], png["data_base64"]);
+    let image = inbox["result"]["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "image")
+        .expect("inline PNG");
+    assert_eq!(image["data"], png["data_base64"]);
     let messages: Value =
         serde_json::from_str(inbox["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(messages.as_array().unwrap().len(), 1);

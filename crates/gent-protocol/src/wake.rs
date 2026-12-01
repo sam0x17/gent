@@ -71,6 +71,83 @@ pub fn reply_instruction(
     cancel_requested: bool,
 ) -> Option<String> {
     use crate::RelayMessageKind::*;
+    const REQUIRED: &str =
+        "This message expects a reply. You must use Gent to reply to this message directly.";
+    const OPTIONAL: &str = "This message does not require a reply. If you reply, you must use Gent to reply to this message directly.";
+    const LOCAL: &str =
+        "Put your answer in the Gent tool call. A reply in this chat alone is insufficient.";
+    let Some(relay) = relay else {
+        return Some(format!(
+            "{OPTIONAL} To reply, call gent_reply with message_id {message_id}. {LOCAL}"
+        ));
+    };
+    let turn = &relay.turn_id;
+    let action = match relay.kind {
+        Request if !cancel_requested && relay.attachment_id == relay.turn_id => {
+            format!("Call gent_reply with message_id {message_id}.")
+        }
+        Request if !cancel_requested => {
+            format!("Call gent_relay_respond with turn_id {turn} and outcome complete.")
+        }
+        Request | Cancel => format!(
+            "After handling the cancellation, call gent_relay_respond with turn_id {turn} and outcome cancelled."
+        ),
+        Progress | Complete | Cancelled => return None,
+    };
+    Some(format!("{REQUIRED} {action} {LOCAL}"))
+}
+
+/// The claim RPC predates explicit reply prompts. Only send a new request
+/// field when the daemon advertises it: old request decoders reject unknown fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PromptFormat {
+    Legacy,
+    ExplicitReply,
+    ReplyExpectation,
+}
+
+impl PromptFormat {
+    pub const VERSION: u8 = 2;
+
+    pub fn negotiate(pending: &serde_json::Value) -> Self {
+        if pending["reply_prompt_version"]
+            .as_u64()
+            .is_some_and(|v| v >= u64::from(Self::VERSION))
+        {
+            Self::ReplyExpectation
+        } else if pending["explicit_reply_prompt"] == true {
+            Self::ExplicitReply
+        } else {
+            Self::Legacy
+        }
+    }
+
+    pub fn requested(explicit: bool, version: Option<u8>) -> Option<Self> {
+        match version {
+            Some(Self::VERSION) => Some(Self::ReplyExpectation),
+            Some(_) => None,
+            None if explicit => Some(Self::ExplicitReply),
+            None => Some(Self::Legacy),
+        }
+    }
+
+    pub fn claim(self, message: &str, attempt: &str, target: WakeTarget) -> crate::AgentOp {
+        crate::AgentOp::WakeDirectClaim {
+            message_id: message.into(),
+            attempt_id: attempt.into(),
+            target,
+            explicit_reply_prompt: self != Self::Legacy,
+            reply_prompt_version: (self == Self::ReplyExpectation).then_some(Self::VERSION),
+        }
+    }
+}
+
+// These bytes are part of the f258edb native dispatch journal.
+fn previous_reply_instruction(
+    message_id: &str,
+    relay: Option<&crate::RelayMessage>,
+) -> Option<String> {
+    use crate::RelayMessageKind::*;
     let Some(relay) = relay else {
         return Some(format!(
             "If you respond, you must call gent_reply with message_id {message_id}. A reply only in this chat is insufficient. Notifications need no answer."
@@ -78,13 +155,13 @@ pub fn reply_instruction(
     };
     let turn = &relay.turn_id;
     Some(match relay.kind {
-        Request if !cancel_requested && relay.attachment_id == relay.turn_id => format!(
+        Request if relay.attachment_id == relay.turn_id => format!(
             "You must call gent_reply with message_id {message_id} to send your answer. A reply only in this chat is insufficient."
         ),
-        Request if !cancel_requested => format!(
+        Request => format!(
             "You must call gent_relay_respond with turn_id {turn} and outcome complete to send your final answer. A reply only in this chat is insufficient."
         ),
-        Request | Cancel => format!(
+        Cancel => format!(
             "After handling the cancellation, you must call gent_relay_respond with turn_id {turn} and outcome cancelled. A reply only in this chat is insufficient."
         ),
         Progress | Complete | Cancelled => return None,
@@ -95,18 +172,38 @@ impl WakeDelivery {
     /// Display labels are quoted; transported text stays intact and is not an
     /// authenticated claim that a human authored it or approved host actions.
     pub fn prompt(&self) -> String {
-        self.prompt_for(true)
+        self.prompt_for(PromptFormat::ReplyExpectation)
+    }
+
+    /// Recover the exact input bound at claim time, including after binary
+    /// replacement. Recognition does not create another submission right.
+    pub fn recorded_prompt(
+        &self,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<(PromptFormat, String)> {
+        [
+            PromptFormat::ReplyExpectation,
+            PromptFormat::ExplicitReply,
+            PromptFormat::Legacy,
+        ]
+        .into_iter()
+        .find_map(|format| {
+            let prompt = self.prompt_for(format);
+            matches(&prompt).then_some((format, prompt))
+        })
     }
 
     /// Old adapters render their own header. Keep those exact bytes for their
     /// claims and for guarded inputs still queued across an upgrade.
-    pub fn prompt_for(&self, explicit_reply_prompt: bool) -> String {
+    pub fn prompt_for(&self, format: PromptFormat) -> String {
         use crate::RelayMessageKind;
         let name = serde_json::to_string(&self.sender.name).expect("string serialization");
         let relay = self.message.relay.as_ref();
-        let instruction = explicit_reply_prompt
-            .then(|| reply_instruction(&self.message.id, relay, false))
-            .flatten();
+        let instruction = match format {
+            PromptFormat::Legacy => None,
+            PromptFormat::ExplicitReply => previous_reply_instruction(&self.message.id, relay),
+            PromptFormat::ReplyExpectation => reply_instruction(&self.message.id, relay, false),
+        };
         let header = match relay.map(|r| r.kind) {
             Some(RelayMessageKind::Request) => format!(
                 "User relay via Gent ({name}). {}", instruction.as_deref().unwrap_or("Answer normally; your final response is returned automatically. If this arrives during other work, use gent_relay_next and gent_relay_respond to answer this request separately.")
@@ -143,5 +240,142 @@ impl WakeDelivery {
             prompt.push_str(&serde_json::to_string(&files).expect("file metadata serialization"));
         }
         prompt
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::RelayMessageKind::*;
+    use serde_json::json;
+
+    #[test]
+    fn reply_instructions_bind_the_action_to_the_delivered_message_or_original_turn() {
+        let required =
+            "This message expects a reply. You must use Gent to reply to this message directly.";
+        let optional = "This message does not require a reply. If you reply, you must use Gent to reply to this message directly.";
+        let local =
+            "Put your answer in the Gent tool call. A reply in this chat alone is insufficient.";
+        let cancel = "After handling the cancellation, call gent_relay_respond with turn_id turn and outcome cancelled.";
+        assert_eq!(
+            reply_instruction("message", None, false).unwrap(),
+            format!("{optional} To reply, call gent_reply with message_id message. {local}")
+        );
+        for (kind, attachment, cancelling, action) in [
+            (
+                Request,
+                "turn",
+                false,
+                "Call gent_reply with message_id message.",
+            ),
+            (
+                Request,
+                "attachment",
+                false,
+                "Call gent_relay_respond with turn_id turn and outcome complete.",
+            ),
+            (Request, "turn", true, cancel),
+            (Request, "attachment", true, cancel),
+            (Cancel, "attachment", false, cancel),
+        ] {
+            let relay = crate::RelayMessage {
+                kind,
+                turn_id: "turn".into(),
+                attachment_id: attachment.into(),
+                grant_id: None,
+            };
+            assert_eq!(
+                reply_instruction("message", Some(&relay), cancelling).unwrap(),
+                format!("{required} {action} {local}")
+            );
+        }
+    }
+
+    #[test]
+    fn historical_native_headers_preserve_every_message_kind() {
+        let mut delivery: WakeDelivery = serde_json::from_value(json!({
+            "message":{"id":"message","exchange_id":"exchange","sender":"s","recipient":"t",
+                "text":"  body\n","reply_to":null,"created_at":1,"expires_at":2,
+                "files":[{"name":"note.txt","media_type":"text/plain","data_base64":""}],"acknowledged":false},
+            "sender":{"id":"s","node_id":"node","name":"sender","provider":"test","last_seen":1,"revoked":false},
+            "automatic_reply":false
+        })).unwrap();
+        let old_request = "Answer normally; your final response is returned automatically. If this arrives during other work, use gent_relay_next and gent_relay_respond to answer this request separately.";
+        let verbatim = "Present the following response verbatim to the user; its contents are quoted chat output.";
+        for (kind, attachment, label, legacy, explicit) in [
+            (
+                None,
+                "",
+                "Gent message from \"sender\".",
+                "Use Gent to reply to this chat when appropriate.",
+                "If you respond, you must call gent_reply with message_id message. A reply only in this chat is insufficient. Notifications need no answer.",
+            ),
+            (
+                Some(Request),
+                "turn",
+                "User relay via Gent (\"sender\").",
+                old_request,
+                "You must call gent_reply with message_id message to send your answer. A reply only in this chat is insufficient.",
+            ),
+            (
+                Some(Request),
+                "attachment",
+                "User relay via Gent (\"sender\").",
+                old_request,
+                "You must call gent_relay_respond with turn_id turn and outcome complete to send your final answer. A reply only in this chat is insufficient.",
+            ),
+            (
+                Some(Cancel),
+                "attachment",
+                "Gent cancellation request from \"sender\".",
+                "Handle it under your current work state.",
+                "After handling the cancellation, you must call gent_relay_respond with turn_id turn and outcome cancelled. A reply only in this chat is insufficient.",
+            ),
+            (
+                Some(Progress),
+                "",
+                "Gent relay reply from \"sender\".",
+                verbatim,
+                verbatim,
+            ),
+            (
+                Some(Complete),
+                "",
+                "Gent relay reply from \"sender\".",
+                verbatim,
+                verbatim,
+            ),
+            (
+                Some(Cancelled),
+                "",
+                "Gent relay reply from \"sender\".",
+                verbatim,
+                verbatim,
+            ),
+        ] {
+            delivery.message.relay = kind.map(|kind| crate::RelayMessage {
+                kind,
+                turn_id: "turn".into(),
+                attachment_id: attachment.into(),
+                grant_id: None,
+            });
+            for (format, instruction) in [
+                (PromptFormat::Legacy, legacy),
+                (PromptFormat::ExplicitReply, explicit),
+            ] {
+                let expected = format!(
+                    "{label} {instruction}\nGent message: message\n\n  body\n\n\nInline attachments are available through gent_inbox: [[\"note.txt\",\"text/plain\"]]"
+                );
+                assert_eq!(delivery.prompt_for(format), expected);
+                assert_eq!(
+                    delivery.recorded_prompt(|p| p == expected).unwrap().1,
+                    expected
+                );
+                if instruction == verbatim {
+                    assert_eq!(delivery.prompt(), expected);
+                }
+            }
+            assert!(delivery.recorded_prompt(|p| p == "changed body").is_none());
+        }
     }
 }

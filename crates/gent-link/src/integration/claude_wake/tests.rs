@@ -256,15 +256,19 @@ async fn bridge_scenario(direct: bool) {
     let prompt = dispatch["text"].as_str().unwrap();
     if direct {
         assert!(prompt.contains(&format!(
-            "If you respond, you must call gent_reply with message_id {}.",
+            "This message does not require a reply. If you reply, you must use Gent to reply to this message directly. To reply, call gent_reply with message_id {}.",
             message["message_id"].as_str().unwrap()
         )));
-        assert!(prompt.contains("Notifications need no answer."));
+        assert!(prompt.contains(
+            "Put your answer in the Gent tool call. A reply in this chat alone is insufficient."
+        ));
     } else {
-        assert!(prompt.contains("must call gent_reply") && prompt.contains("relay.turn_id"));
+        assert!(prompt.contains("call gent_reply") && prompt.contains("relay.turn_id"));
         let mut old = guard.clone();
-        old["prompt"] = prompt.replacen(PROMPT, LEGACY_PROMPT, 1).into();
-        assert!(guard_event(home.path(), &directory, &old).await.is_ok());
+        for header in [LEGACY_PROMPT, EXPLICIT_PROMPT] {
+            old["prompt"] = prompt.replacen(PROMPT, header, 1).into();
+            assert!(guard_event(home.path(), &directory, &old).await.is_ok());
+        }
         old["prompt"] = prompt
             .replacen(PROMPT, "Gent has a pending message. Changed.", 1)
             .into();

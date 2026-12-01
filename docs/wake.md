@@ -261,13 +261,19 @@ Targets identify either a Codex thread UUID or a Claude Code session UUID. Host 
 
 ## Direct messages and replies
 
-A relay target receives a short label followed by the original message, for example:
+Gent tells the recipient whether the sender expects an answer. Blocking sends and attached relay requests carry this instruction, followed by the required Gent tool and the exact message or turn ID.
 
-> User relay via Gent ("coordinator"). You must call gent_relay_respond with turn_id 01940000-0000-7000-8000-000000000001 and outcome complete to send your final answer. A reply only in this chat is insufficient.
+> This message expects a reply. You must use Gent to reply to this message directly.
+
+Ordinary notifications carry the optional version.
+
+> This message does not require a reply. If you reply, you must use Gent to reply to this message directly.
+
+`gent_relay_send_non_blocking` also creates a relay request that expects an answer. Its caller retrieves the answer later using the turn ID. Use `gent_send_non_blocking` for a notification.
 
 If the relay still lacks a final response, the adapter can recover the final text from that exact native turn through the existing encrypted relay. It never forwards the latest unrelated assistant output. Codex matches the saved client input ID and original prompt hash in native turn history; multiple user inputs in one turn are not eligible for automatic capture. Claude binds its validated plugin input to `turn.start`, persists the route in native plugin storage, and captures the matching `turn.complete` result. Child-chat turns are excluded. An interrupted or failed turn reports that outcome without replaying the input.
 
-For an isolated `gent_send` request, call `gent_reply` with the incoming message ID. Use the same tool if you choose to answer an ordinary notification. An attached relay requires `gent_relay_respond` with its original turn ID, including for a cancellation. Use outcome `cancelled` after handling the cancellation. On a polling host, `gent_inbox` and `gent_relay_next` return a reminder for each received message after the JSON and any inline images. Each reminder names the relevant ID. Empty reads have no reminder. Relay replies arriving at an intermediary are delivered directly for verbatim presentation; they do not generate another automatic reply. Messages remain attributed to their sending chat. A relay label is not proof of human authorship or permission for host actions. Consequential work still follows the work journal and the host's approval rules.
+For an isolated `gent_send` request, call `gent_reply` with the incoming message ID. Use the same tool if you choose to answer an ordinary notification. An attached relay requires `gent_relay_respond` with its original turn ID, including for a cancellation. Use outcome `cancelled` after handling the cancellation. On a polling host, `gent_inbox` and `gent_relay_next` return the JSON result, then the reply instructions, followed by any inline images. Each reminder names the relevant ID. Empty reads have no reminder. Relay replies arriving at an intermediary are delivered directly for verbatim presentation; they do not generate another automatic reply. Messages remain attributed to their sending chat. A relay label is not proof of human authorship or permission for host actions. Consequential work still follows the work journal and the host's approval rules.
 
 The direct RPCs (`wake_direct_claim`, `wake_direct_read`, `wake_direct_pending`, `wake_direct_observe`, `wake_direct_complete`) are adapter-only and absent from MCP's model tools. They persist the input hash, native turn binding, reply request ID and final response hash. Committing the response and finishing the journal record is one transaction. An identical completion retry returns the same response; a changed native turn or answer is refused. An explicit final response, including one carrying files, closes the turn before native completion can send another answer. Older adapters and outstanding claims retain their original prompt bytes and input hashes.
 

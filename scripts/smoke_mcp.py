@@ -16,7 +16,7 @@ from pathlib import Path
 
 from mcp_client import Client
 from mcp_fixtures import PNG
-from relay_checks import exercise_turns
+from relay_checks import assert_reply_hint, exercise_turns
 from secret_transfer_checks import exercise as exercise_secret_transfer
 
 
@@ -123,8 +123,7 @@ def main():
             outsider.call("gent_ack", {"message_id": sent["message_id"]}, error=True)
             inbox, raw = b.call("gent_inbox")
             assert len(inbox) == 1 and inbox[0]["id"] == sent["message_id"]
-            assert f"If you respond, you must call gent_reply with message_id {sent['message_id']}" in raw["content"][-1]["text"]
-            assert "Notifications need no answer." in raw["content"][-1]["text"]
+            assert_reply_hint(raw, f"To reply, call gent_reply with message_id {sent['message_id']}.", optional=True)
             assert base64.b64decode(inbox[0]["files"][0]["data_base64"]) == base64.b64decode(PNG)
             assert any(part["type"] == "image" and part["data"] == PNG for part in raw["content"])
             b.call("gent_ack", {"message_id": sent["message_id"]})

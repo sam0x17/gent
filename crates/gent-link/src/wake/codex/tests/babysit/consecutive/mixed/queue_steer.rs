@@ -62,6 +62,7 @@ async fn relay_input(
         key,
         AgentOp::WakeDirectClaim {
             explicit_reply_prompt: true,
+            reply_prompt_version: Some(gent_protocol::wake::PromptFormat::VERSION),
             message_id: message.into(),
             attempt_id: attempt.to_string(),
             target: target.clone(),

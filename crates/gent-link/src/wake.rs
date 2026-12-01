@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Context, Result};
 use clap::Subcommand;
 use gent_protocol::{OwnerOp, notifications::Failure, wake::DirectTurnEvidence};
 use serde_json::Value;
@@ -6,6 +6,22 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub(crate) mod codex;
+
+/// The daemon and this adapter can upgrade independently (including between
+/// claim and read). Submit exactly the bytes whose digest the daemon retained.
+pub(crate) fn claimed_prompt(
+    delivery: &gent_protocol::wake::WakeDelivery,
+    response: &Value,
+) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let digest = response["record"]["direct"]["input_hash"]
+        .as_str()
+        .context("missing direct input hash")?;
+    delivery
+        .recorded_prompt(|p| format!("{:x}", Sha256::digest(p.as_bytes())) == digest)
+        .map(|(_, prompt)| prompt)
+        .context("native delivery does not match the claimed input")
+}
 
 pub(crate) async fn direct_turn_evidence(
     home: &Path,

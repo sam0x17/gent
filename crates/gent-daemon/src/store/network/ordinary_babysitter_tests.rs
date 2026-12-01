@@ -148,6 +148,7 @@ async fn operator_claim_rejects_own_wake_and_ordinary_attempt_in_each_position()
         1,
         AgentOp::WakeDirectClaim {
             explicit_reply_prompt: true,
+            reply_prompt_version: Some(gent_protocol::wake::PromptFormat::VERSION),
             message_id: message.clone(),
             attempt_id: wake.clone(),
             target: host.clone(),

@@ -1,5 +1,5 @@
 //! MCP-only reminders. The first content block remains the original RPC result.
-use gent_protocol::{RelayMessage, wake::reply_instruction};
+use gent_protocol::{RelayMessage, RelayMessageKind, wake::reply_instruction};
 use rmcp::model::ContentBlock;
 use serde_json::Value;
 
@@ -29,24 +29,36 @@ pub(super) fn reminders(operation: &str, result: &Value) -> Vec<ContentBlock> {
         }
         _ => return Vec::new(),
     };
-    messages
-        .iter()
-        .filter_map(|message| {
-            let id = message["id"].as_str()?;
-            // Decode only Gent's routing metadata. File bytes and user text never
-            // enter the reminder, even when the message contains lookalike fields.
-            let relay: Option<RelayMessage> =
-                serde_json::from_value(message["relay"].clone()).ok()?;
-            let cancel_requested = relay
-                .as_ref()
-                .is_some_and(|r| Some(r.turn_id.as_str()) == cancelled);
-            let instruction = reply_instruction(id, relay.as_ref(), cancel_requested)
-                .unwrap_or_else(|| {
-                    "Present this relay response verbatim to the user with its attachments.".into()
-                });
-            Some(ContentBlock::text(format!(
-                "Gent message {id}: {instruction}"
-            )))
-        })
-        .collect()
+    let mut required = Vec::new();
+    let mut other = Vec::new();
+    for message in messages {
+        let Some(id) = message["id"].as_str() else {
+            continue;
+        };
+        // Only Gent's routing metadata determines the tool and urgency.
+        let Ok(relay) = serde_json::from_value::<Option<RelayMessage>>(message["relay"].clone())
+        else {
+            continue;
+        };
+        let cancel_requested = relay
+            .as_ref()
+            .is_some_and(|r| Some(r.turn_id.as_str()) == cancelled);
+        match (reply_instruction(id, relay.as_ref(), cancel_requested), relay) {
+            (Some(mut hint), Some(relay)) => {
+                if operation == "inbox" && relay.kind == RelayMessageKind::Request && !cancel_requested {
+                    // An acknowledged cancellation or one outside this inbox page is invisible here.
+                    hint.push_str(&format!(" If cancellation is in doubt, check gent_relay_next. If this turn has cancel_requested set, handle the cancellation and call gent_relay_respond with turn_id {} and outcome cancelled instead.", relay.turn_id));
+                } else if relay.kind == RelayMessageKind::Cancel {
+                    hint.push_str(&format!(" Cancellation message {id}."));
+                }
+                required.push(ContentBlock::text(hint));
+            }
+            (Some(hint), None) => other.push(ContentBlock::text(hint)),
+            (None, _) => other.push(ContentBlock::text(format!(
+                "Gent message {id}: Present this relay response verbatim to the user with its attachments."
+            ))),
+        }
+    }
+    required.extend(other);
+    required
 }
