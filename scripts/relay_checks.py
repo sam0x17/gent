@@ -8,7 +8,8 @@ OPTIONAL = "This message does not require a reply. If you reply, you must use Ge
 def assert_reply_hint(raw, action, *, optional=False):
     block = raw["content"][1]
     lead = OPTIONAL if optional else REQUIRED
-    assert block["type"] == "text" and block["text"].startswith(f"{lead} {action}"), action
+    expected = f"{lead} {action} Put your answer in the Gent tool call. A reply in this chat alone is insufficient."
+    assert block["type"] == "text" and block["text"].startswith(expected), action
 
 
 def exercise_turns(intermediary, target, attachment_id, files, wait_for, restart):

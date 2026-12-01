@@ -7,7 +7,10 @@ const OPTIONAL: &str = "This message does not require a reply. If you reply, you
 fn assert_hint(block: &Value, lead: &str, action: &str) {
     assert_eq!(block["type"], "text");
     let text = block["text"].as_str().unwrap();
-    assert!(text.starts_with(&format!("{lead} {action}")), "{text}");
+    let expected = format!(
+        "{lead} {action} Put your answer in the Gent tool call. A reply in this chat alone is insufficient."
+    );
+    assert!(text.starts_with(&expected), "{text}");
 }
 
 #[tokio::test]
