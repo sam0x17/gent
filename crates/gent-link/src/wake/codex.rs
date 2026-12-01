@@ -233,6 +233,7 @@ async fn dispatch(
     if recipient.is_some_and(|id| pending["agent"] != id) {
         return Ok(());
     }
+    let explicit_reply_prompt = pending["explicit_reply_prompt"] == true;
     let pending = pending["pending"]
         .as_array()
         .context("invalid wake pending result")?;
@@ -258,6 +259,7 @@ async fn dispatch(
         home,
         credential,
         AgentOp::WakeDirectClaim {
+            explicit_reply_prompt,
             message_id: message.into(),
             attempt_id: attempt.clone(),
             target: WakeTarget::Codex {
@@ -297,7 +299,8 @@ async fn dispatch(
     }
     let delivery: gent_protocol::wake::WakeDelivery =
         serde_json::from_value(checked["delivery"].clone())?;
-    let submission = host.submit(thread, &attempt, &delivery.prompt()).await?;
+    let prompt = delivery.prompt_for(checked["explicit_reply_prompt"] == true);
+    let submission = host.submit(thread, &attempt, &prompt).await?;
     agent(
         home,
         credential,

@@ -432,6 +432,7 @@ impl StoreSession<'_> {
             "pending"
         };
         let mut replies = Vec::new();
+        let mut target_responded = finished.is_some();
         let mut next_after = after.map(str::to_owned);
         let mut has_more = false;
         if ["pending", "completed"].contains(&state) {
@@ -443,27 +444,53 @@ impl StoreSession<'_> {
                 0
             };
             let mut bytes = 0;
-            let mut query = self.db.prepare("SELECT payload,acknowledged FROM messages WHERE recipient=?1 AND json_extract(payload,'$.relay.turn_id')=?2 AND rowid>?3 ORDER BY rowid")?;
-            for row in query.query_map(params![who.id, id, cursor], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
+            // Each turn has at most 16 responses. Count a visible response on
+            // an earlier page as intake evidence without returning it twice.
+            let mut query = self.db.prepare(
+                "SELECT rowid,payload,acknowledged FROM messages WHERE recipient=?1 AND sender=?2
+                 AND json_extract(payload,'$.relay.turn_id')=?3 AND json_extract(payload,'$.reply_to')=?3
+                 ORDER BY rowid",
+            )?;
+            for row in query.query_map(params![who.id, target.id, id], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, bool>(2)?,
+                ))
             })? {
-                let (payload, acknowledged) = row?;
-                if bytes + payload.len() > MAX_FRAME_BYTES / 2 {
+                let (rowid, payload, acknowledged) = row?;
+                if rowid <= cursor && target_responded {
+                    continue;
+                }
+                if rowid > cursor && bytes + payload.len() > MAX_FRAME_BYTES / 2 {
                     has_more = true;
                     break;
                 }
                 let mut message: Message = serde_json::from_str(&payload)?;
                 message.acknowledged = acknowledged;
-                bytes += payload.len();
-                next_after = Some(message.id.clone());
-                if self.deliverable(&message)? {
-                    replies.push(message);
+                let visible = self.deliverable(&message)?;
+                target_responded |= visible;
+                if rowid > cursor {
+                    bytes += payload.len();
+                    next_after = Some(message.id.clone());
+                    if visible {
+                        replies.push(message);
+                    }
                 }
             }
         }
+        // A response is independent evidence of intake, even if the target
+        // never called Ack. A paging cursor must not erase that evidence.
+        let intake = if target_responded {
+            "target_responded"
+        } else if root.acknowledged {
+            "request_acknowledged"
+        } else {
+            "unconfirmed"
+        };
         Ok(
             json!({"turn_id":id,"relay":root.relay,"target":target,"state":state,
-            "expires_at":root.expires_at,"received":root.acknowledged,
+            "expires_at":root.expires_at,"received":root.acknowledged,"request_acknowledged":root.acknowledged,"intake_evidence":intake,
             "security_mode":if self.state.transport_host(&who.node_id)? == self.state.transport_host(&target.node_id)? { RelaySecurityMode::LocalDaemon } else { RelaySecurityMode::EncryptedDaemonLink },
             "cancel_requested":cancelled.is_some(),"final_message_id":finished,
             "responses":replies,"next_after":next_after,"has_more":has_more}),

@@ -138,6 +138,7 @@ impl StoreSession<'_> {
         message: &str,
         attempt: &str,
         host: WakeTarget,
+        explicit_reply_prompt: bool,
     ) -> Result<Value> {
         let source = self.message(message)?;
         if source
@@ -179,7 +180,7 @@ impl StoreSession<'_> {
             .to_owned();
         let delivery = self.direct_delivery(source)?;
         record.direct = Some(DirectWake {
-            input_hash: hash(&delivery.prompt()),
+            input_hash: hash(&delivery.prompt_for(explicit_reply_prompt)),
             reply_request_id: request,
             turn_id: None,
             finished: false,
@@ -189,6 +190,7 @@ impl StoreSession<'_> {
         self.wake_write(&record)?;
         result["record"] = json!(record);
         result["delivery"] = json!(delivery);
+        result["explicit_reply_prompt"] = json!(explicit_reply_prompt);
         Ok(result)
     }
 
@@ -199,13 +201,15 @@ impl StoreSession<'_> {
         attempt: &str,
         host: &WakeTarget,
     ) -> Result<Value> {
-        self.direct_record(who, message, attempt, host)?;
+        let record = self.direct_record(who, message, attempt, host)?;
         let mut result = self.wake_check(who, message, attempt, host)?;
         if result["eligible"] == true {
             let delivery = self.direct_delivery(self.message(message)?)?;
-            let record = self.direct_record(who, message, attempt, host)?;
-            if record.direct.unwrap().input_hash == hash(&delivery.prompt()) {
+            let input_hash = record.direct.unwrap().input_hash;
+            let current = input_hash == hash(&delivery.prompt());
+            if current || input_hash == hash(&delivery.prompt_for(false)) {
                 result["delivery"] = json!(delivery);
+                result["explicit_reply_prompt"] = json!(current);
             } else {
                 result["eligible"] = json!(false);
             }

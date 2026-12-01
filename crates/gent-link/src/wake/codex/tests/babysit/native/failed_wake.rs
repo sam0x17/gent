@@ -132,7 +132,7 @@ async fn managed_catch_up_delivers_the_existing_relay_with_the_old_wake_lease_he
         .await?;
         let message = sent["message_id"].as_str().unwrap();
         let expected = format!(
-            "User relay via Gent (\"fixture-intermediary\"). Answer normally; your final response is returned automatically. If this arrives during other work, use gent_relay_next and gent_relay_respond to answer this request separately.\nGent message: {message}\n\nPlease answer this fixture."
+            "User relay via Gent (\"fixture-intermediary\"). You must call gent_reply with message_id {message} to send your answer. A reply only in this chat is insufficient.\nGent message: {message}\n\nPlease answer this fixture."
         );
         ensure!(
             agent(&node.home, &key, AgentOp::WakePending).await?["pending"][0]["message_id"]

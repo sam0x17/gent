@@ -127,6 +127,16 @@ Retry a send with its original request ID, or inspect its work/turn status;
 creating a new request ID can duplicate work. A disconnected waiting call can
 be resumed against the same turn ID. Replies remain on the daemon.
 
+`gent_wait` and `gent_relay_turn_status` read the same responses for the
+same conversation, turn and cursor. A pending turn with `intake_evidence:
+unconfirmed` may already be queued in the native chat. An explicit acknowledgment
+sets `request_acknowledged` (also returned as `received`). A visible progress
+or final response gives `target_responded`, even if the chat skipped that
+acknowledgment. For the person replying, `gent_message_status` stays `queued`
+until the recipient acknowledges the response. Wait and status reads preserve
+the response in the inbox until acknowledged, and its turn history remains
+available afterward until expiry.
+
 `gent_file_read` and `gent_file_view` work through the bridge. Inline raster
 images are supported. Hosted bearer download links are not supported yet,
 and provider attachment rendering still needs acceptance testing.

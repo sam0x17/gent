@@ -1438,7 +1438,14 @@ impl StoreSession<'_> {
                 message_id,
                 attempt_id,
                 target,
-            } => self.wake_direct_claim(&who, &message_id, &attempt_id, target),
+                explicit_reply_prompt,
+            } => self.wake_direct_claim(
+                &who,
+                &message_id,
+                &attempt_id,
+                target,
+                explicit_reply_prompt,
+            ),
             AgentOp::WakeDirectPending { target } => self.wake_direct_pending(&who, &target),
             AgentOp::WakeDirectRead {
                 message_id,
@@ -1685,7 +1692,11 @@ impl StoreSession<'_> {
                 } else {
                     "queued"
                 };
-                Ok(json!({"message_id":message.id,"state":state}))
+                let mut value = json!({"message_id":message.id,"state":state,"recipient_acknowledged":message.acknowledged});
+                if state == "queued" {
+                    value["detail"] = "Gent accepted the message and is awaiting the recipient acknowledgment. The recipient may already have read it. Keep the original message ID.".into();
+                }
+                Ok(value)
             }
         }
     }

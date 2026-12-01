@@ -175,9 +175,9 @@ The intermediary calls `gent_relay_attach` with `target` and a new UUIDv7 `reque
 
 Upgrade both nodes before sending grant-free relay turns. Existing selections created by an older daemon retain their grant and expiry; select the target again with a new request ID to use ordinary permissions. Existing turns preserve their original restrictions and retry identity.
 
-`gent_send` requires a response by default. Native wake adapters return the target's
-final answer automatically; a manually served target can use `gent_reply` or
-`gent_relay_respond` to complete it. Receipt acknowledgment alone does not finish
+`gent_send` requires a response. The target must call `gent_reply` with the
+exact incoming message ID to send its answer. For an attached relay turn, call
+`gent_relay_respond` with the original turn ID and outcome `complete`. Receipt acknowledgment alone does not finish
 the request. These isolated requests do not change a persistent relay selection.
 Use `gent_send_non_blocking` for notifications that need no answer; replies do not
 create another response requirement.

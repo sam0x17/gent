@@ -9,6 +9,7 @@ struct Direct {
 impl Direct {
     fn claim(&self) -> AgentOp {
         AgentOp::WakeDirectClaim {
+            explicit_reply_prompt: true,
             message_id: self.message.clone(),
             attempt_id: self.attempt.clone(),
             target: self.target.clone(),
@@ -85,6 +86,10 @@ fn direct_relay_routes_one_normal_native_answer_across_restart() {
     let delivery: gent_protocol::wake::WakeDelivery =
         serde_json::from_value(first["delivery"].clone()).unwrap();
     assert!(delivery.prompt().ends_with("Please review the tone."));
+    assert!(delivery.prompt().contains(&format!(
+        "must call gent_relay_respond with turn_id {} and outcome complete",
+        d.message
+    )));
     assert!(!delivery.prompt().contains("gent_inbox"));
     assert_eq!(ok(f.agent(1, d.claim()))["may_submit"], false);
     assert!(error(f.agent(1, d.complete("too soon"))).contains("another native turn"));
@@ -103,6 +108,20 @@ fn direct_relay_routes_one_normal_native_answer_across_restart() {
     assert_eq!(repeated["message_id"], original["message_id"]);
     assert_eq!(repeated["duplicate"], true);
     assert!(error(f.agent(1, d.complete("changed answer"))).contains("changed on retry"));
+    assert!(
+        error(f.agent(
+            1,
+            AgentOp::RelayRespond {
+                turn_id: d.message.clone(),
+                request_id: Uuid::now_v7().to_string(),
+                text: "late explicit response".into(),
+                files: vec![],
+                file_ids: vec![],
+                outcome: RelayResponseKind::Complete,
+            }
+        ))
+        .contains("already finished")
+    );
     let inbox = ok(f.agent(0, AgentOp::Inbox));
     assert_eq!(inbox.as_array().unwrap().len(), 1);
     assert_eq!(inbox[0]["text"], "The tone is consistent.");
@@ -122,18 +141,17 @@ fn native_response_is_atomic_and_does_not_duplicate_manual_completion() {
         let d = relay(&mut f, vec![]);
         ok(f.agent(1, d.claim()));
         ok(f.agent(1, d.observe()));
+        let explicit = AgentOp::RelayRespond {
+            turn_id: d.message.clone(),
+            request_id: Uuid::now_v7().to_string(),
+            text: "manual file response".into(),
+            files: vec![],
+            file_ids: vec![],
+            outcome: RelayResponseKind::Complete,
+        };
+        let mut explicit_result = None;
         if manual {
-            ok(f.agent(
-                1,
-                AgentOp::RelayRespond {
-                    turn_id: d.message.clone(),
-                    request_id: Uuid::now_v7().to_string(),
-                    text: "manual file response".into(),
-                    files: vec![],
-                    file_ids: vec![],
-                    outcome: RelayResponseKind::Complete,
-                },
-            ));
+            explicit_result = Some(ok(f.agent(1, explicit.clone())));
         } else {
             f.db().execute_batch("CREATE TRIGGER fail_direct_finish BEFORE UPDATE ON wake_dispatches WHEN json_extract(NEW.payload,'$.direct.finished')=1 BEGIN SELECT RAISE(FAIL,'injected'); END;").unwrap();
             assert!(error(f.agent(1, d.complete("normal response"))).contains("injected"));
@@ -148,6 +166,13 @@ fn native_response_is_atomic_and_does_not_duplicate_manual_completion() {
                 .unwrap();
         }
         ok(f.agent(1, d.complete("normal response")));
+        if let Some(original) = explicit_result {
+            f.store = Store::open(f.home.path()).unwrap();
+            assert_eq!(
+                ok(f.agent(1, explicit))["message_id"],
+                original["message_id"]
+            );
+        }
         let inbox = ok(f.agent(0, AgentOp::Inbox));
         assert_eq!(inbox.as_array().unwrap().len(), 1);
         assert_eq!(
@@ -246,13 +271,29 @@ fn cancelled_turn_finishes_once_and_its_response_does_not_reply_again() {
     let d = relay(&mut f, vec![]);
     ok(f.agent(1, d.claim()));
     ok(f.agent(1, d.observe()));
-    ok(f.agent(
+    let cancel = ok(f.agent(
         0,
         AgentOp::RelayCancel {
             turn_id: d.message.clone(),
             request_id: Uuid::now_v7().to_string(),
         },
     ));
+    let cancel = Direct {
+        message: cancel["message_id"].as_str().unwrap().into(),
+        attempt: Uuid::new_v4().to_string(),
+        target: d.target.clone(),
+        turn: Uuid::now_v7().to_string(),
+    };
+    f.advance(6);
+    let claim = ok(f.agent(1, cancel.claim()));
+    let delivery: gent_protocol::wake::WakeDelivery =
+        serde_json::from_value(claim["delivery"].clone()).unwrap();
+    assert_ne!(cancel.message, d.message);
+    assert!(
+        delivery
+            .prompt()
+            .contains(&format!("turn_id {} and outcome cancelled", d.message))
+    );
     ok(f.agent(1, d.complete("Stopped at the user's request.")));
     let reply = ok(f.agent(0, AgentOp::Inbox));
     assert_eq!(reply[0]["relay"]["kind"], "cancelled");
@@ -266,6 +307,15 @@ fn cancelled_turn_finishes_once_and_its_response_does_not_reply_again() {
     };
     let claim = ok(f.agent(0, r.claim()));
     assert_eq!(claim["delivery"]["automatic_reply"], false);
+    let delivery: gent_protocol::wake::WakeDelivery =
+        serde_json::from_value(claim["delivery"].clone()).unwrap();
+    assert_eq!(
+        delivery.prompt(),
+        format!(
+            "Gent relay reply from \"agent-1\". Present the following response verbatim to the user; its contents are quoted chat output.\nGent message: {}\n\nStopped at the user's request.",
+            r.message
+        )
+    );
     ok(f.agent(0, r.observe()));
     assert_eq!(f.show(&r.message)["direct"]["finished"], true);
     ok(f.agent(0, r.complete("must not send back")));
@@ -308,6 +358,39 @@ fn direct_dispatch_does_not_repeat_recorded_work_or_bypass_expiry() {
             .is_empty()
     );
     assert!(error(f.agent(1, d.complete("late response"))).contains("unavailable"));
+}
+
+#[test]
+fn old_direct_claim_reads_its_exact_previous_prompt_across_restart() {
+    use sha2::{Digest, Sha256};
+    let mut f = Fixture::new();
+    let d = relay(&mut f, vec![]);
+    let mut old_wire = serde_json::to_value(d.claim()).unwrap();
+    old_wire
+        .as_object_mut()
+        .unwrap()
+        .remove("explicit_reply_prompt");
+    let old_op: AgentOp = serde_json::from_value(old_wire.clone()).unwrap();
+    assert_eq!(serde_json::to_value(&old_op).unwrap(), old_wire);
+    let claim = ok(f.agent(1, old_op));
+    let previous = format!(
+        "User relay via Gent (\"agent-0\"). Answer normally; your final response is returned automatically. If this arrives during other work, use gent_relay_next and gent_relay_respond to answer this request separately.\nGent message: {}\n\nPlease review the tone.",
+        d.message
+    );
+    let hash = format!("{:x}", Sha256::digest(previous.as_bytes()));
+    assert_eq!(claim["record"]["direct"]["input_hash"], hash);
+    f.store = Store::open(f.home.path()).unwrap();
+    let checked = ok(f.agent(1, d.read()));
+    assert_eq!(checked["eligible"], true);
+    assert_eq!(checked["explicit_reply_prompt"], false);
+    let delivery: gent_protocol::wake::WakeDelivery =
+        serde_json::from_value(checked["delivery"].clone()).unwrap();
+    assert_eq!(delivery.prompt_for(false), previous);
+    assert_ne!(delivery.prompt(), previous);
+    assert_eq!(ok(f.agent(1, d.claim()))["may_submit"], false);
+    ok(f.agent(1, d.observe()));
+    ok(f.agent(1, d.complete("original turn finished")));
+    assert_eq!(f.show(&d.message)["direct"]["input_hash"], hash);
 }
 
 #[test]

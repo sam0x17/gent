@@ -493,6 +493,9 @@ pub enum AgentOp {
         message_id: String,
         attempt_id: String,
         target: wake::WakeTarget,
+        /// Opt in only when WakePending advertises the same prompt format.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        explicit_reply_prompt: bool,
     },
     WakeDirectPending {
         target: wake::WakeTarget,

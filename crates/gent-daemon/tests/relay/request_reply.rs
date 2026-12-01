@@ -55,6 +55,8 @@ fn response_required_sends_preserve_selection_retry_and_answer_once() {
     ));
     assert_eq!(status["state"], "pending");
     assert_eq!(status["received"], true);
+    assert_eq!(status["request_acknowledged"], true);
+    assert_eq!(status["intake_evidence"], "request_acknowledged");
     f.store = Store::open(f.home.path()).unwrap();
     let reply = AgentOp::Reply {
         message_id: id.clone(),
@@ -111,4 +113,62 @@ fn response_required_sends_preserve_selection_retry_and_answer_once() {
         ),
         Response::Error(_)
     ));
+}
+
+#[test]
+fn intake_evidence_survives_paging_and_is_independent_of_either_acknowledgment() {
+    let mut f = Fixture::new();
+    let (_, _, turn) = f.start_turn(1);
+    assert_eq!(f.turn(&turn)["intake_evidence"], "unconfirmed");
+    let progress = ok(f.agent(1, Fixture::respond(&turn, RelayResponseKind::Progress)));
+    let status = f.turn(&turn);
+    assert_eq!(status["request_acknowledged"], false);
+    assert_eq!(status["intake_evidence"], "target_responded");
+    let next = ok(f.agent(
+        0,
+        AgentOp::RelayTurnStatus {
+            turn_id: turn.clone(),
+            after_message_id: Some(progress["message_id"].as_str().unwrap().into()),
+        },
+    ));
+    assert_eq!(next["responses"], json!([]));
+    assert_eq!(next["intake_evidence"], "target_responded");
+    let answer = ok(f.agent(1, Fixture::respond(&turn, RelayResponseKind::Complete)));
+    let final_id = answer["message_id"].as_str().unwrap();
+    let status = f.turn(&turn);
+    assert_eq!(status["state"], "completed");
+    assert_eq!(status["received"], false);
+    assert_eq!(status["intake_evidence"], "target_responded");
+    let check = AgentOp::MessageStatus {
+        message_id: final_id.into(),
+    };
+    let before = ok(f.agent(1, check.clone()));
+    assert_eq!(before["state"], "queued");
+    assert_eq!(before["recipient_acknowledged"], false);
+    let inbox = ok(f.agent(0, AgentOp::Inbox));
+    assert!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == final_id)
+    );
+    ok(f.agent(
+        0,
+        AgentOp::Ack {
+            message_id: final_id.into(),
+        },
+    ));
+    let after = ok(f.agent(1, check));
+    assert_eq!(after["state"], "delivered");
+    assert_eq!(after["recipient_acknowledged"], true);
+    let inbox = ok(f.agent(0, AgentOp::Inbox));
+    assert!(
+        !inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == final_id)
+    );
+    assert_eq!(f.turn(&turn)["final_message_id"], final_id);
 }

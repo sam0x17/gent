@@ -158,7 +158,7 @@ pub(super) async fn run(
                 continuation(
                     result,
                     remote,
-                    "The request is still awaiting an answer. Continue with next_action now; do not resend or ask the user to check again. A receipt alone is not an answer.",
+                    "The request is still awaiting an answer. Continue with next_action now; do not resend or ask the user to check again. The received flag reports request acknowledgment. An unconfirmed request gives no evidence that the host is asleep.",
                 )
             } else {
                 result

@@ -154,6 +154,7 @@ async fn opt_in_registration_preserves_native_bindings_duplicates_and_pending_de
         &home,
         &second_key,
         AgentOp::WakeDirectClaim {
+            explicit_reply_prompt: true,
             message_id,
             attempt_id: uuid::Uuid::new_v4().to_string(),
             target: gent_protocol::wake::WakeTarget::Codex {

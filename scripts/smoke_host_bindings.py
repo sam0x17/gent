@@ -59,7 +59,7 @@ def main():
             settings = json.loads((Path(folder) / 'claude-code/settings.json').read_text())
             hook = settings['hooks']['PreToolUse'][0]['hooks'][0]['command']
 
-            def call(session, tool, arguments=None, agent=None):
+            def call(session, tool, arguments=None, agent=None, *, raw=False):
                 arguments = arguments or {}
                 use = 'toolu_' + uuid.uuid4().hex
                 event = {'session_id': session, 'tool_use_id': use, 'tool_name': 'mcp__gent__' + tool,
@@ -67,7 +67,8 @@ def main():
                 if agent:
                     event['agent_id'] = agent
                 subprocess.run(['/bin/sh', '-c', hook], input=json.dumps(event), text=True, capture_output=True, check=True, timeout=15)
-                return claude.call(tool, arguments, meta={'claudecode/toolUseId': use})[0]
+                result = claude.call(tool, arguments, meta={'claudecode/toolUseId': use})
+                return result if raw else result[0]
 
             claude.call('gent_identity', error=True, meta={'claudecode/toolUseId': 'no-hook'})
             old = call('chat-old', 'gent_register', {'name': 'old', 'provider': 'claude-code'})['agent']['id']
@@ -80,8 +81,34 @@ def main():
                                           'files': [{'name': 'image.png', 'media_type': 'image/png', 'data_base64': PNG}]}, meta=a)[0]
             assert call('chat-new', 'gent_inbox') == []
             assert call('chat-old', 'gent_inbox', agent='child') == []
-            inbox = call('chat-old', 'gent_inbox')
+            inbox, raw = call('chat-old', 'gent_inbox', raw=True)
             assert inbox[0]['id'] == sent['message_id'] and inbox[0]['files'][0]['data_base64'] == PNG
+            assert f"must call gent_reply with message_id {sent['message_id']}" in raw['content'][-1]['text']
+            reply = call('chat-old', 'gent_reply', {'message_id': sent['message_id'],
+                         'request_id': call('chat-old', 'gent_request_ids')['request_ids'][0],
+                         'text': 'Native receipt fixture'})
+            inbox, raw = codex.call('gent_inbox', meta=a)
+            assert inbox[0]['id'] == reply['message_id']
+            assert f"must call gent_reply with message_id {reply['message_id']}" in raw['content'][-1]['text']
+
+            def codex_call(name, args):
+                return codex.call(name, args, meta=a)
+
+            def claude_call(name, args):
+                return call('chat-old', name, args, raw=True)
+
+            def fresh(client):
+                return client('gent_request_ids', {})[0]['request_ids'][0]
+
+            for sender, receiver, target in ((codex_call, claude_call, old), (claude_call, codex_call, aid)):
+                attachment = sender('gent_relay_attach', {'target': target, 'request_id': fresh(sender)})[0]['attachment']['id']
+                turn = sender('gent_relay_send_non_blocking', {'attachment_id': attachment, 'request_id': fresh(sender),
+                                                               'text': 'Synthetic relay fixture'})[0]['turn_id']
+                next_turn, raw = receiver('gent_relay_next', {})
+                assert next_turn['request']['id'] == turn
+                assert f'must call gent_relay_respond with turn_id {turn} and outcome complete' in raw['content'][-1]['text']
+                receiver('gent_relay_respond', {'turn_id': turn, 'request_id': fresh(receiver),
+                                                'outcome': 'complete', 'text': 'Fixture complete'})
             claude.close()
             claude = connect('claude-code')
             assert call('chat-old', 'gent_identity')['agent']['id'] == old

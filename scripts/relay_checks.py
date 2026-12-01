@@ -13,8 +13,12 @@ def exercise_turns(intermediary, target, attachment_id, files, wait_for, restart
     next_turn, raw = target.call("gent_relay_next")
     assert next_turn["request"]["text"] == first["text"]
     assert next_turn["request"]["files"] == files
+    hint = f"must call gent_relay_respond with turn_id {first_id} and outcome complete"
+    assert hint in raw["content"][-1]["text"]
     assert any(part["type"] == "image" and part["data"] == files[0]["data_base64"] for part in raw["content"])
-    assert [m["id"] for m in target.call("gent_inbox")[0]] == [first_id]
+    inbox, raw = target.call("gent_inbox")
+    assert [m["id"] for m in inbox] == [first_id]
+    assert hint in raw["content"][-1]["text"]
     target.call("gent_ack", {"message_id": first_id})
     target.call("gent_reply", {"message_id": first_id, "request_id": target.request_id(), "text": "cannot bypass relay state"}, error=True)
     progress = {"turn_id": first_id, "request_id": target.request_id(),
@@ -37,9 +41,17 @@ def exercise_turns(intermediary, target, attachment_id, files, wait_for, restart
     intermediary.call("gent_relay_cancel", cancel)
     assert status(first_id)["state"] == "pending"
     wait_for(lambda: target.call("gent_relay_next")[0]["cancel_requested"])
+    for tool in ("gent_inbox", "gent_relay_next"):
+        _, raw = target.call(tool)
+        assert f"turn_id {first_id} and outcome cancelled" in raw["content"][-1]["text"]
     target.call("gent_relay_respond", {"turn_id": first_id, "request_id": target.request_id(),
                                       "text": "cancellation handled", "outcome": "cancelled"})
     wait_for(lambda: status(first_id)["state"] == "completed")
+    received, raw = intermediary.call("gent_inbox")
+    for message in received:
+        assert message["relay"]["kind"] in ("progress", "cancelled")
+        expected = f"Gent message {message['id']}: Present this relay response verbatim"
+        assert any(block.get("text", "").startswith(expected) for block in raw["content"][1:])
     assert status(first_id)["responses"][-1]["relay"]["kind"] == "cancelled"
     assert intermediary.call("gent_relay_cancel", cancel)[0]["duplicate"] is True
     for response in status(first_id)["responses"]:

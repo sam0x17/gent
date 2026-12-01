@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 pub(crate) mod binding;
+mod receiving;
 mod relay_wait;
 mod remote;
 
@@ -380,13 +381,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_reply",
-            "Reply using a message ID from gent_inbox, within its bounded exchange. Do not reply solely to acknowledge an acknowledgment or say thanks; use gent_ack for receipts. Reuse request_id only for an identical retry.",
+            "When answering an ordinary message or isolated gent_send request, you must call this tool with its exact incoming message_id. A reply only in this chat is insufficient. For an attached relay turn use gent_relay_respond. Notifications need no answer. Use gent_ack for receipts. Reuse request_id only for an identical retry.",
             json!({"message_id":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"text":text,"files":{"type":"array","maxItems":4,"items":file},"file_ids":file_ids}),
             vec!["message_id", "request_id", "text"],
         ),
         (
             "gent_inbox",
-            "Retrieve unacknowledged permitted messages, including file bytes. Repeat reads retain the same IDs; acknowledge after retrieval.",
+            "Retrieve unacknowledged permitted messages, including file bytes. If you answer, call gent_reply with the incoming message's id, or gent_relay_respond with the request's relay.turn_id. A local answer alone is insufficient. Notifications need no answer. Present received relay responses verbatim. Repeat reads retain the same IDs; acknowledge after retrieval.",
             json!({}),
             vec![],
         ),
@@ -398,7 +399,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_message_status",
-            "Inspect a message sent or received by this registration.",
+            "Inspect a message sent or received by this registration. Queued means Gent has accepted it and has no recipient acknowledgment yet. Keep the accepted message ID; resending would create a second message.",
             json!({"message_id":{"type":"string","format":"uuid"}}),
             vec!["message_id"],
         ),
@@ -452,19 +453,19 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_relay_turn_status",
-            "Check one of this intermediary's turns without resubmitting it. Responses and files retain their original target. Pending survives timeouts and restarts; completed means the target reported a final outcome. Pass next_after as after_message_id to read more responses when has_more is true. In user-selected relay mode, present the target response text verbatim with its attachments; omit your own preface, tool/identity report and summary unless the user requests diagnostics.",
+            "Check one of this intermediary's turns without resubmitting it. Responses and files retain their original target. Pending survives timeouts and restarts. intake_evidence reports unconfirmed, request_acknowledged or target_responded. The legacy received flag means request_acknowledged. A false flag gives no host liveness information. Completed means the target reported a final outcome. Pass next_after as after_message_id to read more responses when has_more is true. In user-selected relay mode, present the target response text verbatim with its attachments; omit your own preface, tool/identity report and summary unless the user requests diagnostics.",
             json!({"turn_id":{"type":"string","format":"uuid"},"after_message_id":{"type":"string","format":"uuid"}}),
             vec!["turn_id"],
         ),
         (
             "gent_relay_next",
-            "As a target, retrieve your first unfinished relay turn and any cancellation request. It remains current after acknowledgment and across restarts. Process relay turns in this order and use gent_relay_respond to report progress or a final outcome.",
+            "As a target, retrieve your first unfinished relay turn and any cancellation request. It remains current after acknowledgment and across restarts. Process turns in order. You must call the Gent tool named in the result to answer. Use gent_reply with request.id for an isolated gent_send, or gent_relay_respond with request.relay.turn_id for an attached turn or cancellation. A local answer alone is insufficient.",
             json!({}),
             vec![],
         ),
         (
             "gent_relay_respond",
-            "As the target, respond to your current relay turn with text and optional files. Use progress while work remains; complete to finish; cancelled only after handling a cancellation request. A final outcome advances the queue. Reuse request_id only for an identical retry. Normal host execution approvals still apply.",
+            "As the target, you must call this tool with the exact incoming relay.turn_id to return an answer for an attached relay turn. Include your text and optional files. Use progress while work remains, complete to finish, or cancelled after handling a cancellation request. A final outcome advances the queue. Reuse request_id only for an identical retry. Normal host execution approvals still apply.",
             json!({"turn_id":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"text":text,"files":{"type":"array","maxItems":4,"items":file},"file_ids":file_ids,"outcome":{"type":"string","enum":["progress","complete","cancelled"]}}),
             vec!["turn_id", "request_id", "text", "outcome"],
         ),
@@ -925,6 +926,7 @@ impl ServerHandler for GentMcp {
                         }
                     }
                 }
+                content.extend(receiving::reminders(operation, &value));
                 CallToolResult::success(content)
             }
             Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
@@ -1035,6 +1037,16 @@ mod instruction_tests {
                 .expect("core guidance precedes detailed workflows");
             assert!(instructions[..detailed].chars().count() <= 4096);
             assert!(instructions[..detailed].contains("only the target's exact response"));
+            for rule in [
+                "must call",
+                "gent_reply",
+                "message_id",
+                "gent_relay_respond",
+                "relay.turn_id",
+                "A reply only in this chat is insufficient",
+            ] {
+                assert!(instructions[..detailed].contains(rule), "{rule}");
+            }
             assert!(instructions[..detailed].contains("gent_dashboard_publish"));
             if route.is_some() {
                 assert!(instructions.starts_with("Remote route:"));

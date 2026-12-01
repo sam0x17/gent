@@ -253,6 +253,23 @@ async fn bridge_scenario(direct: bool) {
         guard_event(home.path(), &directory, &guard).await.unwrap(),
         json!({"continue":true})
     );
+    let prompt = dispatch["text"].as_str().unwrap();
+    if direct {
+        assert!(prompt.contains(&format!(
+            "If you respond, you must call gent_reply with message_id {}.",
+            message["message_id"].as_str().unwrap()
+        )));
+        assert!(prompt.contains("Notifications need no answer."));
+    } else {
+        assert!(prompt.contains("must call gent_reply") && prompt.contains("relay.turn_id"));
+        let mut old = guard.clone();
+        old["prompt"] = prompt.replacen(PROMPT, LEGACY_PROMPT, 1).into();
+        assert!(guard_event(home.path(), &directory, &old).await.is_ok());
+        old["prompt"] = prompt
+            .replacen(PROMPT, "Gent has a pending message. Changed.", 1)
+            .into();
+        assert!(guard_event(home.path(), &directory, &old).await.is_err());
+    }
     for field in ["session_id", "installation_id", "message_id", "attempt_id"] {
         let mut changed = guard.clone();
         let replacement = uuid::Uuid::new_v4().to_string();

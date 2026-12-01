@@ -147,6 +147,7 @@ async fn operator_claim_rejects_own_wake_and_ordinary_attempt_in_each_position()
     let direct = p.agent(
         1,
         AgentOp::WakeDirectClaim {
+            explicit_reply_prompt: true,
             message_id: message.clone(),
             attempt_id: wake.clone(),
             target: host.clone(),

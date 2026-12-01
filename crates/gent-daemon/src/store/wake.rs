@@ -227,7 +227,7 @@ impl StoreSession<'_> {
                 }
             }
         }
-        Ok(json!({"agent":who.id,"pending":pending,"limits":limits()}))
+        Ok(json!({"agent":who.id,"pending":pending,"limits":limits(),"explicit_reply_prompt":true}))
     }
 
     pub(super) fn wake_claim(

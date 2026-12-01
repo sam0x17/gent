@@ -61,6 +61,7 @@ async fn relay_input(
         &node.home,
         key,
         AgentOp::WakeDirectClaim {
+            explicit_reply_prompt: true,
             message_id: message.into(),
             attempt_id: attempt.to_string(),
             target: target.clone(),

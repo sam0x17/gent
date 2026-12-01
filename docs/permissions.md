@@ -19,7 +19,7 @@ New-cluster TOML contains three wildcard allow rules for `enumerate`, `receive`,
 gent permission allow '*' '*' --permission enumerate receive send
 ```
 
-Rules follow the normal signed configuration synchronization flow. Allowlist setups remain possible by removing the wildcard allows with `gent config edit` and applying the configuration before adding selective grants. Ordinary communication does not confer administration, relay delegation, transcript browsing, or authorization to perform requested work. Automatic replies additionally require the recipient's [host wake adapter](wake.md) to be active. Wake installation does not change cluster policy.
+Rules follow the normal signed configuration synchronization flow. Allowlist setups remain possible by removing the wildcard allows with `gent config edit` and applying the configuration before adding selective grants. Ordinary communication does not confer administration, relay delegation, transcript browsing, or authorization to perform requested work. A recipient can answer through Gent after reading the request in its inbox. Automatic native delivery requires its [host wake adapter](wake.md) to be active. Wake installation does not change cluster policy.
 
 The local owner can inspect the effective policy between two registered chats:
 
