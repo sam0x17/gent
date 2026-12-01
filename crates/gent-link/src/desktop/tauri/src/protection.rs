@@ -14,6 +14,19 @@ const BOARD_SIZE: &CStr =
         Err(_) => panic!("board sizing script must contain no NUL bytes"),
     };
 
+#[cfg(target_os = "linux")]
+thread_local! {
+    static MAIN_VIEW: std::cell::OnceCell<webkit2gtk::glib::WeakRef<webkit2gtk::WebView>> =
+        const { std::cell::OnceCell::new() };
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn main_view() -> tauri::Result<webkit2gtk::WebView> {
+    MAIN_VIEW
+        .with(|view| view.get().and_then(|view| view.upgrade()))
+        .ok_or(tauri::Error::InvalidWindowHandle)
+}
+
 #[derive(Clone, Copy)]
 enum Policy {
     Starting,
@@ -42,11 +55,16 @@ extern "C" fn installed(context: *mut c_void, ok: bool, scripts: bool) {
 
 pub(super) fn install(window: &WebviewWindow, filter: &Filter) -> tauri::Result<()> {
     let sender = filter.0.clone();
+    #[cfg(target_os = "linux")]
+    let label = window.label().to_owned();
     window.with_webview(move |webview| {
         let context = Box::into_raw(Box::new(sender)).cast::<c_void>();
         #[cfg(target_os = "linux")]
         {
-            use webkit2gtk::glib::object::ObjectType;
+            use webkit2gtk::{
+                WebViewExt,
+                glib::object::{ObjectExt, ObjectType},
+            };
             unsafe extern "C" {
                 fn gent_protect_webkit(
                     view: *mut std::ffi::c_void,
@@ -55,10 +73,26 @@ pub(super) fn install(window: &WebviewWindow, filter: &Filter) -> tauri::Result<
                     ready: extern "C" fn(*mut c_void, bool, bool),
                 );
             }
-            // The native filter retains its content manager for the async compile.
+            let view = webview.inner();
+            if label == crate::shell::MAIN && view.is_ephemeral() {
+                MAIN_VIEW.with(|main| {
+                    main.get_or_init(|| view.downgrade());
+                });
+            } else if crate::popout::is_window(&label)
+                && !main_view().is_ok_and(|main| {
+                    view.is_ephemeral()
+                        && view.context() == main.context()
+                        && view.user_content_manager() != main.user_content_manager()
+                        && view.settings() != main.settings()
+                })
+            {
+                installed(context, false, false);
+                return;
+            }
+            // Each viewer installs the filter on its own content manager.
             unsafe {
                 gent_protect_webkit(
-                    webview.inner().as_ptr().cast(),
+                    view.as_ptr().cast(),
                     BOARD_SIZE.as_ptr(),
                     context,
                     installed,

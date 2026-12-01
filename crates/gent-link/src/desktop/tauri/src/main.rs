@@ -183,14 +183,11 @@ fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
             .always_on_top(true)
             .skip_taskbar(true)
     } else if popout::is_window(label) {
-        // Reopening the same publisher creates a fresh private WebKitGTK
-        // context. Tauri caches scheme registrations by data directory.
+        // Use the main shell's private WebKitGTK session and its registered
+        // URL schemes. A new Tauri data directory per opening would keep a
+        // network process alive for every closed viewer.
         #[cfg(target_os = "linux")]
-        let builder = builder.data_directory(
-            app.path()
-                .app_cache_dir()?
-                .join(format!("board-context-{}", uuid::Uuid::new_v4())),
-        );
+        let builder = builder.with_related_view(protection::main_view()?);
         builder
             .title("Gent Dashboard")
             .inner_size(820., 600.)
