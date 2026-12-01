@@ -79,9 +79,14 @@ def source():
         "refs/tags/stable", "refs/tags/stable^{}").splitlines())}
     require(ref in refs and refs.get(ref + "^{}", refs[ref]) == head, f"Remote {tag} no longer selects {head}")
     allowed = [refs.get("refs/heads/main"), refs.get("refs/tags/stable^{}", refs.get("refs/tags/stable"))]
-    require(any(oid and subprocess.run(["git", "merge-base", "--is-ancestor", head, oid]).returncode == 0
-                for oid in allowed), "The version tag must select a commit on public main or Stable")
-    return version, head, notes
+    for oid in filter(None, allowed):
+        if subprocess.run(["git", "cat-file", "-e", oid]).returncode:
+            # The ref may have advanced since checkout, or again since ls-remote.
+            if subprocess.run(["git", "fetch", "--no-tags", "--no-write-fetch-head", "origin", oid]).returncode:
+                continue
+        if subprocess.run(["git", "merge-base", "--is-ancestor", head, oid]).returncode == 0:
+            return version, head, notes
+    raise ValueError("The version tag must select a commit on public main or Stable")
 
 
 def archive_checksum(path, name, version, head):

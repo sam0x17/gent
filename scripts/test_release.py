@@ -1,4 +1,5 @@
 """Offline fixtures for the public release workflow."""
+from contextlib import chdir
 import hashlib
 import io
 import json
@@ -82,6 +83,62 @@ class ReleaseTest(unittest.TestCase):
                 git("checkout", "--detach", env["GITHUB_SHA"])
                 with self.assertRaisesRegex(ValueError, "no longer selects"):
                     r.source()
+
+    def test_source_fetches_only_the_advertised_ancestry_tip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            origin = Path(directory) / "origin"
+            runner = Path(directory) / "runner"
+
+            def upstream(*args):
+                return subprocess.check_output(["git", "-C", origin, *args], text=True).strip()
+
+            subprocess.run(["git", "init", "-q", "-b", "main", origin], check=True)
+            upstream("config", "user.name", "Release fixture")
+            upstream("config", "user.email", "fixture@example.invalid")
+            (origin / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n')
+            path = origin / r.notes_path(self.version)
+            path.parent.mkdir(parents=True)
+            path.write_text(self.notes)
+            upstream("add", ".")
+            upstream("commit", "-qm", "base")
+            upstream("commit", "-q", "--allow-empty", "-m", "release")
+            head = upstream("rev-parse", "HEAD")
+            upstream("tag", "v0.1.0")
+            subprocess.run(["git", "clone", "-q", "--no-local", origin, runner], check=True)
+            env = {"GITHUB_REF_NAME": "v0.1.0", "GITHUB_REF_TYPE": "tag",
+                   "GITHUB_REPOSITORY": r.REPO, "GITHUB_SHA": head}
+            with chdir(runner), patch.dict(os.environ, env):
+                subprocess.run(["git", "checkout", "-q", "--detach", head], check=True)
+                local_refs = r.output("git", "show-ref")
+                upstream("commit", "-q", "--allow-empty", "-m", "main advanced after checkout")
+                advertised = upstream("rev-parse", "HEAD")
+                output = r.output
+
+                def advance_after_listing(*args):
+                    result = output(*args)
+                    if args[:2] == ("git", "ls-remote"):
+                        upstream("commit", "-q", "--allow-empty", "-m", "main advanced after ls-remote")
+                    return result
+
+                def has_object(oid):
+                    return subprocess.run(["git", "cat-file", "-e", oid]).returncode == 0
+
+                self.assertFalse(has_object(advertised))
+                with patch.object(r, "output", side_effect=advance_after_listing):
+                    self.assertEqual(r.source(), (self.version, head, self.notes))
+                self.assertTrue(has_object(advertised))
+                self.assertFalse(has_object(upstream("rev-parse", "main")))
+
+                # Stale local main contains the release; the new public main does not.
+                upstream("checkout", "-q", "-B", "main", head + "^")
+                with self.assertRaisesRegex(ValueError, "public main or Stable"):
+                    r.source()
+                upstream("checkout", "-q", "--detach", head)
+                upstream("commit", "-q", "--allow-empty", "-m", "Stable advanced after checkout")
+                upstream("tag", "-a", "stable", "-m", "Stable")
+                self.assertFalse(has_object(upstream("rev-parse", "stable^{commit}")))
+                self.assertEqual(r.source(), (self.version, head, self.notes))
+                self.assertEqual(r.output("git", "show-ref"), local_refs)
 
     def test_tag_preflight_rejects_missing_empty_and_placeholder_notes_before_publication(self):
         with tempfile.TemporaryDirectory() as directory:
