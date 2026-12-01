@@ -239,8 +239,7 @@ def restart_desktop(cli, home, env, sizes):
         publisher = Client([*cli, "mcp", "serve", "--binding", home / "restart-board.key"])
         cleanup.callback(publisher.close)
         publisher.call("gent_register", {"name": "Restart fixture", "provider": "generic-mcp"})
-        publisher.call("gent_dashboard_publish", {"expected_revision": 0, "title": heading,
-                       "html": f"<h1>{heading}</h1><button>Fixture board focus</button>"})
+        publisher.call("gent_dashboard_publish", {"expected_revision": 0, "title": heading, "html": f"<h1>{heading}</h1>"})
         cleanup.callback(publisher.call, "gent_dashboard_delete", {"expected_revision": 1})
         tray = cleanup.enter_context(closing(TrayHost(home / "desktop.sock")))
         process = subprocess.Popen([*cli, "desktop"], env=env)

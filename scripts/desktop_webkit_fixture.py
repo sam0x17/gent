@@ -87,18 +87,32 @@ body, h1 { margin: 0 }
 <script>
 const more = document.getElementById("more");
 const root = document.scrollingElement;
+const toggle = document.getElementById("toggle");
+// The chart grows with its viewport. A visible tail can precede its final size.
+function reportFit() {
+    const bottom = Math.ceil(document.body.getBoundingClientRect().bottom + scrollY);
+    const label = more.hidden ? "Expand fitted board" : "Collapse fitted board";
+    toggle.setAttribute("aria-label", innerHeight === bottom ? label : "Fitting board");
+}
+new ResizeObserver(reportFit).observe(document.body);
+window.addEventListener("resize", reportFit);
+reportFit();
 let wheeled = false, innerScrolled = false;
 document.addEventListener("wheel", () => { wheeled = true; }, {passive: true});
 document.addEventListener("scroll", () => { if (wheeled && root.scrollTop) innerScrolled = true; });
-document.getElementById("toggle").onclick = () => {
+toggle.onclick = () => {
     if (!more.hidden) {
         // Focus changes layout on the very resize that acknowledges the collapse.
         const before = innerHeight;
-        window.addEventListener("resize", () => {
-            if (innerHeight < before) document.getElementById("details").focus({preventScroll: true});
-        }, {once: true});
+        function focusOnShrink() {
+            if (innerHeight >= before) return;
+            window.removeEventListener("resize", focusOnShrink);
+            document.getElementById("details").focus({preventScroll: true});
+        }
+        window.addEventListener("resize", focusOnShrink);
     }
     more.hidden = !more.hidden;
+    reportFit();
 };
 document.getElementById("tail").onclick = event => {
     const fits = root.scrollHeight <= root.clientHeight + 1;
@@ -125,10 +139,12 @@ def exercise_board_sizes(process, document, window, area, tall_title, short_titl
         return 0 <= gap < tail_box.height
 
     wait_for(process, tail_fits, "cold board includes its full viewport-relative block and tail", timeout=5)
-    toggle = find(pyatspi.ROLE_PUSH_BUTTON, "Change board height", root=tall, exact=True)
+    toggle = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Expand fitted board", root=tall, exact=True),
+                      "cold frame matches its content height", timeout=5)
     original = bounds(tall).height
     pointer_click(toggle)
-    wait_for(process, lambda: bounds(tall).height >= original + 239, "script expanded the live board", timeout=5)
+    wait_for(process, lambda: toggle.name == "Collapse fitted board" and abs(bounds(tall).height - original - 240) <= 1,
+             "expanded frame fits the additional 240px", timeout=5)
     pointer_click(toggle)
     details = find(pyatspi.ROLE_PUSH_BUTTON, "Focus details", root=tall, exact=True)
     wait_for(process, lambda: details.getState().contains(pyatspi.STATE_FOCUSED) and
@@ -383,10 +399,19 @@ def check_restarted_tray(process, tray, heading, sizes):
         wait_for(process, lambda: display.get_monitor(0).get_workarea().height == monitor.height,
                  "normal work area restored")
     for i, (width, height) in enumerate(sizes):
-        area = display.get_monitor(i).get_workarea()
-        _, document, native = panel_content(process, mapped_panel(process, tray, area), heading)
+        monitor = display.get_monitor(i)
+        area = monitor.get_workarea()
+        close, document, native = panel_content(process, mapped_panel(process, tray, area), heading)
         panel_geometry(process, native, area, width, height)
-        exercise_fullscreen(process, native, document, heading, mini=True)
+        if i < len(sizes) - 1:
+            pointer_click(close)
+            wait_for(process, lambda: not visible_windows("Gent Dashboards"), "closed restored panel")
+    # Quit from fullscreen. The supervisor must retain the user's docked size.
+    enter = find(None, "Enter dashboard fullscreen", root=document, exact=True)
+    assert enter.queryAction().doAction(0)
+    full = monitor.get_geometry()
+    wait_for(process, lambda: window_bounds(native) == (full.x, full.y, full.width, full.height),
+             "restarted panel fills its display before Quit")
 
 
 def exercise_panel(process, tray, publisher, cli, home, areas):
