@@ -1,7 +1,7 @@
 //! A tray click requests a fresh snapshot. Dismissal invalidates any outstanding open.
 use crate::{build_window, platform, protocol, shell};
 use serde_json::{Value, json};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 use tauri::{AppHandle, Manager, WebviewWindow};
 use uuid::Uuid;
 
@@ -28,8 +28,14 @@ enum Phase {
 #[derive(Default)]
 pub(super) struct Popup(Mutex<Phase>);
 
+const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
+
 pub(super) fn dismiss(app: &AppHandle) {
     let previous = std::mem::take(&mut *app.state::<Popup>().0.lock().expect("tray state"));
+    finish_dismiss(app, previous);
+}
+
+fn finish_dismiss(app: &AppHandle, previous: Phase) {
     if matches!(previous, Phase::Preparing(_) | Phase::Open)
         && let Some(window) = app.get_webview_window(shell::TRAY)
     {
@@ -59,7 +65,28 @@ pub(super) fn activate(app: &AppHandle) {
 
 fn request_snapshot(app: &AppHandle, id: Uuid) {
     if protocol::write(&json!({"op":"tray_dashboard_open","request_id":id.to_string()})).is_err() {
-        dismiss(app);
+        fallback(app, id);
+        return;
+    }
+    // Bound the supervisor read and the hidden page's readiness acknowledgment
+    // together. A replacement snapshot has its own UUID and deadline.
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(OPEN_TIMEOUT).await;
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || fallback(&handle, id));
+    });
+}
+
+fn fallback(app: &AppHandle, id: Uuid) {
+    let previous = app
+        .state::<Popup>()
+        .0
+        .lock()
+        .expect("tray state")
+        .take_pending(id);
+    if let Some(previous) = previous {
+        finish_dismiss(app, previous);
         platform::show_menu(app);
     }
 }
@@ -85,6 +112,11 @@ enum Action {
 }
 
 impl Phase {
+    fn take_pending(&mut self, id: Uuid) -> Option<Self> {
+        matches!(self, Self::Opening(pending) | Self::Preparing(pending) if *pending == id)
+            .then(|| std::mem::take(self))
+    }
+
     fn begin_open(&mut self) -> Uuid {
         let id = Uuid::new_v4();
         *self = Phase::Opening(id);
@@ -194,6 +226,27 @@ pub(super) fn receive(app: &AppHandle, value: Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn timeout_only_closes_the_current_pending_gesture_once() {
+        let id = Uuid::new_v4();
+        let late = json!({"request_id":id,"rows":[]});
+        for mut phase in [Phase::Opening(id), Phase::Preparing(id)] {
+            assert!(phase.take_pending(Uuid::new_v4()).is_none());
+            assert!(phase.take_pending(id).is_some());
+            assert!(phase.take_pending(id).is_none());
+            assert!(matches!(phase.reply(&late), Action::Ignore));
+            assert!(!phase.ready_to_show(id));
+        }
+        let mut phase = Phase::Preparing(id);
+        let replacement = phase.invalidate_pending().unwrap();
+        assert!(phase.take_pending(id).is_none());
+        let rows = json!({"request_id":replacement,"rows":[{}]});
+        assert!(matches!(phase.reply(&rows), Action::Prepare));
+        assert!(phase.ready_to_show(replacement));
+        assert!(phase.take_pending(replacement).is_none());
+        assert!(matches!(phase, Phase::Open));
+    }
 
     #[test]
     fn only_the_current_open_can_show_a_panel_or_menu() {
