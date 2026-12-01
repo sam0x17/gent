@@ -56,6 +56,7 @@ impl StoreSession<'_> {
             AgentOp::Register { .. }
                 | AgentOp::Rename { .. }
                 | AgentOp::Send { .. }
+                | AgentOp::SecretSend { .. }
                 | AgentOp::RequestReply { .. }
                 | AgentOp::Reply { .. }
                 | AgentOp::Ack { .. }

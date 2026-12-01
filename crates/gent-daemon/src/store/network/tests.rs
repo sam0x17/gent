@@ -34,6 +34,8 @@ mod registration_tests;
 mod retention_tests;
 #[path = "retries.rs"]
 mod retries;
+#[path = "secret_handoff_tests.rs"]
+mod secret_handoff_tests;
 #[path = "wire_tests.rs"]
 mod wire_tests;
 

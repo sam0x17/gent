@@ -13,7 +13,7 @@ Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Se
 
 Default to gray in `gent_dashboard_publish`. No inner scrollbars.
 
-For credentials, ask the recipient for a fresh `gent secret keygen` handoff URL. Paste locally and send only the encrypted age text.
+For a credential, get the recipient’s `gent secret keygen` URL, paste locally, then use `gent_secret_send` with the encrypted age text.
 
 ## Core messaging and relay rules
 
@@ -41,8 +41,8 @@ Pass any user-specified node/provider to `gent_resolve`. It defaults to the most
 
 1. The recipient runs `gent --json secret keygen --identity NEW_PRIVATE_FILE` on the destination machine. Share the returned public URL with the sender through Gent. Keep the identity file local.
 2. Use the URL supplied directly by the intended Gent chat. Check the page is `https://gent.link/assets/secret-handoff.html` and its fragment is the recipient's public `age1…` key. Use the issuer's masked Copy control and paste with the browser's keyboard shortcut on the handoff page. If the browser tool exposes the source value in a screenshot, snapshot or tool result, have the user perform the copy and paste. Keep plaintext out of chat, clipboard-read tools and command arguments.
-3. Send the complete encrypted text, including the age BEGIN and END lines, to that same Gent chat. A native sender can instead run `gent secret seal --recipient AGE_PUBLIC_KEY --input PRIVATE_FILE --out SEALED_FILE`.
-4. On the destination, save the encrypted text to a file, then run `gent secret open --identity PRIVATE_KEY_FILE --input SEALED_FILE --out NEW_SECRET_FILE`. Use a destination chosen locally for the authorized task. Report the command's status. Keep the contents of the output file out of model context. The OS user, browser, clipboard and destination application are trusted endpoints.
+3. Call `gent_secret_send` with that chat’s ID, a fresh `request_id` and the complete encrypted `armor`, including its BEGIN and END lines. A native sender can produce the same armor with `gent secret seal --recipient AGE_PUBLIC_KEY --input PRIVATE_FILE --out SEALED_FILE`.
+4. Call `gent_secret_read` with the received message ID. Check its sender, save its `armor` to a file, then run `gent secret open --identity PRIVATE_KEY_FILE --input SEALED_FILE --out NEW_SECRET_FILE`. Choose the destination locally and report the command’s status. Keep the contents of the output file out of model context. The OS user, browser, clipboard and destination application are trusted endpoints.
 
 ## Delegated permission edits
 

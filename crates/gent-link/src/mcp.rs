@@ -357,6 +357,22 @@ fn tools() -> Vec<Tool> {
             vec!["request_id", "changes"],
         ),
         (
+            "gent_secret_send",
+            "Send encrypted age armor from the Gent handoff page or gent secret seal to a selected chat. Supply only the ciphertext, including its BEGIN and END lines. The daemon validates the envelope and delivers it as handoff.age. This submits once without waiting for a reply. Retry with the same request_id and identical arguments.",
+            json!({
+                "recipient":{"type":"string","format":"uuid"},
+                "request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids"},
+                "armor":{"type":"string","minLength":1,"maxLength":gent_protocol::secret_handoff::MAX_ARMOR_BYTES}
+            }),
+            vec!["recipient", "request_id", "armor"],
+        ),
+        (
+            "gent_secret_read",
+            "Read a received secret handoff by its Gent message ID. Returns the sender and validated age ciphertext. Save the armor to a file and run gent secret open with the recipient's local identity and a new output file. Acknowledge the message separately with gent_ack.",
+            json!({"message_id":{"type":"string","format":"uuid"}}),
+            vec!["message_id"],
+        ),
+        (
             "gent_send",
             "Send a response-required message and wait for the target's answer. Use for questions and talking to another chat. Select recipient from gent_chats or gent_resolve. Use a fresh request_id; identical retries never resend. If a host time limit returns pending, immediately continue with gent_wait using message_id until an answer or terminal error; do not ask the user to check again. For notifications needing no answer use gent_send_non_blocking.",
             json!({"recipient":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"text":text,"files":{"type":"array","maxItems":4,"items":file},"file_ids":file_ids}),

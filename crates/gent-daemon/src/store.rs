@@ -53,6 +53,7 @@ mod recovered;
 mod relay;
 pub(crate) mod removals;
 mod requests;
+mod secret_handoff;
 #[cfg(test)]
 mod storage_tests;
 mod synchronization;
@@ -1563,6 +1564,19 @@ impl StoreSession<'_> {
                 turn_id,
                 request_id,
             } => self.relay_cancel(&who, &turn_id, &request_id),
+            AgentOp::SecretSend {
+                recipient,
+                request_id,
+                armor,
+            } => self.send(
+                &who,
+                &recipient,
+                &request_id,
+                String::new(),
+                vec![secret_handoff::file_part(&armor)?],
+                SendContext::default(),
+            ),
+            AgentOp::SecretRead { message_id } => self.secret_read(&who, &message_id),
             AgentOp::Send {
                 recipient,
                 request_id,

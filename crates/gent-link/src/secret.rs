@@ -10,6 +10,7 @@ use age::{
 };
 use anyhow::{Context, Result, ensure};
 use bech32::FromBase32;
+use gent_protocol::secret_handoff::{MAX_ARMOR_BYTES as MAX_ARMOR, MAX_SECRET_BYTES as MAX_SECRET};
 use ring::{agreement, rand::SystemRandom};
 use serde_json::{Value, json};
 use std::{
@@ -17,9 +18,6 @@ use std::{
     path::PathBuf,
 };
 use zeroize::Zeroizing;
-
-const MAX_SECRET: usize = 32 * 1024;
-const MAX_ARMOR: usize = gent_protocol::MAX_TEXT_BYTES;
 
 #[derive(clap::Subcommand)]
 pub enum Command {

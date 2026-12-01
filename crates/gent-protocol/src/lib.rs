@@ -13,6 +13,7 @@ pub mod notifications;
 pub mod owner_transfer;
 pub mod permissions;
 mod release_channel;
+pub mod secret_handoff;
 pub mod service;
 pub mod stats;
 pub mod transport_batch;
@@ -428,6 +429,16 @@ pub enum AgentOp {
     },
     FileExport {
         file_id: String,
+    },
+    /// Send a structurally validated armored handoff through the ordinary message channel.
+    SecretSend {
+        recipient: String,
+        request_id: String,
+        armor: String,
+    },
+    /// Read the original armored envelope as its authorized recipient.
+    SecretRead {
+        message_id: String,
     },
     Send {
         recipient: String,

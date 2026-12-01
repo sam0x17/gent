@@ -15,6 +15,8 @@ include = ["/src/**", "/LICENSE", "/NOTICE.md", "/tests/**", "/examples/**"]
 test-entitlements = []
 
 [dependencies]
+age = { version = "0.11.5", default-features = false, features = ["armor"] }
+age-core = "0.11"
 gent-crypto = { workspace = true, features = ["mls", "invitation"] }
 gent-protocol = { workspace = true }
 anyhow.workspace = true

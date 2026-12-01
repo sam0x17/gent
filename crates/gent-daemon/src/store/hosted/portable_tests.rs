@@ -201,6 +201,45 @@ fn dashboard_restore_rewinds_only_hosted_boards_and_their_replication_cursors() 
 }
 
 #[test]
+fn secret_handoff_from_hosted_sender_waits_for_checkpoint() -> Result<()> {
+    let mut pair = fixture();
+    let node = pair.child.identity.node.id().to_owned();
+    let checkpoint = OwnerOp::WebCheckpoint {
+        node_id: node.clone(),
+    };
+    let before = owner(&mut pair, checkpoint.clone())["revision"]
+        .as_u64()
+        .unwrap();
+    let recipient = pair.agents[0].clone();
+    let armor = age::encrypt_and_armor(&age::x25519::Identity::generate().to_public(), b"test")?;
+    let sent = call(
+        &mut pair,
+        1,
+        AgentOp::SecretSend {
+            recipient,
+            request_id: uuid::Uuid::now_v7().to_string(),
+            armor: armor.clone(),
+        },
+    )?;
+    let read = AgentOp::SecretRead {
+        message_id: sent["message_id"].as_str().unwrap().into(),
+    };
+    assert!(call(&mut pair, 0, read.clone()).is_err());
+    let revision = owner(&mut pair, checkpoint)["revision"].as_u64().unwrap();
+    assert!(revision > before);
+    owner(
+        &mut pair,
+        OwnerOp::WebCommit {
+            node_id: node,
+            epoch: None,
+            revision,
+        },
+    );
+    assert_eq!(call(&mut pair, 0, read)?["armor"], armor);
+    Ok(())
+}
+
+#[test]
 fn native_message_after_idle_marks_web_checkpoint_once() {
     let mut pair = fixture();
     let node = pair.child.identity.node.id().to_owned();

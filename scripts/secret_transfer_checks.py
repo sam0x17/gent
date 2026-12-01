@@ -1,5 +1,6 @@
 """Deliver standard age armor to authorized MCP peers using disposable keys only."""
 
+import base64
 import hmac
 import json
 import os
@@ -39,25 +40,44 @@ def exercise(base, sender, recipient, wrong_recipient):
         assert armor.startswith(b"-----BEGIN AGE ENCRYPTED FILE-----\n")
         assert canary not in armor and b"AGE-SECRET-KEY-" not in armor
 
-        def deliver(peer, **payload):
+        def deliver(peer, tool, **payload):
             peer_id = peer.call("gent_identity")[0]["agent"]["id"]
             request = dict(request_id=sender.request_id(), recipient=peer_id, **payload)
-            sent = sender.call("gent_send_non_blocking", request)[0]["message_id"]
-            retried = sender.call("gent_send_non_blocking", request)[0]
+            sent = sender.call(tool, request)[0]["message_id"]
+            retried = sender.call(tool, request)[0]
             assert retried["duplicate"] and retried["message_id"] == sent
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 inbox = peer.call("gent_inbox")[0]
                 if inbox:
                     assert [m["id"] for m in inbox] == [sent], "expected exactly one delivery"
-                    return inbox[0]
+                    return inbox[0], request
                 time.sleep(0.1)
             raise AssertionError("handoff delivery timed out")
 
-        # The hosted connector's common denominator is an ordinary text send.
-        received = deliver(recipient, text=armor.decode("ascii"))
+        recipient_id = recipient.call("gent_identity")[0]["agent"]["id"]
+        sender_id = sender.call("gent_identity")[0]["agent"]["id"]
+        invalid = sender.call("gent_secret_send", {
+            "request_id": sender.request_id(), "recipient": recipient_id, "armor": canary.decode()
+        }, error=True)
+        assert canary not in json.dumps(invalid).encode()
+        assert recipient.call("gent_inbox")[0] == []
+        received, request = deliver(recipient, "gent_secret_send", armor=armor.decode("ascii"))
+        assert received["text"] == "" and received["files"] == [{
+            "name": "handoff.age", "media_type": "application/x-gent-age",
+            "data_base64": base64.b64encode(armor).decode("ascii"),
+        }]
+        read = {"message_id": received["id"]}
+        for peer in (sender, wrong_recipient):
+            denial = peer.call("gent_secret_read", read, error=True)
+            assert armor.splitlines()[1] not in json.dumps(denial).encode()
+        second = root / "second.age"
+        cli("seal", "--recipient", public, "--input", source, "--out", second)
+        sender.call("gent_secret_send", dict(request, armor=second.read_text("ascii")), error=True)
+        result = recipient.call("gent_secret_read", read)[0]
+        assert result == dict(read, sender=sender_id, format="age-v1", armor=armor.decode("ascii"))
         incoming = root / "received.age"
-        incoming.write_bytes(received["text"].encode("ascii"))
+        incoming.write_bytes(result["armor"].encode("ascii"))
         opened = root / "opened"
         assert cli("open", "--identity", key, "--input", incoming, "--out", opened) == {"state": "opened"}
         assert opened.is_file() and stat.S_IMODE(opened.stat().st_mode) == 0o600
@@ -70,7 +90,8 @@ def exercise(base, sender, recipient, wrong_recipient):
         path.write_bytes(armor)
         imported = sender.call("gent_file_import", {"request_id": sender.request_id(),
                                "name": path.name, "media_type": "application/octet-stream"})[0]["file"]
-        received = deliver(wrong_recipient, text="", file_ids=[imported["id"]])
+        received, _ = deliver(wrong_recipient, "gent_send_non_blocking", text="", file_ids=[imported["id"]])
+        wrong_recipient.call("gent_secret_read", {"message_id": received["id"]}, error=True)
         file_id = received["attachments"][0]["id"]
         deadline = time.monotonic() + 30
         while wrong_recipient.call("gent_file_status", {"file_id": file_id})[0]["state"] != "ready":

@@ -303,19 +303,21 @@ On the destination machine, create a fresh handoff key in a private directory.
 gent --json secret keygen --identity ./handoff.key
 ```
 
-Send the returned public URL to the sender through Gent. The sender opens the link, uses the issuer’s Copy control, and pastes on the handoff page. The page encrypts the pasted text for that public key in the browser. Send the complete ASCII-armored age ciphertext back in a Gent message. A sender who already has the secret in a private file can seal it locally.
+Send the returned public URL to the sender through Gent. The sender opens the link, uses the issuer’s Copy control, and pastes on the handoff page. The page encrypts the pasted text for that public key in the browser. The sender calls `gent_secret_send` with the recipient chat ID, a fresh request ID, and the entire ASCII-armored ciphertext in `armor`. A sender who already has the secret in a private file can seal it locally.
 
 ```sh
 gent secret seal --recipient "$recipient" --input ./credential --out ./sealed.age
 ```
 
-The recipient saves the encrypted message body as `sealed.age` and decrypts it directly into a new private file.
+The recipient calls `gent_secret_read` with the message ID, checks the sender, and saves the returned armor as `sealed.age`. The following command decrypts it directly into a new private file.
 
 ```sh
 gent secret open --identity ./handoff.key --input ./sealed.age --out ./credential
 ```
 
 The commands handle 1 to 32,768 plaintext bytes. The output file is created with mode 0600 after authentication succeeds. Supply it to the intended application by file path. Existing files are preserved.
+
+The handoff travels in a Gent message with a single inline attachment named `handoff.age` and media type `application/x-gent-age`. Older recipients can save the base64-decoded attachment and use the same open command. The 0.2.21 text-only flow also works by saving the original armored message body directly.
 
 The handoff uses a fresh key separate from Gent’s node and backup keys. Verify who sent the public key. If the chat or connector could substitute a key, compare the full recipient string over a separately trusted channel before pasting. Anyone with the public key can create an envelope, so check the sender and expected purpose before installing it.
 
