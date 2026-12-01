@@ -8,6 +8,51 @@ For remote use, leave the receiving machine awake and the intended conversation 
 
 Repeated installation preserves an existing Codex custom socket and VS Code route. Use `--wake` to explicitly select the default socket or `--no-vscode` to remove only the IDE route. Old `--wake` commands remain accepted.
 
+## Schedule a prompt for this chat
+
+A registered native Codex or Claude Code chat can ask Gent to send it a prompt later. Call `gent_wake_schedule` in the chat that should receive it. This example checks a dashboard every 30 minutes.
+
+```json
+{"name":"dashboard-refresh","prompt":"Check the training run and update this chat's dashboard with the latest measurements."}
+```
+
+The optional `schedule` argument accepts these forms.
+
+| Schedule | Example | When Gent queues the prompt |
+| --- | --- | --- |
+| Once | `{"kind":"once","at":"2030-05-01T09:00:00-04:00"}` | At a future RFC 3339 time with an explicit UTC offset or `Z`. Fractional seconds round up. |
+| Interval | `{"kind":"interval","seconds":600}` | Every 600 seconds from registration. Supply a positive whole number. Omitting `schedule` or `seconds` selects 1,800 seconds. |
+| Cron | `{"kind":"cron","expression":"0 9 * * MON-FRI","timezone":"America/New_York"}` | At 9 am on weekdays in New York. The timezone defaults to UTC. |
+| Daemon startup | `{"kind":"cron","expression":"@reboot"}` | Once at each subsequent start of this node's Gent daemon, including a service restart. Creating the job starts it waiting for the next startup. |
+
+By default, Gent queues an ordinary message for the scheduling chat (`action: {"kind":"wake_chat"}`). A native wake adapter must be available to start a turn, so the prompt can arrive after the scheduled second. After downtime, Gent queues at most one overdue prompt per job and resumes the original cadence at its first future occurrence. Each job can have one undelivered prompt. The prompt is chat input. Gent does not invoke a shell or install a system crontab.
+
+To start a fresh, single-use chat at each occurrence, add `"action":{"kind":"new_chat","context":"The daily report uses the east and west sensor readings."}`. Put the task in `prompt` and any background the child needs in `context`. Context defaults to an empty string and accepts up to 16,384 UTF-8 bytes. Each fresh chat receives the saved input.
+
+Gent needs the parent's managed native registration, host profile and working directory. For Codex, the bound app-server socket must be reachable. For Claude Code, the parent must be identifiable in the managed profile's native session inventory. Gent checks the scheduler's permission to contact the parent before launch. The action accepts no executable, path or host selector. A job keeps at most one pending or unresolved launch and coalesces occurrences while that launch is outstanding.
+
+Each child starts under its managed workspace settings. Gent checks the parent restrictions exposed by the host before delivering the first prompt. Codex can keep a read-only parent read-only even in a writable workspace. A Claude parent in plan mode or `dontAsk` limits the child to built-in read tools without approval prompts. Additional tool restrictions can leave the child with only the saved context. If Gent cannot preserve a known restriction, the job reports the launch as deferred or failed. The child's `started` receipt records the first native input; the job's outcome still depends on the chat.
+
+Use a stable job name of 1 to 64 ASCII letters, digits, hyphens or underscores. Each chat can keep up to 32 jobs. Prompts must contain nonblank text and fit in 4,096 UTF-8 bytes. Send the same name, prompt, schedule and action to recover the existing receipt without moving its deadline or rearming a completed one-shot. Change the prompt, schedule or action under that name to replace the job.
+
+`gent_wake_schedule` returns `name`, `prompt`, `schedule`, `action`, `next_run_at`, `last_message_id`, `retry_at` and `last_run`. Times are Unix seconds or null. A null `next_run_at` means there is no future timed occurrence. An `@reboot` job waits for the next daemon start, and a one-time job may still have a pending launch. For a fresh-chat action, `last_run` is null before its first attempt, then records `id`, `scheduled_at`, `state`, `child_id`, `error` and `retry_at`. When a binding or launch authorization is temporarily unavailable, `last_run.retry_at` gives the earliest time Gent will try that occurrence again. Gent waits 60 seconds between those attempts. The state is `pending` while waiting to launch, `claimed` while the launch outcome may be uncertain, `started` once the native child starts, or `failed` for a failed attempt. A started receipt proves only that the child started.
+
+Call `gent_wake_schedules({})` for this chat's `jobs` array, including completed jobs. Call `gent_wake_unschedule({"name":"dashboard-refresh"})` to remove one. The result includes the name and a `removed` boolean. Prompts already queued can still arrive.
+
+Editing or removing a job cancels a pending child launch. A claimed launch can still finish. Removing its job hides the name and stops future occurrences immediately. You can reuse the name while the old claim is unresolved. The replacement shows that claim in `last_run`, and a replacement one-time child launch keeps its deadline until the old claim resolves. A removed name with an unresolved claim counts toward the 32-job limit until the launcher reports an outcome.
+
+Ordinary wakes and child launches share the same per-chat and per-node claim limits across all job names. Editing or removing a job does not reset those limits.
+
+### Cron syntax
+
+The five Unix fields are minute, hour, day of month, month and day of week. A sixth field adds seconds at the beginning. A seventh adds a year at the end. For example, `15 0 9 1 JAN * 2030` runs once at 09:00:15 on January 1, 2030. Its final prompt is queued and the job stays listed as finished. Times use the supplied IANA timezone, independent of the machine's timezone. Cron expressions accept up to 512 UTF-8 bytes. Timezone names and RFC 3339 timestamps accept up to 128 bytes each.
+
+Gent uses Croner 5.0.1. Fields support wildcards (`*`), lists (`,`), ranges (`-`) and steps on a wildcard or range (`*/15`, `8-18/2`). Month and weekday names use three letters. Sunday is 0 or 7. When both day fields are restricted, either can match. Prefix the weekday field with `+` to require both.
+
+Use `L` for the last day of a month, `15W` for the weekday nearest the 15th, `MON#2` for the second Monday, and `FRI#L` for the last Friday. Either day field accepts `?` as a wildcard. Supported aliases are `@hourly`, `@daily`, `@weekly`, `@monthly`, `@yearly` and `@annually`. Use `@midnight` or `@daily` for midnight in the schedule's timezone. Gent recognizes `@midnight` and `@reboot` regardless of case or surrounding whitespace.
+
+Across a daylight-saving change, a fixed wall time such as `30 2 * * *` runs at the first valid time after a skipped hour. A fixed time that occurs twice runs at its first occurrence. A stepped expression such as `*/15 * * * *` skips missing clock times and can run on both passes of a repeated hour.
+
 ## Enable Codex queued delivery
 
 Use Codex's default local app-server socket:

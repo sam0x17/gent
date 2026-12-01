@@ -22,6 +22,7 @@ pub mod transport_sweep;
 pub mod transport_watch;
 pub mod transport_wss;
 pub mod wake;
+pub mod wake_schedule;
 pub mod web_failover;
 pub mod work;
 pub use release_channel::ReleaseChannel;
@@ -255,6 +256,18 @@ pub struct Message {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentOp {
+    WakeSchedule {
+        name: String,
+        prompt: String,
+        #[serde(default)]
+        schedule: wake_schedule::Schedule,
+        #[serde(default)]
+        action: wake_schedule::Action,
+    },
+    WakeSchedules,
+    WakeUnschedule {
+        name: String,
+    },
     DashboardGet,
     Babysit {
         enabled: Option<bool>,
@@ -697,6 +710,38 @@ pub enum ConfigurationEdit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerOp {
+    WakeTriggers {
+        node: Option<String>,
+        after: Option<String>,
+    },
+    SetWakeTrigger {
+        agent: String,
+        name: String,
+        prompt: String,
+        schedule: wake_schedule::Schedule,
+        #[serde(default)]
+        action: wake_schedule::Action,
+    },
+    RemoveWakeTrigger {
+        agent: String,
+        name: String,
+    },
+    /// The trusted native supervisor claims an occurrence before creating a child.
+    WakeSpawnPending {
+        after: Option<String>,
+    },
+    WakeSpawnDeferred {
+        id: uuid::Uuid,
+        error: String,
+    },
+    WakeSpawnClaim {
+        id: uuid::Uuid,
+    },
+    WakeSpawnResult {
+        id: uuid::Uuid,
+        child_id: Option<String>,
+        error: Option<String>,
+    },
     DashboardGrant {
         agent: uuid::Uuid,
         action: dashboard::GrantAdmin,

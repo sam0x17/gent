@@ -38,6 +38,7 @@ mod pages;
 mod release_channel;
 mod stats;
 mod tray_sizes;
+mod triggers;
 #[cfg(target_os = "linux")]
 pub(crate) use login::label as desktop_entry_id;
 pub(crate) use login::{installed, migrate, previously_configured, removed};
@@ -257,6 +258,7 @@ async fn supervise(
     let mut jobs = tokio::task::JoinSet::new();
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
+    let mut trigger_jobs = tokio::task::JoinSet::new();
     let mut activation = [0; 16];
     loop {
         #[cfg(target_os = "macos")]
@@ -269,6 +271,7 @@ async fn supervise(
             Some(result) = jobs.join_next() => result?,
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
+            Some(result) = trigger_jobs.join_next() => result?,
             Some(result) = about_jobs.join_next() => {
                 let (cache, page) = result?;
                 about = cache;
@@ -306,7 +309,14 @@ async fn supervise(
                         }
                         continue;
                     }
-                    if let Ok(request) = serde_json::from_str::<release_channel::Request>(&line) {
+                    if let Ok(request) = serde_json::from_str::<triggers::Request>(&line) {
+                        if trigger_jobs.is_empty() {
+                            let home = home.to_owned();
+                            trigger_jobs.spawn(async move { request.respond(&home).await });
+                            continue;
+                        }
+                        json!({"page":"triggers","error":"A trigger request is in progress."})
+                    } else if let Ok(request) = serde_json::from_str::<release_channel::Request>(&line) {
                         if channel_jobs.is_empty() {
                             let home = home.to_owned();
                             channel_jobs.spawn(async move { request.respond(&home).await });

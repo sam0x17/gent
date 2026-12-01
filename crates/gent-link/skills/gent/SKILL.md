@@ -114,6 +114,16 @@ Desktop supplies Refresh for every dashboard. Use optional `actions` for other r
 
 The receipt includes `agent`, `revision` and the document’s `sha256`. Use the returned revision on the next publish. Omit `actions` to keep the current buttons, supply the full ordered list to replace them, or pass `[]` to remove them. Read `board.actions` on a published HTML board before editing its buttons. On a lost response, retry identical arguments. On a revision conflict, read the latest board before applying the edit. To unpublish, call `gent_dashboard_delete` with the current revision. A deleted board retains its revision.
 
+## Scheduled prompts
+
+When the user asks this native Codex or Claude Code chat to run a task later or periodically, call `gent_wake_schedule`. Choose a stable name and a prompt that tells the waking chat what to check. For a dashboard, use `{"name":"dashboard-refresh","prompt":"Check the latest measurements and update this dashboard."}` for the default 30-minute interval. A native wake adapter must be available to start the turn.
+
+Pass `schedule: {"kind":"once","at":"2030-05-01T09:00:00Z"}` for a one-time prompt, `{"kind":"interval","seconds":600}` for a different interval, or `{"kind":"cron","expression":"0 9 * * MON-FRI","timezone":"America/New_York"}` for a local clock time. The default timezone is UTC. Use `@reboot` as the cron expression to wake on each subsequent Gent daemon startup. Gent delivers the prompt as chat input.
+
+The default action wakes this chat. When the user wants a fresh, single-use native chat per occurrence, pass `action: {"kind":"new_chat","context":"Background the new chat needs."}`. Each child starts on the parent's native host with the saved prompt and optional context (up to 16,384 UTF-8 bytes). Inspect `last_run` on the job. A `claimed` launch can have an uncertain outcome. A `started` receipt confirms launch only.
+
+An identical call keeps the existing deadline. Use the same name to change the prompt or cadence. List jobs with `gent_wake_schedules({})` and remove a job with `gent_wake_unschedule({"name":"dashboard-refresh"})`. A prompt already queued can still arrive. [Schedule syntax and delivery](https://github.com/sam0x17/gent/blob/stable/docs/wake.md#schedule-a-prompt-for-this-chat)
+
 ## Automatic goal recovery
 
 Use `gent_babysit` to read or set this chat's automatic recovery preference when the user requests it.

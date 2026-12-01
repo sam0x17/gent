@@ -21,6 +21,7 @@ mod path;
 mod pull;
 mod quic;
 pub(crate) mod session;
+pub(crate) mod wake_triggers;
 
 const DIAL: Duration = Duration::from_millis(250);
 const OPERATION: Duration = Duration::from_secs(3);
@@ -78,6 +79,7 @@ pub(crate) struct Direct {
     boards: pull::Pool,
     grants: pull::Pool,
     renames: pull::Pool,
+    triggers: pull::Pool,
     metrics: Arc<Metrics>,
 }
 impl Drop for Direct {
@@ -122,6 +124,7 @@ impl Direct {
                 board_html::ALPN.to_vec(),
                 board_grant::ALPN.to_vec(),
                 chat_rename::ALPN.to_vec(),
+                wake_triggers::ALPN.to_vec(),
             ])
             .transport_config(
                 QuicTransportConfig::builder()
@@ -175,6 +178,7 @@ impl Direct {
             boards: pull::Pool::default(),
             grants: pull::Pool::default(),
             renames: pull::Pool::default(),
+            triggers: pull::Pool::default(),
             metrics,
         });
         let weak = Arc::downgrade(&transport);
@@ -418,6 +422,7 @@ async fn listen(
     let file_limit = Arc::new(Semaphore::new(2));
     let board_limit = Arc::new(Semaphore::new(4));
     let grant_limit = Arc::new(Semaphore::new(4));
+    let trigger_limit = Arc::new(Semaphore::new(4));
     let mut tasks = JoinSet::new();
     let mut prune = tokio::time::interval(Duration::from_secs(1));
     loop {
@@ -437,6 +442,7 @@ async fn listen(
                 let file_limit = file_limit.clone();
                 let board_limit = board_limit.clone();
                 let grant_limit = grant_limit.clone();
+                let trigger_limit = trigger_limit.clone();
                 tasks.spawn(async move {
                     let _permit = permit;
                     let Ok(Ok(conn)) = tokio::time::timeout(Duration::from_secs(5), incoming).await else {
@@ -452,6 +458,11 @@ async fn listen(
                             let _ = chat_rename::serve(&conn,store).await;
                         }
                         conn.close(0u32.into(),b"rename session ended");
+                    } else if conn.alpn() == wake_triggers::ALPN {
+                        if let Ok(_slot) = trigger_limit.try_acquire() {
+                            let _ = wake_triggers::serve(&conn, store).await;
+                        }
+                        conn.close(0u32.into(), b"trigger session ended");
                     } else if conn.alpn() == board_grant::ALPN {
                         if let Ok(_grant) = grant_limit.try_acquire() {
                             let _ = board_grant::serve(&conn, store).await;

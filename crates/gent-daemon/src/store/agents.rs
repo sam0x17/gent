@@ -4,6 +4,34 @@ use super::*;
 use gent_protocol::MAX_REGISTRATION_GENERATION;
 
 impl StoreSession<'_> {
+    /// A node-local service sends through the same permission and delivery path as a chat.
+    pub(super) fn service_agent(&mut self, key: &str, name: &str, provider: &str) -> Result<Agent> {
+        let node = self.identity.node.id().to_owned();
+        self.db.execute(
+            "INSERT OR IGNORE INTO metadata VALUES(?1,lower(hex(randomblob(32))))",
+            [key],
+        )?;
+        let credential: String =
+            self.db
+                .query_row("SELECT value FROM metadata WHERE key=?1", [key], |row| {
+                    row.get(0)
+                })?;
+        let registered = self.agent(
+            &node,
+            &credential,
+            AgentOp::Register {
+                name: name.into(),
+                provider: provider.into(),
+            },
+            files::ExportStep::Reserve,
+        )?;
+        self.get_agent(
+            registered["agent"]["id"]
+                .as_str()
+                .context("service registration unavailable")?,
+        )
+    }
+
     pub(super) fn visible_agents(&self, who: &Agent) -> Result<Value> {
         Ok(serde_json::to_value(self.directory(Some(who))?)?)
     }

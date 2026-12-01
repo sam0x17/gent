@@ -104,6 +104,9 @@ dialog::backdrop { background: #16161680 }
 dialog .actions { justify-content: flex-end; margin-top: 18px }
 #dialog-body p, .field { margin-top: 12px }
 .field { display: grid; gap: 4px }
+#triggers .field { grid-template-columns: minmax(0,1fr) }
+#trigger-machine { margin-bottom: 14px }
+#triggers textarea { resize: vertical }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap }
 @media(max-width:740px) {
   .toolbar { display: grid; grid-template-columns: 1fr auto; gap: 4px; padding: 5px 12px }

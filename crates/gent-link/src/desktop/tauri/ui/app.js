@@ -1,7 +1,7 @@
 (() => {
   const {byId,el,notice,readNotice,request,send,button,setActions,completed,external,directory,closeDialog} = window.gentUI;
   const settings = window.gentSettings, dashboards = window.gentDashboards;
-  const names = ["Dashboard","Status","Chats","Stats","Settings","Permissions","About"];
+  const names = ["Dashboard","Triggers","Status","Chats","Stats","Settings","Permissions","About"];
   const tabs = new Map(), reads = new Set(), reread = new Set();
   let current = "dashboard", visible = false, lastStatus, enrolled, statusOp = null, queuedAction = null;
   let lastStatusRead = null, statusQueued = false, statsOp = null, liveQueued = false;
@@ -76,6 +76,7 @@
     switch (current) {
       case "dashboard": if (live) dashboards?.refresh?.(); break;
       case "status": service(); read("cluster"); break;
+      case "triggers": window.gentTriggers.load(); break;
       case "settings": settings.load(); break;
       case "stats": loadStats(live); break;
       default: read(current);
@@ -213,6 +214,7 @@
         break;
       case "nodes": nodes(m); break;
       case "chats": chats(m); break;
+      case "triggers": window.gentTriggers.receive(m); break;
       case "settings": settings.receive(m); break;
       case "release_channel": settings.receiveChannel(m); break;
       case "stats": stats(m); break;

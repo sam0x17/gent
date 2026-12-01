@@ -13,6 +13,7 @@
   <script defer src="controls.js"></script>
   <script defer src="settings.js"></script>
   <script defer src="dashboards.js"></script>
+  <script defer src="triggers.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -25,6 +26,31 @@
   <p id="bridge-error" role="alert" hidden></p>
   <main>
     <section id="dashboard" class="page dashboard-page" hidden><div id="dashboard-content"></div></section>
+    <section id="triggers" class="page" hidden>
+      <header class="page-head"><h1>Triggers</h1><button id="trigger-add" type="button" disabled>Create trigger</button></header>
+      <label class="field">Machine<select id="trigger-machine" disabled></select></label>
+      <p id="trigger-notice" class="notice" role="status" hidden></p>
+      <form id="trigger-form" class="card" hidden>
+        <h2 id="trigger-form-title">Create trigger</h2>
+        <label class="field">Owner chat<select id="trigger-chat" required></select></label>
+        <label class="field">Trigger name<input id="trigger-name" required maxlength="64" pattern="[A-Za-z0-9_\-]+" title="Use letters, digits, underscores or hyphens."></label>
+        <label class="field">Cadence<select id="trigger-cadence">
+          <option value="interval">Repeat at an interval</option><option value="cron">Cron schedule</option><option value="once">Run once</option>
+        </select></label>
+        <label class="field">Interval in seconds<input id="trigger-seconds" type="number" min="1" max="9007199254740991" step="1" required></label>
+        <label class="field">Cron expression<input id="trigger-expression" placeholder="0 9 * * 1-5" required></label>
+        <label class="field">IANA time zone<input id="trigger-zone" placeholder="America/New_York" required></label>
+        <label class="field">Run at (ISO 8601 with time zone)<input id="trigger-at" placeholder="2030-08-01T09:00:00-04:00" required></label>
+        <label class="field">Action<select id="trigger-action">
+          <option value="wake_chat">Wake existing chat</option><option value="new_chat">Start a fresh one-off chat</option>
+        </select></label>
+        <p id="trigger-host-note" class="muted">Fresh chats support Codex and Claude Code. The owner needs a managed binding on this machine when the trigger runs.</p>
+        <label class="field">Prompt<textarea id="trigger-prompt" rows="3" maxlength="4096" required></textarea></label>
+        <label class="field">Context for the fresh chat (optional)<textarea id="trigger-context" rows="3" maxlength="16384"></textarea></label>
+        <div class="actions"><button id="trigger-save" type="submit" class="primary">Save trigger</button><button id="trigger-cancel" type="button">Cancel</button></div>
+      </form>
+      <div id="trigger-list"></div>
+    </section>
     <section id="status" class="page" hidden>
       <header class="page-head"><h1 id="status-title">Status</h1><span id="local-node" class="muted"></span></header>
       <p id="status-error" class="error" role="alert" hidden></p>

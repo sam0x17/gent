@@ -496,27 +496,8 @@ impl StoreSession<'_> {
                  Please update your dashboard with the latest available data. If it is already current, reply with the time of the latest observation."
             )
         };
-        let node = self.identity.node.id().to_string();
-        self.db.execute("INSERT OR IGNORE INTO metadata VALUES('desktop_callback_credential',lower(hex(randomblob(32))))",[])?;
-        let credential: String = self.db.query_row(
-            "SELECT value FROM metadata WHERE key='desktop_callback_credential'",
-            [],
-            |r| r.get(0),
-        )?;
-        let sender = self.agent(
-            &node,
-            &credential,
-            AgentOp::Register {
-                name: "Gent Desktop".into(),
-                provider: "desktop".into(),
-            },
-            files::ExportStep::Reserve,
-        )?;
-        let sender = self.get_agent(
-            sender["agent"]["id"]
-                .as_str()
-                .context("desktop identity unavailable")?,
-        )?;
+        let sender =
+            self.service_agent("desktop_callback_credential", "Gent Desktop", "desktop")?;
         let mut sent = self.send(
             &sender,
             id,

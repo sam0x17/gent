@@ -1,6 +1,9 @@
 use crate::integration::{Bindings, Host};
 use anyhow::Result;
 use gent_daemon::{config, request};
+use gent_protocol::wake_schedule::{
+    MAX_CONTEXT_BYTES, MAX_EXPRESSION_BYTES, MAX_TIMESTAMP_BYTES, MAX_TIMEZONE_BYTES,
+};
 use gent_protocol::{AgentOp, Request};
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt, model::*, service::RequestContext};
 use serde_json::{Value, json};
@@ -67,7 +70,12 @@ impl GentMcp {
             tools.retain(|t| {
                 !matches!(
                     t.name.as_ref(),
-                    "gent_file_paths" | "gent_file_import" | "gent_file_export"
+                    "gent_file_paths"
+                        | "gent_file_import"
+                        | "gent_file_export"
+                        | "gent_wake_schedule"
+                        | "gent_wake_schedules"
+                        | "gent_wake_unschedule"
                 )
             });
         }
@@ -114,6 +122,21 @@ fn tools() -> Vec<Tool> {
     rule_changes["items"]["properties"]["actor"] = selector.clone();
     rule_changes["items"]["properties"]["peer"] = selector;
     let text = json!({"type":"string","maxLength":65536});
+    let job_name = json!({"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$","description":"Stable job name within this chat."});
+    let wake_action = json!({"type":"object","oneOf":[
+        {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"wake_chat"}}},
+        {"type":"object","additionalProperties":false,"required":["kind"],"properties":{"kind":{"const":"new_chat"},
+            "context":{"type":"string","maxLength":MAX_CONTEXT_BYTES,"default":"","description":"Saved background for each fresh chat, up to 16384 UTF-8 bytes."}}}
+    ]});
+    let schedule = json!({"type":"object","oneOf":[
+        {"type":"object","additionalProperties":false,"required":["kind","at"],"properties":{
+            "kind":{"const":"once"},"at":{"type":"string","format":"date-time","maxLength":MAX_TIMESTAMP_BYTES,"description":"Future RFC 3339 time with UTC offset."}}},
+        {"type":"object","additionalProperties":false,"required":["kind"],"properties":{
+            "kind":{"const":"interval"},"seconds":{"type":"integer","minimum":1,"default":1800}}},
+        {"type":"object","additionalProperties":false,"required":["kind","expression"],"properties":{
+            "kind":{"const":"cron"},"expression":{"type":"string","maxLength":MAX_EXPRESSION_BYTES,"description":"Five-field Unix cron, e.g. 0 9 * * MON-FRI. Six fields add leading seconds; seven also add a year. @reboot means Gent daemon startup."},
+            "timezone":{"type":"string","maxLength":MAX_TIMEZONE_BYTES,"default":"UTC","description":"IANA name, e.g. America/New_York."}}}
+    ]});
     let file = json!({"type":"object","additionalProperties":false,"required":["name","media_type","data_base64"],"properties":{"name":{"type":"string"},"media_type":{"type":"string"},"data_base64":{"type":"string"}}});
     let file_ids = json!({"type":"array","maxItems":4,"uniqueItems":true,"items":{"type":"string","format":"uuid"}});
     let revision = json!({"type":"integer","minimum":0,"description":"Use the revision from gent_dashboard_get or your latest write. A deleted board retains its revision."});
@@ -136,6 +159,24 @@ fn tools() -> Vec<Tool> {
         "min":{"type":"number","description":"Gauge or progress lower bound, inclusive. Defaults to 0 and must be less than max."},
         "max":{"type":"number","description":"Gauge or progress upper bound, inclusive. Defaults to 100. Use a known work total for progress."}}});
     let declarations = vec![
+        (
+            "gent_wake_schedule",
+            "Schedule a prompt for this native Codex or Claude Code chat. The default action wakes this chat. Use new_chat to start a fresh chat on the same native host with the prompt and optional saved context. Reuse a name to update the job. An exact retry keeps its deadline. Omit schedule to repeat every 30 minutes, for example to refresh this chat's dashboard. At most 32 jobs per chat.",
+            json!({"name":job_name,"prompt":{"type":"string","minLength":1,"maxLength":4096,"description":"Nonblank prompt, at most 4096 UTF-8 bytes."},"schedule":schedule,"action":wake_action}),
+            vec!["name", "prompt"],
+        ),
+        (
+            "gent_wake_schedules",
+            "List this native chat's jobs, actions, schedules and next run. last_message_id identifies a queued wake. last_run describes the latest new_chat attempt. A started child may still be working. Times are Unix seconds.",
+            json!({}),
+            vec![],
+        ),
+        (
+            "gent_wake_unschedule",
+            "Remove this native chat's named job. Any prompt already queued remains available for delivery.",
+            json!({"name":job_name}),
+            vec!["name"],
+        ),
         (
             "gent_babysit",
             "Read whether goal recovery is enabled for this chat. Pass enabled=false to opt out of both goal and ordinary chat recovery, or true to allow either under its own node setting.",

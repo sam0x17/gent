@@ -15,6 +15,9 @@ mod blocked_claim;
 #[path = "wake/retention.rs"]
 mod retention;
 
+#[path = "wake/schedules.rs"]
+mod schedules;
+
 fn ok(response: Response) -> Value {
     match response {
         Response::Ok(value) => value,

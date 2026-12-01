@@ -23,6 +23,7 @@ mod babysit;
 mod daemon;
 pub(crate) use daemon::maintain_babysitter;
 mod direct;
+pub(crate) mod fresh;
 mod ordinary;
 pub(crate) mod recovery;
 
@@ -453,7 +454,13 @@ impl Host {
                     "Gent cannot handle Codex server requests"
                 );
                 if value.get("id") == Some(&json!(id)) {
-                    ensure!(value.get("error").is_none(), "Codex refused operation");
+                    if let Some(error) = value.get("error") {
+                        // Standard JSON-RPC dispatch/parameter errors precede execution.
+                        if matches!(error["code"].as_i64(), Some(-32602..=-32600)) {
+                            return Err(fresh::InvalidRequest.into());
+                        }
+                        anyhow::bail!("Codex refused operation");
+                    }
                     return value
                         .get("result")
                         .cloned()

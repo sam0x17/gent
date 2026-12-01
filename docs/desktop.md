@@ -52,6 +52,14 @@ In managed Codex CLI and VS Code chats, you can send another instruction while a
 
 A foreground Codex turn started by a recorded `codex_tui.send_message_to_thread` handoff can receive one `please continue`. If Gent notifications arrived during that handoff, Babysitter checks each delivery against the local journal. A handoff waiting for your answer stays paused. If the continuation fails, Gent stops. Separate handoffs in the same registered chat can receive their own retry at least 15 seconds apart while the failure is still current.
 
+## Triggers
+
+Open **Triggers**, select the machine that hosts the chat, and choose **Create trigger**. Pick the owner chat and enter a name and prompt. The default wakes that chat every 30 minutes. For a dashboard, enter a prompt describing what the publisher should check and update. You can also choose a one-time date and time, or enter a cron expression and time zone.
+
+Choose **Start a fresh one-off chat** to run the prompt in a new managed Codex or Claude Code conversation. Enter any background it needs in the context field. The trigger shows the next due time and the latest launch outcome. **Edit** changes future runs. **Remove** stops future runs. An already queued prompt or claimed launch can still finish.
+
+Managing triggers on another machine requires cluster administration and a reachable native host. The host runs its own schedules after Desktop closes. See the [scheduling examples and cron syntax](wake.md#schedule-a-prompt-for-this-chat).
+
 ## Permissions and About
 
 **Permissions** shows the signed communication rules. Select **Edit permission…**, choose the source, destination, permission and decision, then apply. Selectors include individual chats, nodes, groups, all chats and chats on the same node. **Inherit** removes the exact override. Other matching denies still apply.

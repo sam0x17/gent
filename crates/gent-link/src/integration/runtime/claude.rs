@@ -1,6 +1,7 @@
 //! Native Claude observations and exact-session attachment with pinned bindings.
 
 mod eligibility;
+pub(in crate::integration) mod fresh;
 mod history;
 pub(in crate::integration) mod recovery;
 mod sessions;

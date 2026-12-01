@@ -341,14 +341,28 @@ async fn http_boundary_rejects_wrong_authority_origin_auth_proxy_and_oversized_p
             "gent_dashboard_publish"
         ]
     );
-    for hidden in ["gent_file_paths", "gent_file_import", "gent_file_export"] {
+    for hidden in [
+        "gent_file_paths",
+        "gent_file_import",
+        "gent_file_export",
+        "gent_wake_schedule",
+        "gent_wake_schedules",
+        "gent_wake_unschedule",
+    ] {
         assert!(!names.contains(&hidden));
+        let arguments = match hidden {
+            "gent_wake_schedule" => {
+                json!({"name":"private","prompt":"Fresh check","action":{"kind":"new_chat"}})
+            }
+            "gent_wake_unschedule" => json!({"name":"private"}),
+            _ => json!({}),
+        };
         let result = server
             .rpc(
                 &client,
                 &f.token,
                 "tools/call",
-                json!({"name":hidden,"arguments":{},"_meta":{"test/conversation":"a"}}),
+                json!({"name":hidden,"arguments":arguments,"_meta":{"test/conversation":"a"}}),
             )
             .await;
         assert!(result.get("error").is_some());

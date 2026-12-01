@@ -2,45 +2,6 @@
 use super::*;
 use crate::sync::direct::board_grant::{self, Call};
 use gent_protocol::dashboard::{GrantAdmin, GrantOp, MAX_HTML_BYTES};
-use tokio::{net::UnixListener, sync::Semaphore};
-
-async fn socket_call(home: &Path, store: Arc<Mutex<Store>>, request: Request) -> Result<Value> {
-    let listener = UnixListener::bind(home.join("daemon.sock"))?;
-    let serve = async {
-        let (stream, _) = listener.accept().await?;
-        let slots = Arc::new(Semaphore::new(1));
-        let permit = slots.clone().acquire_owned().await?;
-        crate::serve(
-            stream,
-            store,
-            slots.clone(),
-            permit,
-            Arc::new(Value::Null),
-            slots,
-        )
-        .await
-    };
-    let (served, reply) = tokio::join!(serve, crate::request(home, request));
-    std::fs::remove_file(home.join("daemon.sock"))?;
-    served?;
-    reply
-}
-
-async fn connect(stores: &[Arc<Mutex<Store>>; 2]) -> Result<[Arc<Direct>; 2]> {
-    let health = stores
-        .each_ref()
-        .map(|s| s.lock().unwrap().sync_health.clone());
-    let a = Direct::start(stores[0].clone(), health[0].clone())
-        .await?
-        .unwrap();
-    let b = Direct::start(stores[1].clone(), health[1].clone())
-        .await?
-        .unwrap();
-    a.advertise(stores[0].clone()).await?;
-    b.advertise(stores[1].clone()).await?;
-    pump(stores);
-    Ok([a, b])
-}
 
 #[tokio::test]
 async fn remote_board_grant_enforces_authority_and_retry_boundaries() -> Result<()> {

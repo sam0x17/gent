@@ -75,6 +75,35 @@ def main():
             new = call('chat-new', 'gent_register', {'name': 'new', 'provider': 'claude-code'})['agent']['id']
             child = call('chat-old', 'gent_register', {'name': 'child', 'provider': 'claude-code'}, agent='child')['agent']['id']
             assert len({aid, bid, old, new, child}) == 5
+            names = {t['name'] for t in codex.rpc('tools/list', {})['result']['tools']}
+            assert {'gent_wake_schedule', 'gent_wake_schedules', 'gent_wake_unschedule'} <= names
+            job = {'name': 'dashboard-refresh', 'prompt': 'Refresh this test dashboard.'}
+            receipt = codex.call('gent_wake_schedule', job, meta=a)[0]
+            assert receipt['schedule'] == {'kind': 'interval', 'seconds': 1800}
+            assert receipt['action'] == {'kind': 'wake_chat'} and receipt['last_run'] is None
+            assert isinstance(receipt['next_run_at'], int) and receipt['last_message_id'] is None
+            assert codex.call('gent_wake_schedule', dict(job, schedule=receipt['schedule']), meta=a)[0] == receipt
+            assert codex.call('gent_wake_schedules', meta=a)[0] == {'jobs': [receipt]}
+            assert codex.call('gent_wake_schedules', meta=b)[0] == {'jobs': []}
+            assert call('chat-old', 'gent_wake_schedules') == {'jobs': []}
+            reboot = dict(job, schedule={'kind': 'cron', 'expression': '@reboot'}, action={'kind': 'new_chat'})
+            fresh = call('chat-old', 'gent_wake_schedule', reboot)
+            assert fresh['next_run_at'] is None and fresh['last_run'] is None
+            assert fresh['action'] == {'kind': 'new_chat', 'context': ''}
+            reboot['action']['context'] = 'Use the synthetic training report.'
+            updated = call('chat-old', 'gent_wake_schedule', reboot)
+            assert updated['action'] == reboot['action']
+            assert call('chat-old', 'gent_wake_schedules')['jobs'] == [updated]
+            assert call('chat-old', 'gent_wake_unschedule', {'name': job['name']})['removed']
+            codex.call('gent_wake_schedule', dict(job, schedule={'kind': 'cron', 'expression': '@reboot',
+                       'timezone': 'Unknown/Zone'}), error=True, meta=a)
+            for action in [{'kind': 'new_chat', 'path': '/tmp'}, {'kind': 'new_chat', 'context': 'é' * 8193}]:
+                codex.call('gent_wake_schedule', dict(job, action=action), error=True, meta=a)
+            assert codex.call('gent_wake_schedules', meta=a)[0] == {'jobs': [receipt]}
+            for removed in (True, False):
+                assert codex.call('gent_wake_unschedule', {'name': job['name']}, meta=a)[0] == {
+                    'name': job['name'], 'removed': removed}
+            print('PASS: native Codex and Claude wake tools, per-chat scope, defaults, exact retry and removal')
             cli('permission', 'allow', aid, old, '--permission', 'enumerate', 'send', check=True)
             cli('permission', 'allow', old, aid, '--permission', 'enumerate', 'receive', check=True)
             sent = codex.call('gent_send_non_blocking', {'recipient': old, 'request_id': codex.request_id(meta=a), 'text': 'old chat only',

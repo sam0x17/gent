@@ -16,7 +16,7 @@ pub(super) async fn dial(endpoint: &Endpoint, addr: iroh::EndpointAddr) -> Resul
 
 type Streams = (SendStream, RecvStream);
 
-async fn write_frame(stream: &mut SendStream, bytes: &[u8]) -> Result<()> {
+pub(super) async fn write_frame(stream: &mut SendStream, bytes: &[u8]) -> Result<()> {
     stream
         .write_all(&u32::try_from(bytes.len())?.to_be_bytes())
         .await?;
@@ -24,7 +24,11 @@ async fn write_frame(stream: &mut SendStream, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
-async fn read_frame(stream: &mut RecvStream, len: [u8; 4], limit: usize) -> Result<Vec<u8>> {
+pub(super) async fn read_frame(
+    stream: &mut RecvStream,
+    len: [u8; 4],
+    limit: usize,
+) -> Result<Vec<u8>> {
     let len = u32::from_be_bytes(len) as usize;
     ensure!(
         (1..=limit).contains(&len),

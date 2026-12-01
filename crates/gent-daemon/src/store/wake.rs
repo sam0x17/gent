@@ -143,6 +143,23 @@ pub fn wake_binding_tag(credential_hash: &str) -> String {
 }
 
 impl StoreSession<'_> {
+    pub(in crate::store) fn check_wake_budget(&self, agent: &str) -> Result<()> {
+        let (node_count, agent_count, last): (u64, u64, Option<i64>) = self.db.query_row(
+            "SELECT COUNT(*),COALESCE(SUM(agent=?1),0),MAX(CASE WHEN agent=?1 THEN claimed_at END)
+             FROM (SELECT agent,claimed_at FROM wake_dispatches WHERE claimed_at>?2
+             UNION ALL SELECT agent,claimed_at FROM wake_spawn_budget WHERE claimed_at>?2)",
+            params![agent, self.timestamp - 3600],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        ensure!(
+            node_count < NODE_HOURLY_LIMIT
+                && agent_count < AGENT_HOURLY_LIMIT
+                && last.is_none_or(|at| self.timestamp - at >= MIN_INTERVAL),
+            "wake budget exhausted; leave messages pending"
+        );
+        Ok(())
+    }
+
     pub(super) fn wake_pending_agents(&self, after: Option<&str>) -> Result<Value> {
         if let Some(after) = after {
             id(after)?;
@@ -263,18 +280,7 @@ impl StoreSession<'_> {
             count < MAX_RECORDS,
             "wake journal is full; inspect gent wake status and gent wake clean; leave messages pending"
         );
-        let (node_count, agent_count, last): (u64, u64, Option<i64>) = self.db.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(agent=?1),0),MAX(CASE WHEN agent=?1 THEN claimed_at END)
-             FROM wake_dispatches WHERE claimed_at>?2",
-            params![who.id, self.timestamp - 3600],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        ensure!(
-            node_count < NODE_HOURLY_LIMIT
-                && agent_count < AGENT_HOURLY_LIMIT
-                && last.is_none_or(|at| self.timestamp - at >= MIN_INTERVAL),
-            "wake budget exhausted; leave messages pending"
-        );
+        self.check_wake_budget(&who.id)?;
         let record = WakeRecord {
             direct: None,
             message_id: message_id.into(),

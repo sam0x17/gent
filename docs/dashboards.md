@@ -82,6 +82,8 @@ Read `board.actions` from `gent_dashboard_get` to edit the existing actions. Omi
 
 ### Scheduled HTML updates
 
+For recurring updates from a native publishing chat, ask that chat to call `gent_wake_schedule` with `{"name":"dashboard-refresh","prompt":"Refresh this dashboard from the latest measurements."}`. The default interval is 30 minutes. Each prompt goes back to the publishing chat, which can read its evidence and publish a new revision. [Schedule a prompt for this chat](wake.md#schedule-a-prompt-for-this-chat)
+
 For a legacy widget board, a configuration administrator can publish the first document and issue the grant in one command. [Owner migration](dashboard-migration.md#from-an-administrators-cli)
 
 A configuration administrator can give an existing scheduler access to a single published HTML dashboard. Use its publisher UUID as `BOARD` in every command. Read the current revision, then issue a grant in a private directory.

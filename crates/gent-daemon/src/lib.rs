@@ -140,13 +140,17 @@ pub async fn run_locked_until(
     tokio::pin!(shutdown);
     let home = lock.home();
     let build_info = Arc::new(lock.build_info.clone());
-    let store = Arc::new(Mutex::new(store::Store::open(home)?));
+    let store = store::Store::open(home)?;
+
     let socket = home.join("daemon.sock");
     if socket.exists() {
         fs::remove_file(&socket)?;
     }
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
+    store.arm_start_wakes()?;
+    let schedule_wakeup = store.schedule_wakeup.clone();
+    let store = Arc::new(Mutex::new(store));
     let permits = Arc::new(Semaphore::new(32));
     let uploads = Arc::new(Semaphore::new(2));
     let refresh_waiters = Arc::new(Semaphore::new(64));
@@ -160,6 +164,7 @@ pub async fn run_locked_until(
     busy.push(b'\n');
     let sync_task = sync::start(store.clone())?;
     let invitation_task = invitation_transport::owner::start(store.clone());
+    let scheduler = tokio::spawn(run_wake_scheduler(store.clone(), schedule_wakeup));
     eprintln!("Gent daemon listening at {}", socket.display());
     loop {
         tokio::select! {
@@ -191,6 +196,8 @@ pub async fn run_locked_until(
             }
         }
     }
+    scheduler.abort();
+    let _ = scheduler.await;
     drop(listener);
     fs::remove_file(&socket)?;
     if let Some(task) = sync_task {
@@ -204,6 +211,27 @@ pub async fn run_locked_until(
     while maintenance_tasks.join_next().await.is_some() {}
     access::run(store, "shutdown", |_| Ok(())).await?;
     Ok(())
+}
+
+async fn run_wake_scheduler(store: Arc<Mutex<store::Store>>, changed: Arc<tokio::sync::Notify>) {
+    loop {
+        let delay = match access::run(store.clone(), "scheduled wake", |s| s.poll_wake_jobs()).await
+        {
+            Ok(delay) => delay,
+            Err(error) => {
+                eprintln!("Gent wake scheduler: {error}");
+                Some(Duration::from_secs(60))
+            }
+        };
+        match delay {
+            None => changed.notified().await,
+            Some(delay) if delay.is_zero() => tokio::task::yield_now().await,
+            Some(delay) => tokio::select! {
+                _ = changed.notified() => {},
+                _ = tokio::time::sleep(delay) => {},
+            },
+        }
+    }
 }
 
 async fn serve(
@@ -251,6 +279,22 @@ async fn serve(
             Duration::from_secs(10)
         };
     let mut response = match decoded {
+        Ok(Request::Owner {
+            credential,
+            action:
+                action @ (gent_protocol::OwnerOp::WakeTriggers { .. }
+                | gent_protocol::OwnerOp::SetWakeTrigger { .. }
+                | gent_protocol::OwnerOp::RemoveWakeTrigger { .. }),
+        }) => {
+            let call = sync::direct::wake_triggers::route(store, credential, action);
+            match tokio::time::timeout_at(deadline, call).await {
+                Ok(Ok(value)) => Response::Ok(value),
+                Ok(Err(error)) => Response::Error(error.to_string()),
+                Err(_) => {
+                    Response::Error("trigger request timed out; refresh the trigger list".into())
+                }
+            }
+        }
         Ok(
             request @ (Request::Owner {
                 action: gent_protocol::OwnerOp::DashboardGrant { .. },

@@ -236,3 +236,9 @@ mod tests;
 mod recovery_tests;
 #[cfg(test)]
 mod test_support;
+
+#[cfg(test)]
+mod fresh_tests;
+
+#[cfg(test)]
+mod scheduled_spawn_tests;

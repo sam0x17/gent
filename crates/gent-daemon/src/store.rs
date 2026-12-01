@@ -58,6 +58,8 @@ mod secret_handoff;
 mod storage_tests;
 mod synchronization;
 mod wake;
+mod wake_jobs;
+mod wake_trigger_route;
 pub use wake::wake_binding_tag;
 mod work;
 
@@ -91,6 +93,7 @@ pub struct Store {
     owner_hash: String,
     stats_cache: Option<stats_sync::Ranking>,
     stats_poll: Option<stats_sync::Poll>,
+    pub(crate) schedule_wakeup: Arc<Notify>,
     pub(crate) rename_wakeup: Arc<Notify>,
     pub(crate) sync_wakeup: Arc<Notify>,
     pub(crate) sync_health: Arc<crate::sync::health::Health>,
@@ -179,6 +182,7 @@ impl Store {
         recovered::schema(&db)?;
         work::schema(&db)?;
         wake::schema(&db)?;
+        wake_jobs::schema(&db)?;
         presence::schema(&db)?;
         chat_rename::schema(&db)?;
         directory::schema(&db)?;
@@ -253,6 +257,7 @@ impl Store {
             config,
             owner_hash,
             identity,
+            schedule_wakeup: Arc::default(),
             rename_wakeup: Arc::default(),
             sync_wakeup: Arc::new(Notify::new()),
             sync_health: Arc::default(),
@@ -414,6 +419,8 @@ impl Store {
                     | OwnerOp::WebCheckpoint { .. }
                     | OwnerOp::WebDeliveryDemand { .. }
                     | OwnerOp::NodeRemovals { .. }
+                    | OwnerOp::WakeTriggers { .. }
+                    | OwnerOp::WakeSpawnPending { .. }
                     | OwnerOp::WakePendingAgents { .. }
                     | OwnerOp::WakeDirectTurnEvidence { .. }
                     | OwnerOp::WakeDirectTurnInputs { .. },
@@ -453,6 +460,16 @@ impl Store {
             state,
             timestamp,
         };
+        let schedule_changed = matches!(
+            &request,
+            Request::Agent {
+                action: AgentOp::WakeSchedule { .. } | AgentOp::WakeUnschedule { .. },
+                ..
+            } | Request::Owner {
+                action: OwnerOp::SetWakeTrigger { .. } | OwnerOp::RemoveWakeTrigger { .. },
+                ..
+            }
+        );
         let rename = matches!(
             &request,
             Request::Owner {
@@ -525,6 +542,9 @@ impl Store {
             }
         };
         tx.commit()?;
+        if schedule_changed {
+            self.schedule_wakeup.notify_one();
+        }
         if rename && value["state"] == "queued" {
             self.rename_wakeup.notify_one();
         }
@@ -1124,6 +1144,30 @@ impl StoreSession<'_> {
             OwnerOp::WorkList { after_message_id } => self.work_list(after_message_id.as_deref()),
             OwnerOp::WakeList { after_message_id } => self.wake_list(after_message_id.as_deref()),
             OwnerOp::WakeStatus => wake::retention::status(self.db, self.timestamp),
+            OwnerOp::WakeTriggers { node, after } => {
+                ensure!(
+                    node.as_deref()
+                        .is_none_or(|id| id == self.identity.node.id()),
+                    "trigger host requires remote routing"
+                );
+                self.wake_triggers(after.as_deref())
+            }
+            OwnerOp::SetWakeTrigger {
+                agent,
+                name,
+                prompt,
+                schedule,
+                action,
+            } => self.set_wake_trigger(&agent, &name, &prompt, &schedule, &action),
+            OwnerOp::RemoveWakeTrigger { agent, name } => self.remove_wake_trigger(&agent, &name),
+            OwnerOp::WakeSpawnPending { after } => self.wake_spawn_pending(after.as_deref()),
+            OwnerOp::WakeSpawnDeferred { id, error } => self.wake_spawn_deferred(id, &error),
+            OwnerOp::WakeSpawnClaim { id } => self.wake_spawn_claim(id),
+            OwnerOp::WakeSpawnResult {
+                id,
+                child_id,
+                error,
+            } => self.wake_spawn_result(id, child_id, error),
             OwnerOp::WakePendingAgents { after } => self.wake_pending_agents(after.as_deref()),
             OwnerOp::WakeDirectTurnEvidence {
                 completed_relay,
@@ -1341,6 +1385,14 @@ impl StoreSession<'_> {
                 self.rename_agent(&who.id, &name, expected_generation)?;
                 self.agent_identity(&who.id)
             }
+            AgentOp::WakeSchedule {
+                name,
+                prompt,
+                schedule,
+                action,
+            } => self.schedule_wake(&who, &name, &prompt, &schedule, &action),
+            AgentOp::WakeSchedules => self.list_wake_jobs(&who),
+            AgentOp::WakeUnschedule { name } => self.unschedule_wake(&who, &name),
             AgentOp::Babysit { enabled } => self.babysit(&who, enabled),
             AgentOp::BabysitterClaim {
                 goal,

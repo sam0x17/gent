@@ -49,12 +49,26 @@ async fn stopped(host: &mut Host, thread: &str, id: &Value, path: &Path) -> Resu
 }
 
 async fn start_host(root: &Path, endpoint: SocketAddr) -> Result<(Child, PathBuf)> {
+    start_host_with_policy(root, endpoint, "never", "read-only").await
+}
+
+async fn start_host_with_policy(
+    root: &Path,
+    endpoint: SocketAddr,
+    approval: &str,
+    sandbox: &str,
+) -> Result<(Child, PathBuf)> {
     let profile = root.join("codex");
     let work = root.join("work");
     let os_home = root.join("os-home");
     for dir in [&profile, &work, &os_home] {
         config::private_dir(dir)?;
     }
+    let sandbox_setting = if sandbox.starts_with(':') {
+        "default_permissions"
+    } else {
+        "sandbox_mode"
+    };
     config::write_private(
         &profile.join("config.toml"),
         format!(
@@ -62,8 +76,8 @@ async fn start_host(root: &Path, endpoint: SocketAddr) -> Result<(Child, PathBuf
 model = "synthetic"
 model_provider = "fixture"
 check_for_update_on_startup = false
-approval_policy = "never"
-sandbox_mode = "read-only"
+approval_policy = "{approval}"
+{sandbox_setting} = "{sandbox}"
 web_search = "disabled"
 [analytics]
 enabled = false
@@ -251,3 +265,144 @@ mod output_limit;
 mod overlap;
 
 mod failed_wake;
+
+#[tokio::test]
+#[ignore = "requires an installed Codex app-server; uses only a disposable profile and loopback model"]
+async fn installed_codex_scheduled_spawn_submits_only_to_the_fresh_thread() -> Result<()> {
+    scheduled_spawn_trial(false).await
+}
+
+#[tokio::test]
+#[ignore = "requires an installed Codex app-server; uses only a disposable profile and loopback model"]
+async fn installed_codex_scheduled_spawn_preserves_normal_workspace_profile() -> Result<()> {
+    scheduled_spawn_trial(true).await
+}
+
+async fn scheduled_spawn_trial(named_workspace: bool) -> Result<()> {
+    use crate::integration::scheduled_spawn::tick;
+    async fn finished(host: &mut Host, id: &str) -> Result<Value> {
+        loop {
+            let read = host
+                .rpc("thread/read", json!({"threadId":id,"includeTurns":true}))
+                .await;
+            if let Ok(read) = read
+                && read["thread"]["turns"][0]["status"] == "failed"
+            {
+                return Ok(read["thread"].clone());
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    }
+    let node = Node::start().await?;
+    let root = node.root.path();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+    let endpoint = listener.local_addr()?;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let requests = calls.clone();
+    let server = tokio::spawn(async move {
+        axum::serve(listener,Router::new().route("/v1/responses",post(move || {
+            requests.fetch_add(1,Ordering::SeqCst);
+            async {(StatusCode::BAD_REQUEST,Json(json!({"error":{"type":"invalid_request_error","message":"synthetic"}})))}
+        }))).await
+    });
+    let (mut child, socket) = start_host_with_policy(
+        root,
+        endpoint,
+        "on-request",
+        if named_workspace {
+            ":workspace"
+        } else {
+            "workspace-write"
+        },
+    )
+    .await?;
+    let trial = async {
+        let mut host = Host::connect(&socket).await?;
+        let work = root.join("work");
+        let parent = host
+            .rpc(
+                "thread/start",
+                if named_workspace {
+                    json!({"cwd":work})
+                } else {
+                    json!({"cwd":work,"approvalPolicy":"never","sandbox":"read-only"})
+                },
+            )
+            .await
+            .context("start parent")?["thread"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        // Materialize the parent and keep its existing client connected.
+        host.submit(&parent, &Uuid::now_v7().to_string(), "Fixture parent.")
+            .await
+            .context("submit initial parent")?;
+        let before = tokio::time::timeout(Duration::from_secs(12), finished(&mut host, &parent))
+            .await
+            .context("read completed fixture parent")??;
+        scheduler::install(&node, &root.join("gent-install"), &socket)?;
+        let (_bindings, registry, _agent) = node.register(&socket, &parent).await?;
+        let key = registry.credential(&parent)?.unwrap();
+        let at = chrono::DateTime::from_timestamp_secs(gent_daemon::store::now() + 2)
+            .unwrap()
+            .to_rfc3339();
+        super::fresh::schedule(&node, &key, "accepted", &at).await?;
+        let id = loop {
+            tick(&node.home, &mut None).await?;
+            let jobs = agent(&node.home, &key, AgentOp::WakeSchedules).await?;
+            let run = &jobs["jobs"][0]["last_run"];
+            if let Some(id) = run["child_id"].as_str() {
+                break id.to_owned();
+            }
+            ensure!(
+                run.is_null() || run["error"].is_null(),
+                "scheduled launch unavailable: {}",
+                run["error"]
+            );
+            sleep(Duration::from_millis(50)).await;
+        };
+        assert_ne!(id, parent);
+        let read = tokio::time::timeout(Duration::from_secs(12), finished(&mut host, &id))
+            .await
+            .context("read completed scheduled child")??;
+        assert_eq!(read["turns"].as_array().unwrap().len(), 1);
+        let users: Vec<_> = read["turns"][0]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["type"] == "userMessage")
+            .collect();
+        assert_eq!(users.len(), 1);
+        assert_eq!(
+            users[0]["content"][0]["text"],
+            "Scheduled wake for your job accepted.\n\nReview this work.\n\nSaved context:\nLine one.\nLine two."
+        );
+        tick(&node.home, &mut None).await?;
+        let jobs = agent(&node.home, &key, AgentOp::WakeSchedules).await?;
+        assert_eq!(jobs["jobs"][0]["last_run"]["child_id"], id);
+        let after = finished(&mut host, &parent).await?;
+        assert_eq!(before["turns"], after["turns"]);
+        for thread in [&before, &read] {
+            let rows = rollout(Path::new(thread["path"].as_str().unwrap()))?;
+            let p = &rows
+                .iter()
+                .find(|r| r["type"] == "turn_context")
+                .context("no native turn policy")?["payload"];
+            if named_workspace {
+                assert_eq!(p["approval_policy"], "on-request");
+                assert_eq!(p["active_permission_profile"]["id"], ":workspace");
+                assert_eq!(p["sandbox_policy"]["type"], "workspace-write");
+            } else {
+                assert_eq!(p["approval_policy"], "never");
+                assert_eq!(p["sandbox_policy"]["type"], "read-only");
+            }
+            assert_eq!(p["permission_profile"]["network"], "restricted");
+        }
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        Ok::<_, anyhow::Error>(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(35), trial).await;
+    child.kill().await?;
+    server.abort();
+    result?
+}

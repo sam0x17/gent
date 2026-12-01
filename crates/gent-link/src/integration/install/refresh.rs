@@ -210,6 +210,16 @@ pub(crate) fn codex_sockets(home: &Path) -> Result<std::collections::BTreeSet<Pa
         .collect())
 }
 
+pub(in crate::integration) fn claude_directories(
+    home: &Path,
+) -> Result<std::collections::BTreeSet<PathBuf>> {
+    let (_, index) = read_index(home)?;
+    Ok(targets(index, &[Host::ClaudeCode])
+        .into_iter()
+        .map(|target| target.directory)
+        .collect())
+}
+
 pub(crate) fn refresh(home: &Path) -> Result<Value> {
     let home = normalize(home)?;
     gent_daemon::recovery::ensure_active(&home)?;
