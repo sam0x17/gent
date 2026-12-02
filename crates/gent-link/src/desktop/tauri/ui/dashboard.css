@@ -46,14 +46,14 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-tools { display: flex; align-items: center; flex: none; gap: 1px }
 .board-heading h2 { min-width: 0; max-width: 100% }
 .board-bar .board-toggle {
-  display: inline-flex; align-items: baseline; text-align: start; gap: 6px; min-height: 26px;
+  display: flex; align-items: center; text-align: start; gap: 6px; min-height: 26px;
   width: auto; max-width: 100%; font: inherit; letter-spacing: inherit; color: var(--text);
 }
 .board-toggle::before {
-  content: ""; flex: none; align-self: center; width: 7px; height: 7px;
-  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+  content: ""; flex: none; width: 9px; height: 9px; background: currentColor;
+  clip-path: polygon(30% 0, 80% 50%, 30% 100%, 20% 90%, 60% 50%, 20% 10%);
 }
-.board-toggle[aria-expanded=true]::before { transform: rotate(45deg) }
+.board-toggle[aria-expanded=true]::before { transform: rotate(90deg) }
 .board-bar:has(.board-toggle[aria-expanded=false]) { border-bottom-color: transparent }
 .board-bar .board-move { width: 24px; font-size: 19px; cursor: grab }
 .board-card { container-type: inline-size }
