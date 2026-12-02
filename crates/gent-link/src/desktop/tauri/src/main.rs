@@ -291,7 +291,15 @@ fn run() -> Result<()> {
                         popup::dismiss(window.app_handle());
                     }
                     #[cfg(target_os = "linux")]
-                    WindowEvent::Focused(false) => popup::dismiss(window.app_handle()),
+                    // WebKit's native select menu takes focus away from the
+                    // gallery while the user chooses a grid or card width.
+                    WindowEvent::Focused(false)
+                        if !window
+                            .state::<dashboard_fullscreen::Fullscreen>()
+                            .active(shell::TRAY) =>
+                    {
+                        popup::dismiss(window.app_handle());
+                    }
                     _ => {}
                 }
             } else if let WindowEvent::CloseRequested { api, .. } = event {

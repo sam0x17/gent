@@ -169,6 +169,9 @@ private final class TrayControl: NSView {
     }
 
     @objc private func clickedAway() {
+        // A fullscreen gallery may hand focus to a native WebKit menu.
+        // The compact panel resumes click-away dismissal when it docks again.
+        guard dockedLevel == nil else { return }
         stopWatching()
         dismiss()
     }

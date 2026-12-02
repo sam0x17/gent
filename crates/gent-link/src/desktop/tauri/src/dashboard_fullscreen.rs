@@ -14,6 +14,13 @@ struct Session {
 pub(super) struct Fullscreen(Mutex<HashMap<String, Session>>);
 
 impl Fullscreen {
+    pub(super) fn active(&self, label: &str) -> bool {
+        self.0
+            .lock()
+            .expect("dashboard fullscreen")
+            .contains_key(label)
+    }
+
     pub(super) fn forget(&self, label: &str) -> Option<bool> {
         self.0
             .lock()
@@ -41,12 +48,7 @@ pub(super) fn set(window: &WebviewWindow, enabled: bool) -> tauri::Result<()> {
     let state = window.state::<Fullscreen>();
     let label = window.label();
     if enabled {
-        if !state
-            .0
-            .lock()
-            .expect("dashboard fullscreen")
-            .contains_key(label)
-        {
+        if !state.active(label) {
             // A popout owns its fullscreen state. On its first show GTK may
             // still be mapping the window and have no GdkWindow to query.
             let enter = crate::popout::is_window(label)
@@ -96,12 +98,7 @@ pub(super) fn escape_key(app: &AppHandle, label: &str) -> bool {
 }
 
 pub(super) fn escape(app: &AppHandle, label: &str) -> bool {
-    let active = app
-        .state::<Fullscreen>()
-        .0
-        .lock()
-        .expect("dashboard fullscreen")
-        .contains_key(label);
+    let active = app.state::<Fullscreen>().active(label);
     if active
         && let Some(window) = app.get_webview_window(label)
         && let Err(error) = set(&window, false)

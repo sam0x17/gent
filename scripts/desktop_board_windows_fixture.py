@@ -1,5 +1,6 @@
 """Exercise shared dashboard layout and per-board windows in the installed presenter."""
 from contextlib import closing, ExitStack
+import json
 import subprocess
 
 import pyatspi
@@ -106,6 +107,27 @@ def fullscreen_window(xid):
     return "_NET_WM_STATE_FULLSCREEN" in state
 
 
+def choose_mini_grid_size(process, mini, xid, home):
+    activate(control(process, "Fullscreen grid size (columns × rows)", mini, pyatspi.ROLE_COMBO_BOX))
+
+    def popup_choice():
+        assert visible_windows("Gent Dashboards") == [xid], "opening the grid picker dismissed the mini"
+        # WebKit exposes the native GTK popup outside the page's accessibility tree.
+        return find(pyatspi.ROLE_TABLE_CELL, "3 × N", exact=True)
+
+    choice = wait_for(process, popup_choice, "native mini grid picker")
+    action = choice.queryAction()
+    activate_row = next(i for i in range(action.nActions) if action.getName(i) == "activate")
+    assert action.doAction(activate_row)
+
+    def saved():
+        return any(json.loads(path.read_text())["size"] == {"columns": 3, "rows": 0}
+                   for path in home.glob("desktop-hidden-boards-*.grid.json"))
+
+    wait_for(process, saved, "mini saved the selected 3 × N grid")
+    assert visible_windows("Gent Dashboards") == [xid] and fullscreen_window(xid)
+
+
 def board_window(process, gallery, title, fullscreen, publisher):
     label = "Open dashboard in fullscreen" if fullscreen else "Open dashboard in new window"
     activate(control(process, label, card(gallery, title)))
@@ -187,6 +209,7 @@ def exercise_board_windows(cli, home, env, stop):
                     drag(process, mini, order, cancel=True, columns=columns)
                     layout(process, mini, order, {"Blue"})
                     assert fullscreen_window(xid), "cancelling reorder also left fullscreen"
+                    choose_mini_grid_size(process, mini, xid, home)
                     activate(control(process, "Focus Green", mini))
                     subprocess.run(["xdotool", "key", "Escape"], check=True)
                     wait_for(process, lambda: not fullscreen_window(xid), "next Escape returned mini to dock")
