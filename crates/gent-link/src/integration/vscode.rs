@@ -15,6 +15,14 @@ use tokio_tungstenite::{WebSocketStream, tungstenite::Message};
 
 pub(crate) mod wrapped;
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Target {
+    Shared(PathBuf),
+    Window(PathBuf),
+    ProviderSwitcher,
+}
+
+pub(super) const LAUNCHER_NAME: &str = "gent-vscode-codex";
 const LIMIT: usize = 8 * 1024 * 1024;
 // Recognize the tested extension invocation. The already-running native server
 // owns its configuration; these process flags are not reapplied by this bridge.
@@ -45,6 +53,8 @@ pub(super) struct Installation {
     pub settings: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_switcher: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_host: Option<PathBuf>,
 }
 impl Installation {
     pub fn new(settings: PathBuf) -> Self {
@@ -53,6 +63,7 @@ impl Installation {
             id: uuid::Uuid::new_v4().to_string(),
             settings,
             provider_switcher: None,
+            window_host: None,
         }
     }
     pub fn select(settings: PathBuf) -> Result<Self> {
@@ -84,39 +95,68 @@ impl Installation {
     }
     pub fn validate(&self) -> Result<()> {
         let id = uuid::Uuid::parse_str(&self.id)?;
+        let valid_route = match (self.version, &self.provider_switcher, &self.window_host) {
+            (1, None, None) | (3, None, Some(_)) => true,
+            (2, Some(path), None) => {
+                path.ends_with("durosoft.ai-provider-switcher/codex/codex-shim")
+            }
+            _ => false,
+        };
         ensure!(
-            ((self.version == 1 && self.provider_switcher.is_none())
-                || (self.version == 2
-                    && self
-                        .provider_switcher
-                        .as_ref()
-                        .is_some_and(|p| p.is_absolute()
-                            && p.ends_with("durosoft.ai-provider-switcher/codex/codex-shim"))))
-                && !id.is_nil()
-                && id.to_string() == self.id,
+            valid_route && !id.is_nil() && id.to_string() == self.id,
             "unsupported Codex IDE installation"
         );
-        ensure!(
-            self.settings.is_absolute()
-                && !self
-                    .settings
-                    .to_str()
-                    .context("VS Code settings path must be UTF-8")?
-                    .chars()
-                    .any(char::is_control),
-            "invalid VS Code settings path"
-        );
-        if let Some(path) = &self.provider_switcher {
+        for path in std::iter::once(&self.settings)
+            .chain(&self.provider_switcher)
+            .chain(&self.window_host)
+        {
             ensure!(
-                !path
-                    .to_str()
-                    .context("provider shim path must be UTF-8")?
-                    .chars()
-                    .any(char::is_control),
-                "invalid provider shim path"
+                path.is_absolute()
+                    && path
+                        .to_str()
+                        .is_some_and(|s| !s.chars().any(char::is_control)),
+                "invalid Codex IDE installation path"
             );
         }
         Ok(())
+    }
+    pub fn select_window_host(
+        &mut self,
+        path: Option<PathBuf>,
+        gent: &Path,
+        launcher: &Path,
+    ) -> Result<()> {
+        if let Some(path) = &path {
+            ensure!(
+                self.provider_switcher.is_none(),
+                "AI Provider Switcher already selects the per-window Codex executable"
+            );
+            ensure!(
+                path.is_absolute(),
+                "--vscode-window-host requires an absolute executable path"
+            );
+            super::executable::selected(super::Host::Codex, Some(path))?;
+            let resolved = std::fs::canonicalize(path)?;
+            ensure!(
+                resolved != gent && !launcher.canonicalize().is_ok_and(|p| p == resolved),
+                "select the native Codex executable for --vscode-window-host"
+            );
+        }
+        if self.window_host != path {
+            self.window_host = path;
+            self.version = if self.window_host.is_some() { 3 } else { 1 };
+            self.id = uuid::Uuid::new_v4().to_string();
+        }
+        Ok(())
+    }
+    pub fn transport(&self) -> &'static str {
+        if self.provider_switcher.is_some() {
+            "provider_switcher"
+        } else if self.window_host.is_some() {
+            "window_server"
+        } else {
+            "shared_server"
+        }
     }
     pub fn launcher(&self, home: &Path, binary: &Path, directory: &Path) -> Result<String> {
         self.validate()?;
@@ -171,7 +211,33 @@ pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
             .eq(INVOCATION.iter().map(|s| Some(*s))),
         "unsupported Codex IDE invocation; inspect the installed extension version before updating Gent"
     );
-    let socket = install::codex_ide_target(home, &args.config_dir, &args.installation_id)?;
+    let target = || install::codex_ide_target(home, &args.config_dir, &args.installation_id);
+    let socket = match target()? {
+        Target::Shared(socket) => socket,
+        Target::ProviderSwitcher => {
+            anyhow::bail!("Codex transport mode changed; reload the editor")
+        }
+        Target::Window(path) => {
+            // Resolve the selected release once per window. An updater may move
+            // the symlink while the child is starting or serving a turn.
+            let executable = std::fs::canonicalize(&path)
+                .context("cannot resolve the selected Codex window host")?;
+            ensure!(
+                executable != std::fs::canonicalize(args.config_dir.join(LAUNCHER_NAME))?,
+                "the window host cannot be the Gent IDE launcher"
+            );
+            let mut invocation = vec![executable.into_os_string()];
+            invocation.extend_from_slice(&args.invocation);
+            return wrapped::run(home, &args.config_dir, &invocation, || {
+                ensure!(
+                    target()? == Target::Window(path.clone()),
+                    "Codex window installation changed during startup"
+                );
+                Ok(())
+            })
+            .await;
+        }
+    };
     let host = crate::wake::codex::connect_socket(&socket, LIMIT).await.context("start the selected Codex server with gent integration start codex before opening the IDE")?;
     transport(
         BufReader::new(tokio::io::stdin()),

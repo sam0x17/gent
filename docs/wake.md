@@ -194,6 +194,21 @@ gent integration start codex
 
 Reload VS Code, then open or explicitly resume a conversation. Installation preserves unrelated settings and JSON comments, refuses unknown executable overrides, and records enough information to recover an interrupted update. It installs a small private shell launcher that invokes Gent's Rust transport. `--vscode-settings PATH` selects another VS Code user-settings file; the default is stable Code's user configuration on Linux or macOS. For the default socket with a custom `--config-dir`, start both the server and VS Code with that `CODEX_HOME`. The editor's home must match the managed launcher. An explicit `--wake-socket PATH` can select a separately configured foreground server.
 
+### Keep a VS Code window running across Codex daemon updates
+
+Select a native Codex executable for new windows. For the standard managed daemon package:
+
+```sh
+gent integration install codex --vscode \
+  --vscode-window-host "${CODEX_HOME:-$HOME/.codex}/packages/app-server-daemon/current/bin/codex"
+```
+
+Each window resolves the executable when it opens and starts its own foreground server with a private Gent wake socket. When the Codex updater replaces the shared daemon, existing windows continue on their running version, including turns and approvals. A window opened after the package switch starts the new version. Point the option at the stable executable link to follow future releases. Keep the selected package and its helper programs available for the lifetime of windows using it.
+
+To adopt this route, finish any active turn and resolve pending approvals on the original host. Reload VS Code, reopen the conversation once its previous host has released it, and call `gent_identity` in that window to attach wake delivery. If Codex reports that the thread is in use, return to the owning host and release it before resuming. For a new conversation, open a new window and register as usual. Closing the owning window stops its foreground server. Conversations that need to run after the editor closes can use the shared daemon.
+
+`gent integration status codex` reports `vscode.transport: window_server` and the selected executable path. To return to the shared route, run `gent integration install codex --vscode` and reload the editor once its work finishes. Use the original `--vscode-settings` and `--config-dir` if you selected custom paths. AI Provider Switcher installations already start a server per window and select their executable through the switcher.
+
 ### AI Provider Switcher
 
 AI Provider Switcher manages `chatgpt.cliExecutable`. With its app-server-wrapper compatible version (0.2.1), Gent preserves that setting and uses `aiProviderSwitcher.codex.appServerWrapper` instead. Upgrade the switcher, run **AI Provider Switcher: Refresh Models**, then run:

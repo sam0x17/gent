@@ -32,6 +32,7 @@ async fn runtime_checks_refuse_absent_foreign_and_conflicting_installs_without_l
         wake,
         wake_socket: socket,
         vscode: false,
+        vscode_window_host: None,
         no_vscode: false,
         vscode_settings: None,
     };
@@ -72,6 +73,7 @@ async fn existing_codex_is_only_probed_and_invalid_responses_never_launch_a_repl
                 wake: true,
                 wake_socket: None,
                 vscode: false,
+                vscode_window_host: None,
                 no_vscode: false,
                 vscode_settings: None,
             },

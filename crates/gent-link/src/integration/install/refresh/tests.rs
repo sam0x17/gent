@@ -129,6 +129,7 @@ fn explicit_installs_remember_custom_directories_and_refresh_absence_creates_not
         wake: false,
         wake_socket: None,
         vscode: false,
+        vscode_window_host: None,
         no_vscode: false,
         vscode_settings: None,
     };

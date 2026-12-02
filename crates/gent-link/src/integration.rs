@@ -184,6 +184,7 @@ pub(crate) fn setup_install(home: &Path, host: Host, vscode: bool) -> Result<Val
             wake: false,
             wake_socket: None,
             vscode,
+            vscode_window_host: None,
             no_vscode: false,
             vscode_settings: None,
         },

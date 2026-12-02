@@ -26,9 +26,13 @@ pub struct Args {
     /// Use an existing custom Codex app-server socket for queued delivery.
     #[arg(long)]
     pub wake_socket: Option<PathBuf>,
-    /// Experimental Codex VS Code connection to the selected shared server.
+    /// Enable the experimental Codex VS Code route (shared server by default).
     #[arg(long)]
     pub vscode: bool,
+    /// Start a native Codex server per editor window from this executable.
+    /// An absolute upgrade symlink selects the current release at each launch.
+    #[arg(long, requires = "vscode", value_name = "PATH")]
+    pub vscode_window_host: Option<PathBuf>,
     /// Remove the managed Codex VS Code route, retaining CLI wake delivery.
     #[arg(long, conflicts_with = "vscode")]
     pub no_vscode: bool,
@@ -134,15 +138,7 @@ pub(super) fn codex_runtime_target(
     Ok((layout.directory, socket.clone()))
 }
 
-pub(super) fn codex_ide_target(home: &Path, directory: &Path, id: &str) -> Result<PathBuf> {
-    codex_route_target(home, directory, id, false)
-}
-
-pub(super) fn codex_wrapper_target(home: &Path, directory: &Path, id: &str) -> Result<()> {
-    codex_route_target(home, directory, id, true).map(|_| ())
-}
-
-fn codex_route_target(home: &Path, directory: &Path, id: &str, wrapper: bool) -> Result<PathBuf> {
+pub(super) fn codex_ide_target(home: &Path, directory: &Path, id: &str) -> Result<vscode::Target> {
     let (directory, socket) = codex_runtime_target(home, Some(directory.into()), false)?;
     let effective = Layout::resolve(Host::Codex, None)?;
     ensure!(
@@ -164,17 +160,19 @@ fn codex_route_target(home: &Path, directory: &Path, id: &str, wrapper: bool) ->
         ide.id == id,
         "Codex IDE launcher belongs to an old installation"
     );
-    ensure!(
-        ide.provider_switcher.is_some() == wrapper,
-        "Codex transport mode changed; reload the editor"
-    );
     snapshot.verify()?;
-    Ok(socket)
+    Ok(if ide.provider_switcher.is_some() {
+        vscode::Target::ProviderSwitcher
+    } else if let Some(path) = &ide.window_host {
+        vscode::Target::Window(path.clone())
+    } else {
+        vscode::Target::Shared(socket)
+    })
 }
 
 impl Layout {
     fn ide_launcher(&self) -> PathBuf {
-        self.directory.join("gent-vscode-codex")
+        self.directory.join(vscode::LAUNCHER_NAME)
     }
     fn ide_edits(
         &self,
@@ -632,7 +630,8 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
                 && args.wake_socket.is_none()
                 && !args.vscode
                 && !args.no_vscode
-                && args.vscode_settings.is_none()),
+                && args.vscode_settings.is_none()
+                && args.vscode_window_host.is_none()),
         "wake and VS Code options apply only to installation"
     );
     ensure!(
@@ -685,15 +684,23 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
                 existing.map(|ide| ide.settings.clone())
             };
             if let Some(settings) = settings {
-                let reusable = existing.filter(|ide| ide.settings == settings).filter(|_| {
-                    previous.as_ref().is_some_and(|s| {
-                        s.binary == desired.binary && s.wake_socket == desired.wake_socket
-                    })
-                });
-                desired.codex_ide = Some(match reusable {
+                let mut ide = match existing.filter(|ide| ide.settings == settings) {
                     Some(ide) => ide.clone(),
                     None => vscode::Installation::select(settings)?,
-                });
+                };
+                if args.vscode {
+                    ide.select_window_host(
+                        args.vscode_window_host,
+                        &desired.binary,
+                        &layout.ide_launcher(),
+                    )?;
+                }
+                if previous.as_ref().is_some_and(|s| {
+                    s.binary != desired.binary || s.wake_socket != desired.wake_socket
+                }) {
+                    ide.id = uuid::Uuid::new_v4().to_string();
+                }
+                desired.codex_ide = Some(ide);
             }
         }
         if wake_enabled && args.host == Host::ClaudeCode {
@@ -794,7 +801,10 @@ fn inspect(layout: &Layout, home: &Path) -> Result<Value> {
             && launcher.text == Some(ide.launcher(&spec.home, &spec.binary, &layout.directory)?)
             && launcher.executable();
         result["vscode"] = json!({"experimental":true,"settings":ide.settings,"launcher":layout.ide_launcher(),"installation_id":ide.id,
-            "transport": if ide.provider_switcher.is_some() { "provider_switcher" } else { "shared_server" }});
+            "transport": ide.transport()});
+        if let Some(path) = &ide.window_host {
+            result["vscode"]["window_host"] = json!(path);
+        }
     }
     if state
         .installed
@@ -850,6 +860,9 @@ fn delivery_next(host: Host, status: &Value) -> &'static str {
     match host {
         Host::Codex if status["vscode"]["transport"] == "provider_switcher" => {
             "Run AI Provider Switcher: Refresh Models, then reload VS Code and reopen the original chat. The switcher retains model routing and launches Gent's per-window transport. No separate background server is needed. Call a Gent tool and verify a message/reply before relying on unattended delivery."
+        }
+        Host::Codex if status["vscode"]["transport"] == "window_server" => {
+            "After current work finishes, reload the editor and open the chat in one window. Each new window starts the selected native Codex executable. Call gent_identity in that chat to attach Gent delivery."
         }
         Host::Codex if !status["vscode"].is_null() => {
             "Start the selected server with gent integration start codex (custom sockets must be started separately), then reload VS Code and open or explicitly resume the original chat. The VS Code route is experimental. Call a Gent tool in that chat and verify delivery before leaving it unattended."

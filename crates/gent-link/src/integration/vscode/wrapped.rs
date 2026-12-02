@@ -1,5 +1,5 @@
-//! Per-window native transport behind another extension's model adapter.
-//! The adapter owns provider configuration, credentials and the real CLI path.
+//! A window owns its foreground server and private wake socket. The installer
+//! or provider switcher selects the executable for each launch.
 use super::{Args, LIMIT, install, transport};
 use anyhow::{Context, Result, ensure};
 use std::{
@@ -85,7 +85,24 @@ fn command(
 }
 
 pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
-    install::codex_wrapper_target(home, &args.config_dir, &args.installation_id)?;
+    let verify = || {
+        ensure!(
+            install::codex_ide_target(home, &args.config_dir, &args.installation_id)?
+                == super::Target::ProviderSwitcher,
+            "Codex transport mode changed; reload the editor"
+        );
+        Ok(())
+    };
+    verify()?;
+    run(home, &args.config_dir, &args.invocation, verify).await
+}
+
+pub(super) async fn run(
+    home: &Path,
+    config_dir: &Path,
+    invocation: &[OsString],
+    verify: impl Fn() -> Result<()>,
+) -> Result<()> {
     // A short private path fits macOS's Unix socket limit, independent of the
     // user's long Library/Application Support or CODEX_HOME paths.
     let directory = tempfile::Builder::new()
@@ -93,7 +110,7 @@ pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
         .tempdir_in("/tmp")?;
     let socket = directory.path().join("host.sock");
     let binary = std::fs::canonicalize(std::env::current_exe()?)?;
-    let (executable, arguments) = command(&args.invocation, home, &binary, &socket)?;
+    let (executable, arguments) = command(invocation, home, &binary, &socket)?;
     // Register before spawning so an editor closing during startup cannot
     // terminate this wrapper before it can clean up its native child.
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
@@ -101,7 +118,7 @@ pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
     let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
     let mut child = Command::new(executable)
         .args(arguments)
-        .env("CODEX_HOME", &args.config_dir)
+        .env("CODEX_HOME", config_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
@@ -144,7 +161,7 @@ pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
                 Err(error) => return Err(error),
             }
         };
-        install::codex_wrapper_target(home, &args.config_dir, &args.installation_id)?;
+        verify()?;
         tokio::select! {
             result = transport(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), host) => result,
             result = child.wait() => { result?; Ok(()) },

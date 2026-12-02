@@ -22,6 +22,46 @@ fn options(host: Host, directory: &Path, flags: &[&str]) -> Args {
 }
 
 #[test]
+fn window_host_survives_reinstall_and_only_explicit_route_changes_retire_the_launcher() {
+    let (_temp, layout, spec) = fixture(Host::Codex);
+    config::initialize(&spec.home, "window-host").unwrap();
+    let settings = layout.directory.join("settings.json");
+    let flags = ["--vscode", "--vscode-settings", settings.to_str().unwrap()];
+    let host = layout.directory.join("selected-codex");
+    std::os::unix::fs::symlink("/bin/sh", &host).unwrap();
+    let mut window = flags.to_vec();
+    window.extend(["--vscode-window-host", host.to_str().unwrap()]);
+    let install = |flags: &[&str]| {
+        change(
+            &spec.home,
+            options(Host::Codex, &layout.directory, flags),
+            true,
+        )
+    };
+    let shared = install(&flags).unwrap();
+    let selected = install(&window).unwrap();
+    let ide = &selected["vscode"];
+    assert_eq!(ide["transport"], "window_server");
+    assert_eq!(ide["window_host"], json!(host));
+    assert_ne!(ide["installation_id"], shared["vscode"]["installation_id"]);
+    assert_eq!(install(&[]).unwrap()["vscode"], *ide);
+    assert_eq!(install(&window).unwrap()["vscode"], *ide);
+    let record = get(&layout.record());
+    let mut invalid = flags.to_vec();
+    let launcher = layout.ide_launcher();
+    invalid.extend(["--vscode-window-host", launcher.to_str().unwrap()]);
+    assert!(install(&invalid).is_err());
+    assert_eq!(record, get(&layout.record()));
+    let restored = install(&flags).unwrap();
+    assert_eq!(restored["vscode"]["transport"], "shared_server");
+    assert_ne!(
+        restored["vscode"]["installation_id"],
+        ide["installation_id"]
+    );
+    assert_eq!(restored["wake_socket"], shared["wake_socket"]);
+}
+
+#[test]
 fn default_installs_always_enable_wake() {
     for host in [Host::Codex, Host::ClaudeCode] {
         let (_temp, layout, spec) = fixture(host);
