@@ -10,6 +10,8 @@ When publishing or updating a board, leave vertical scrolling to Gent’s dashbo
 
 Ask a Gent-connected chat to build a dashboard in plain language. For example, “Make a dashboard for this training run. Graph validation loss and show the last saved checkpoint.” To keep it current, tell the same chat, “Update the graph after each evaluation.” The chat publishes the values it observes as it works. Publishing dashboards requires Gent Pro. [Dashboard examples](https://gent.link/dashboards)
 
+On every refresh, recheck every displayed fact against its source, including unchanged values. Recompute charts and summaries from those readings. Keep the original observation dates on historical data. If a source is unavailable or too old to support a current claim, mark that item unavailable or omit it.
+
 Read `gent_dashboard_get` for the current revision. A new chat starts at revision zero. Import a self-contained UTF-8 HTML file as `text/html` through the chat's Gent file tool. Then call `gent_dashboard_publish` with the imported file ID.
 
 ```json
@@ -83,7 +85,7 @@ Read `board.actions` from `gent_dashboard_get` to edit the existing actions. Omi
 
 ### Scheduled HTML updates
 
-For recurring updates from a native publishing chat, ask that chat to call `gent_wake_schedule` with `{"name":"dashboard-refresh","prompt":"Refresh this dashboard from the latest measurements."}`. The default interval is 30 minutes. Each prompt goes back to the publishing chat, which can read its evidence and publish a new revision. [Schedule a prompt for this chat](wake.md#schedule-a-prompt-for-this-chat)
+For recurring updates from a native publishing chat, ask that chat to call `gent_wake_schedule` with `{"name":"dashboard-refresh","prompt":"Recheck every item on this dashboard against its source. Update the whole board and mark unavailable data."}`. The default interval is 30 minutes. Each prompt goes back to the publishing chat, which can read its evidence and publish a new revision. [Schedule a prompt for this chat](wake.md#schedule-a-prompt-for-this-chat)
 
 For a legacy widget board, a configuration administrator can publish the first document and issue the grant in one command. [Owner migration](dashboard-migration.md#from-an-administrators-cli)
 

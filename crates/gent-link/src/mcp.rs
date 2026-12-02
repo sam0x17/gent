@@ -185,13 +185,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_dashboard_get",
-            "Read this chat's current board and revision before publishing. A never-published board returns null and revision 0.",
+            "Read this chat's last published board and revision. Use it to identify every item to recheck at its source before publishing. A never-published board returns null and revision 0.",
             json!({}),
             vec![],
         ),
         (
             "gent_dashboard_publish",
-            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery in one revision. Supply exactly one of file_id (your ready text/html import) or html (inline UTF-8), 1–65536 bytes. Read gent_dashboard_get first. Gent displays the supplied title and last-updated timestamp in the card header. Omit a duplicate H1 and publication timestamp from the HTML body. On every publish, let the page and its sections grow to their content height. Remove inner scroll areas and viewport-height wrappers so only Gent’s list scrolls and all rows remain reachable. For new HTML, default to gray pages and cards in light and dark themes, with color for status, graphs and buttons. Respect the user's palette. Optional ordered actions add host buttons that send their message to the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
+            "Publish this chat’s self-contained HTML dashboard to the Pro cluster gallery. Read gent_dashboard_get first. On every refresh, recheck every displayed fact at its source, including unchanged values. Recompute charts and summaries. If the source is missing or too old to confirm a current value, omit it or mark it unavailable. Never copy unchecked data from the previous revision. Supply one of file_id (ready text/html import) or html (inline UTF-8), 1–65536 bytes. Gent shows the title and update time in the card header. Omit a duplicate H1 and publication timestamp. Let sections grow to fit every row. Remove inner scroll areas and viewport-height wrappers so only Gent’s list scrolls. Default to gray pages and cards in light and dark themes, with color for status, graphs and buttons. Respect the user’s palette. Optional ordered actions add host buttons that message the publishing chat. Omit actions to keep them, or pass [] to clear them. An exact retry returns the same agent, revision and sha256.",
             json!({"expected_revision":revision,"title":{"type":"string","maxLength":128},"file_id":{"type":"string","format":"uuid"},"html":{"type":"string","minLength":1,"maxLength":65536},"actions":actions}),
             vec!["expected_revision", "title"],
         ),
@@ -214,7 +214,7 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_dashboard_update",
-            "Replace selected widget values by ID. Supply a complete series for a chart, a full list for events, or a new PNG/JPEG data URI for an image. Use gent_dashboard_define to change the labels, units or kinds.",
+            "Recheck every widget against its source on every refresh, including unchanged widgets. Replace selected values by ID after checking the whole board. Mark unverifiable values unavailable or remove their widgets with gent_dashboard_define. Supply a complete series for a chart, a full list for events, or a new PNG/JPEG data URI for an image. Use gent_dashboard_define to change the labels, units or kinds.",
             json!({"expected_revision":revision,"values":{"type":"object","minProperties":1,"maxProperties":32}}),
             vec!["expected_revision", "values"],
         ),

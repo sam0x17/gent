@@ -11,7 +11,7 @@ If `gent_conversation_open` is listed and this chat has no Gent handle, call it 
 
 Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Send or attach to `selected.chat_id` when resolution is `selected`; it uses the newest exact match by conversation activity. Ask the user to choose on `ambiguous`. Keep that ID for relay and retries. Report denied or absent targets; never guess IDs or change policy without authorization.
 
-For `gent_dashboard_publish`, default to gray and let the list scroll. Gent supplies the title and update time.
+For `gent_dashboard_publish`, recheck every fact at its source. Default to gray. Gent supplies scrolling, title and update time.
 
 For a credential, get the recipient’s `gent secret keygen` URL, paste locally, then use `gent_secret_send` with the encrypted age text.
 
@@ -82,6 +82,8 @@ To rename this chat's Gent label when requested, read `gent_identity` and pass i
 
 Each registered chat on Gent Pro can publish one self-contained web dashboard across its cluster. Read `gent_dashboard_get` for the current board and revision. A fresh chat starts at revision zero. Hosted tools that require `conversation` use the same handle as the chat’s other Gent calls.
 
+On every refresh, read the source for every displayed fact, including values you expect to be unchanged. Check every row and section, recompute totals and charts, and revise summaries, status labels and answers to match. Use the previous board to find what needs checking. Keep a value only if its source confirms it on this refresh. Preserve the observation dates on historical data. If a source is unavailable or too old to support a current claim, mark the item unavailable or omit it. Apply this rule to manual and scheduled updates, including before reporting that a board is already current.
+
 Write the full UTF-8 HTML document (1–65,536 bytes). Include its styles and charts in the document, make the layout work at narrow widths and give important values text labels. Put the dashboard name in the publish call’s `title` field. Gent shows that title and the last-updated timestamp in the card header. Start the HTML body with the results or current status. Omit a repeated H1 and a board-level “Last updated” line. Keep section headings and dates that describe the data, such as when a test run finished. Call `gent_dashboard_publish` with the document in `html`, or import a ready `text/html` file and supply its `file_id`. Supply exactly one source.
 
 Gent's dashboard list owns vertical scrolling. When creating or updating a board, let the document, cards, tables and logs grow to their full content height. Remove viewport-height layouts such as `min-height: 100vh`, fixed or capped panel heights, and `overflow: auto` or `scroll` on content containers. Fix overflow by letting content expand and long lines wrap. Hiding a scrollbar or clipping rows still leaves content inaccessible. At narrow tray width, the reader should be able to reach the last row of every expanded section by scrolling only the Gent list.
@@ -118,7 +120,7 @@ The receipt includes `agent`, `revision` and the document’s `sha256`. Use the 
 
 ## Scheduled prompts
 
-When the user asks this native Codex or Claude Code chat to run a task later or periodically, call `gent_wake_schedule`. Choose a stable name and a prompt that tells the waking chat what to check. For a dashboard, use `{"name":"dashboard-refresh","prompt":"Check the latest measurements and update this dashboard."}` for the default 30-minute interval. A native wake adapter must be available to start the turn.
+When the user asks this native Codex or Claude Code chat to run a task later or periodically, call `gent_wake_schedule`. Choose a stable name and a prompt that tells the waking chat what to check. For a dashboard, use `{"name":"dashboard-refresh","prompt":"Recheck every item on this dashboard against its source. Update the whole board and mark unavailable data."}` for the default 30-minute interval. A native wake adapter must be available to start the turn.
 
 Pass `schedule: {"kind":"once","at":"2030-05-01T09:00:00Z"}` for a one-time prompt, `{"kind":"interval","seconds":600}` for a different interval, or `{"kind":"cron","expression":"0 9 * * MON-FRI","timezone":"America/New_York"}` for a local clock time. The default timezone is UTC. Use `@reboot` as the cron expression to wake on each subsequent Gent daemon startup. Gent delivers the prompt as chat input.
 
