@@ -76,13 +76,10 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-order-slot strong { flex-shrink: 1 }
 .board-order-slot .board-publisher { flex-shrink: 2 }
 .board-order-number { flex: none; color: var(--muted); font-variant-numeric: tabular-nums }
-.board-order-slot[data-source=true] { border-style: dashed }
-.board-order-slot[data-drop] { background: var(--tint); border-color: var(--accent) }
-.board-order-slot[data-drop=before]::before, .board-order-slot[data-drop=after]::after {
-  content: ""; position: absolute; inset-inline: 0; height: 3px; background: var(--accent); border-radius: 2px;
+.board-order-slot[data-dragged] {
+  background: var(--tint); border-color: var(--accent);
+  outline: 2px dashed var(--accent); outline-offset: -3px;
 }
-.board-order-slot[data-drop=before]::before { top: 0 }
-.board-order-slot[data-drop=after]::after { bottom: 0 }
 .board-order-slot:focus-visible { outline-offset: -2px }
 .board-document iframe { display: block; width: 100%; border: 0 }
 .board-placeholder, .board-summary, .board-feedback { padding: 5px 9px; overflow-wrap: anywhere }

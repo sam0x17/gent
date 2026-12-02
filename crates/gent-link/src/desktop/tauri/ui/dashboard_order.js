@@ -4,6 +4,7 @@ window.gentDashboardOrder = (list, move, announce) => {
   const {el, button} = window.gentUI;
   const bay = list.parentElement;
   let gesture = null, panel = null, slots = [], target = -1, source = null, tick = 0;
+  let originalOrder = [], sourceIndex = -1;
   let suppressClick = false;
   const cards = () => Array.from(list.children);
   const title = node => node.querySelector("h2").textContent;
@@ -35,12 +36,23 @@ window.gentDashboardOrder = (list, move, announce) => {
 
   function choose(index) {
     if (target === index) return;
-    if (slots[target]) delete slots[target].dataset.drop;
     target = index;
-    if (slots[index]) {
-      const from = slots.findIndex(slot => slot.dataset.agent === source.dataset.agent);
-      slots[index].dataset.drop = index === from ? "here" : index < from ? "before" : "after";
-    }
+    // Keep the hit boxes fixed while showing the order that a drop would save.
+    const preview = originalOrder.slice();
+    const [dragged] = preview.splice(sourceIndex, 1);
+    preview.splice(index < 0 ? sourceIndex : index, 0, dragged);
+    preview.forEach(({agent, label, publisher}, i) => {
+      const slot = slots[i];
+      const selected = i === index;
+      if (slot.dataset.agent === agent && slot.hasAttribute("data-dragged") === selected) return;
+      slot.dataset.agent = agent;
+      slot.toggleAttribute("data-dragged", selected);
+      slot.querySelector("strong").textContent = label;
+      slot.querySelector(".board-publisher").textContent = publisher;
+      const action = selected ? "Preview position " : "Move to position ";
+      slot.title = action + (i+1) + " of " + slots.length + ": " + label + ", " + publisher;
+      slot.setAttribute("aria-label", slot.title);
+    });
   }
 
   function close() {
@@ -60,6 +72,8 @@ window.gentDashboardOrder = (list, move, announce) => {
     panel.remove();
     panel = null;
     slots = [];
+    originalOrder = [];
+    sourceIndex = -1;
     target = -1;
   }
 
@@ -81,15 +95,13 @@ window.gentDashboardOrder = (list, move, announce) => {
     panel = el("div", null, "board-order-panel");
     panel.setAttribute("role", "group");
     panel.setAttribute("aria-label", "Move " + title(node));
-    slots = order.map((card, i) => {
-      const label = title(card), publisher = card.querySelector(".board-publisher").textContent;
+    sourceIndex = from;
+    originalOrder = order.map(card => ({
+      agent: card.dataset.agent, label: title(card), publisher: card.querySelector(".board-publisher").textContent
+    }));
+    slots = order.map((_, i) => {
       const slot = button("", () => finish(i), "board-order-slot");
-      slot.dataset.agent = card.dataset.agent;
-      slot.setAttribute("aria-label", (from === i ? "Current position" : "Move to position") +
-        " " + (i+1) + " of " + order.length + ": " + label + ", " + publisher);
-      slot.append(el("span", String(i+1), "board-order-number"), el("strong", label), el("span", publisher, "board-publisher"));
-      if (i === from) slot.dataset.source = "true";
-      slot.title = slot.getAttribute("aria-label");
+      slot.append(el("span", String(i+1), "board-order-number"), el("strong"), el("span", "", "board-publisher"));
       slot.onfocus = () => choose(i);
       slot.onkeydown = event => {
         const next = keyPosition(event.key, i, order.length);
@@ -125,8 +137,13 @@ window.gentDashboardOrder = (list, move, announce) => {
   }
 
   function hit() {
-    const slot = document.elementFromPoint(gesture.x, gesture.y)?.closest(".board-order-slot");
-    choose(slots.indexOf(slot));
+    const hit = document.elementFromPoint(gesture.x, gesture.y);
+    const slot = hit?.closest(".board-order-slot");
+    if (hit === panel) {
+      // The narrow gaps between slots are valid destinations as well.
+      const next = slots.findIndex(row => row.getBoundingClientRect().bottom >= gesture.y);
+      choose(next < 0 ? slots.length-1 : next);
+    } else choose(slots.indexOf(slot));
   }
 
   function scrollAtEdge() {

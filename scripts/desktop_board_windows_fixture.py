@@ -46,24 +46,41 @@ def activate(item):
     pointer_click(item)
 
 
-def drag(process, document, order, *, cancel):
-    handle = control(process, "Reorder " + order[-1], document)
+def drag(process, document, order, *, cancel, from_title=False):
+    dragged = order[-1]
+    handle = control(process, dragged if from_title else "Reorder " + dragged, document)
     handle.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     box = handle.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
     x, y = box.x + box.width // 2, box.y + box.height // 2
     subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1",
                     "mousemove", str(x + 12), str(y)], check=True)
     try:
-        regions = []
-        for i, title in enumerate(order, 1):
-            verb = "Current position" if i == len(order) else "Move to position"
-            regions.append(control(process, f"{verb} {i} of {len(order)}: {title}, {title} fixture", document))
-        boxes = [item.queryComponent().getExtents(pyatspi.DESKTOP_COORDS) for item in regions]
-        assert all(box.width > 0 and box.height > 0 for box in boxes)
-        assert all(a.y + a.height <= b.y + 1 for a, b in zip(boxes, boxes[1:]))
-        target = boxes[0]
-        subprocess.run(["xdotool", "mousemove", str(target.x + target.width // 2),
-                        str(target.y + target.height // 2)], check=True)
+        chooser = control(process, "Move " + dragged, document, role=None)
+        slots = [child for child in chooser if child.getRole() == BUTTON]
+        assert len(slots) == len(order)
+
+        def boxes():
+            bounds = [slot.queryComponent().getExtents(pyatspi.DESKTOP_COORDS) for slot in slots]
+            return [(b.x, b.y, b.width, b.height) for b in bounds]
+
+        fixed = boxes()
+        assert all(w > 0 and h > 0 for _, _, w, h in fixed)
+        assert all(a[1] + a[3] <= b[1] + 1 for a, b in zip(fixed, fixed[1:]))
+        # Land explicitly in each slot: the opening pointer need not coincide
+        # with the source position once the cards have collapsed.
+        for destination in reversed(range(len(slots))):
+            x, y, w, h = fixed[destination]
+            subprocess.run(["xdotool", "mousemove", str(x + w // 2), str(y + h // 2)], check=True)
+            preview = list(order[:-1])
+            preview.insert(destination, dragged)
+            labels = [
+                f"{'Preview position' if i == destination else 'Move to position'} "
+                f"{i+1} of {len(order)}: {title}, {title} fixture"
+                for i, title in enumerate(preview)
+            ]
+            wait_for(process, lambda: [slot.name for slot in slots] == labels,
+                     f"{dragged} preview at {destination+1} with neighboring labels in order")
+            assert boxes() == fixed, "drop zones moved as their accessible labels changed"
         if cancel:
             # Hold across the X server's autorepeat delay. One physical Escape
             # cancels reorder even in a fullscreen window with iframe content.
@@ -145,7 +162,7 @@ def exercise_board_windows(cli, home, env, stop):
                     layout(process, main, TITLES, {"Blue"})
                     drag(process, main, TITLES, cancel=True)
                     layout(process, main, TITLES, {"Blue"})
-                    drag(process, main, TITLES, cancel=False)
+                    drag(process, main, TITLES, cancel=False, from_title=True)
                 layout(process, main, order, {"Blue"})
                 mini = open_panel(process, tray)
                 layout(process, mini, order, {"Blue"})

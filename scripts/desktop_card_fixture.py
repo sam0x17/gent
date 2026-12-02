@@ -145,16 +145,23 @@ def main():
             assert f.js("return tracking.splice(0)") == [True, False]
         f.drag()
         geom = f.js("""return {panel:rect(panel()),clip:rect(clip),bay:rect(bay()),
-          slots:[...panel().children].map(n=>rect(n)),labels:[...panel().children].map(n=>n.textContent)}""")
+          slots:[...panel().children].map(n=>rect(n))}""")
         _, y, _, h = geom["panel"]
         assert abs(y-max(geom["clip"][1], geom["bay"][1])) <= 1
         assert abs(y+h-min(geom["clip"][1]+geom["clip"][3], geom["bay"][1]+geom["bay"][3])) <= 1
         heights = [r[3] for r in geom["slots"]]
         assert min(heights) >= 38 and max(heights)-min(heights) < 1
-        assert [str(i+1)+"Board "+c+"Chat "+c for i,c in enumerate("ABC")] == geom["labels"]
         assert sum(heights) >= h-20
-        f.mouse("panel().lastElementChild")
-        wait(lambda: f.js('return panel().lastElementChild.dataset.drop==="after"'), "insertion marker")
+        for i, expected in [(2, "ACB"), (0, "BAC"), (1, "ABC"), (2, "ACB")]:
+            f.mouse(f"panel().children[{i}]")
+            wait(lambda: f.js("return [...panel().children].map(n=>n.dataset.agent).join('')") == expected,
+                 "preview order follows the pointer")
+            assert f.js("""const row=panel().querySelector('[data-dragged]');
+                return [row.textContent,getComputedStyle(row).outlineStyle,
+                        panel().querySelectorAll('[data-dragged]').length]""") == [f"{i+1}Board BChat B", "dashed", 1]
+            assert f.js("return [...panel().children].map(n=>n.textContent)") == [
+                str(j+1)+"Board "+c+"Chat "+c for j,c in enumerate(expected)]
+            assert f.js("return calls.length") == 0
         assert f.js("return [...panel().children].map(n=>rect(n))") == geom["slots"]
         f.input("key", "Escape", "mouseup", "1")
         wait(lambda: f.js("return !panel()"), "Escape dismissed drop zones")
@@ -229,7 +236,11 @@ def main():
         # Many boards retain readable targets and every position is keyboard reachable.
         f.js('for(let i=0;i<25;i++) rows.push({...rows[0],agent:"more"+i});draw();card("B").querySelector(".board-move").click()')
         assert f.js("return panel().scrollHeight>panel().clientHeight && rect(panel().lastElementChild)[3]>=38")
-        f.input("key", "End", "Return")
+        f.input("key", "End")
+        wait(lambda: f.js("return panel().lastElementChild.hasAttribute('data-dragged') && "
+                          "panel().lastElementChild.dataset.agent==='B'"),
+             "keyboard preview moves the outlined title to the last slot")
+        f.input("key", "Return")
         wait(lambda: f.js("return calls.length"), "last slot activated via keyboard")
         assert f.js("return calls.splice(0)") == [{"op":"dashboard_move","agent":"B","before":None}]
         f.js('card("B").querySelector(".board-toggle").scrollIntoView({block:"center"})')

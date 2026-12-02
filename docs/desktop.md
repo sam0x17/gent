@@ -22,7 +22,7 @@ By default, the panel opens at 50% of the available work area’s width and 50% 
 
 Drag the top or bottom grip to change the panel’s height, the left grip to change its width, or the bottom-left corner to change both. Gent remembers the width and height you chose for each display, including after you quit or update the app. If the usable screen area shrinks, the panel fits the available space and returns to your chosen size when space permits.
 
-Click a dashboard’s title to collapse or expand that card. Drag its title to change the order. During the drag, the gallery folds all cards into labeled rows and marks where the card will land. Release to place it, or press **Escape** to cancel. Each card returns to its previous expanded or collapsed state. The compact panel and full **Dashboard** tab share the saved layout for this profile.
+Click a dashboard’s title to collapse or expand that card. Drag its title to change the order. The cards fold into labeled rows. As you drag, the outlined title moves into its proposed position and the neighboring titles shift to show the new order. Release to save that order, or press **Escape** to cancel. Each card returns to its previous expanded or collapsed state. The compact panel and full **Dashboard** tab share the saved layout for this profile.
 
 Use the pop-out button in a card’s header to open that dashboard in its own window. The adjacent fullscreen button opens that dashboard alone in fullscreen. The fullscreen button in the gallery titlebar still expands the whole gallery.
 
