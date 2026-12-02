@@ -38,6 +38,11 @@ for program in cargo rustc python3 bash zsh fish; do
 done
 python3 -c 'import sys; assert sys.version_info >= (3, 11), "Python 3.11 or newer is required"'
 
+if [[ -z ${CI:-} && ${1:-} != --run-headless ]]; then
+    exec python3 scripts/check_cache.py "$BASH" scripts/check.sh --run-headless
+fi
+
+python3 scripts/test_check_cache.py
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo clippy -p gent-protocol -p gent-crypto --lib --all-features \

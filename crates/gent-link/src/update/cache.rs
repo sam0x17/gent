@@ -6,7 +6,7 @@ use std::{
 };
 use tokio::fs;
 
-const SHARED: &str = "shared";
+pub(super) const SHARED: &str = "shared";
 
 async fn directory(path: &Path) -> Result<bool> {
     match fs::symlink_metadata(path).await {
@@ -27,11 +27,29 @@ async fn directory(path: &Path) -> Result<bool> {
 /// old cache once, then reuse it across revisions. Cargo still checks dependency
 /// versions, compiler versions, targets and flags itself.
 pub(super) async fn prepare(cache: &Path, installed: &str) -> Result<PathBuf> {
-    fs::create_dir_all(cache).await?;
+    let mounts = super::mounts::Mounts::read(
+        cache
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("missing update directory"))?,
+    )?;
+    ensure!(
+        !mounts.covers(cache),
+        "update target directory is mounted externally"
+    );
+    if !directory(cache).await? {
+        fs::create_dir(cache).await?;
+    }
     let shared = cache.join(SHARED);
+    ensure!(
+        !mounts.intersects(&shared),
+        "shared update cache contains an external mount"
+    );
     if !directory(&shared).await? {
         let legacy = cache.join(installed);
-        if crate::build_info::valid_commit(installed) && directory(&legacy).await? {
+        if crate::build_info::valid_commit(installed)
+            && !mounts.intersects(&legacy)
+            && directory(&legacy).await?
+        {
             fs::rename(legacy, &shared).await?;
         } else {
             fs::create_dir(&shared).await?;

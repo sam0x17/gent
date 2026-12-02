@@ -553,7 +553,8 @@ async fn failed_build_reports_failure_and_replaces_log_symlink_without_touching_
     assert!(
         process::build(
             tokio::process::Command::new("sh").args(["-c", "printf failure >&2; exit 1"]),
-            &log
+            &log,
+            std::process::Stdio::null(),
         )
         .await
         .is_err()
@@ -614,37 +615,12 @@ fn manual_activation_is_healthy_without_a_desktop_notification() {
 }
 
 #[tokio::test]
-async fn cache_cleanup_keeps_rollback_and_unrelated_paths_without_following_links() {
-    use std::os::unix::fs::symlink;
-    let root = tempfile::tempdir().unwrap();
-    for name in [
-        "a".repeat(40),
-        "b".repeat(40),
-        "c".repeat(40),
-        "unrelated".into(),
-    ] {
-        fs::create_dir(root.path().join(name)).unwrap();
-    }
-    let other = tempfile::tempdir().unwrap();
-    fs::write(other.path().join("keep"), b"untouched").unwrap();
-    symlink(other.path(), root.path().join("d".repeat(40))).unwrap();
-    release::prune(root.path(), &[&"a".repeat(40), &"b".repeat(40)])
-        .await
-        .unwrap();
-    assert!(root.path().join("a".repeat(40)).is_dir());
-    assert!(root.path().join("b".repeat(40)).is_dir());
-    assert!(!root.path().join("c".repeat(40)).exists());
-    assert!(root.path().join("unrelated").is_dir());
-    assert!(root.path().join("d".repeat(40)).is_symlink());
-    assert_eq!(fs::read(other.path().join("keep")).unwrap(), b"untouched");
-}
-
-#[tokio::test]
 async fn shared_cache_adopts_dependencies_and_invalidates_workspace_code_on_every_attempt() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
     let installed = "a".repeat(40);
-    let legacy = root.path().join(&installed);
+    let legacy = target.join(&installed);
     for profile in ["release", "aarch64-apple-darwin/release"] {
         let fingerprints = legacy.join(profile).join(".fingerprint");
         for package in ["gent-link-aaa", "gent-daemon-bbb", "serde-ccc"] {
@@ -668,7 +644,7 @@ async fn shared_cache_adopts_dependencies_and_invalidates_workspace_code_on_ever
         legacy.join("release/.fingerprint/gent-crypto-ddd"),
     )
     .unwrap();
-    let shared = cache::prepare(root.path(), &installed).await.unwrap();
+    let shared = cache::prepare(&target, &installed).await.unwrap();
     assert!(!legacy.exists());
     for profile in ["release", "aarch64-apple-darwin/release"] {
         let fingerprints = shared.join(profile).join(".fingerprint");
@@ -687,11 +663,10 @@ async fn shared_cache_adopts_dependencies_and_invalidates_workspace_code_on_ever
     }
     assert_eq!(fs::read(outside.path().join("keep")).unwrap(), b"untouched");
     assert_eq!(
-        cache::prepare(root.path(), &"b".repeat(40)).await.unwrap(),
+        cache::prepare(&target, &"b".repeat(40)).await.unwrap(),
         shared
     );
     assert!(!shared.join("release/.fingerprint/gent-link-aaa").exists());
-    release::prune(root.path(), &[]).await.unwrap();
     assert!(
         shared
             .join("release/.fingerprint/serde-ccc/artifact")
@@ -703,15 +678,12 @@ async fn shared_cache_adopts_dependencies_and_invalidates_workspace_code_on_ever
 async fn shared_cache_rejects_redirected_fingerprints() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
+    let target = root.path().join("target");
     let outside = tempfile::tempdir().unwrap();
-    fs::create_dir_all(root.path().join("shared/release")).unwrap();
+    fs::create_dir_all(target.join("shared/release")).unwrap();
     fs::write(outside.path().join("gent-keep"), b"untouched").unwrap();
-    symlink(
-        outside.path(),
-        root.path().join("shared/release/.fingerprint"),
-    )
-    .unwrap();
-    assert!(cache::prepare(root.path(), &"a".repeat(40)).await.is_err());
+    symlink(outside.path(), target.join("shared/release/.fingerprint")).unwrap();
+    assert!(cache::prepare(&target, &"a".repeat(40)).await.is_err());
     assert_eq!(
         fs::read(outside.path().join("gent-keep")).unwrap(),
         b"untouched"
@@ -787,4 +759,148 @@ async fn activated_revision_refreshes_managed_integrations_but_superseded_daemon
     )
     .unwrap();
     assert_eq!(installed["state"], "configured");
+}
+
+fn disable_cache(f: &Fixture) {
+    config::initialize(f.root.path(), "zero-cache").unwrap();
+    config::edit_local(f.root.path(), |c| {
+        c.extra
+            .insert("update_cache".into(), toml::from_str("max_bytes = 0")?);
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn failing_check_and_install_trim_idle_cache_but_respect_writer_and_rollback() {
+    let f = Fixture::new();
+    disable_cache(&f);
+    let directory = &f.installation.directory;
+    let shared = directory.join("target/shared");
+    let unknown = directory.join("target/release");
+    fs::create_dir_all(&shared).unwrap();
+    fs::create_dir_all(&unknown).unwrap();
+    for path in [
+        "target/.rustc_info.json",
+        "target/release/.cargo-lock",
+        "build.log",
+    ] {
+        fs::write(directory.join(path), b"keep").unwrap();
+    }
+    let lock = f.installation.lock().unwrap();
+    assert!(check(f.root.path(), &f.installation).await.is_err());
+    assert!(shared.is_dir());
+    drop(lock);
+    assert!(check(f.root.path(), &f.installation).await.is_err());
+    assert!(!shared.exists());
+    fs::create_dir(&shared).unwrap();
+    assert!(
+        apply(f.root.path(), &f.installation, Trigger::Manual)
+            .await
+            .is_err()
+    );
+    assert!(!shared.exists());
+    assert_eq!(f.installation.status().unwrap().phase, "failed");
+
+    f.publish();
+    fs::create_dir(&shared).unwrap();
+    let state = apply(f.root.path(), &f.installation, Trigger::Manual)
+        .await
+        .unwrap();
+    assert_eq!(state["state"], "awaiting_activation");
+    assert!(!shared.exists());
+    for path in [
+        "target/.rustc_info.json",
+        "target/release/.cargo-lock",
+        "build.log",
+    ] {
+        assert_eq!(fs::read(directory.join(path)).unwrap(), b"keep");
+    }
+    assert_eq!(
+        fs::read(directory.join("previous")).unwrap(),
+        b"old executable"
+    );
+    assert!(f.installation.pending().unwrap().is_some());
+    let report = f
+        .installation
+        .read::<Value>("cache-cleanup.json")
+        .unwrap()
+        .unwrap();
+    assert_eq!(report["retained_target_bytes"], 0);
+    assert!(report["error"].is_null());
+}
+
+#[tokio::test]
+async fn orphaned_cargo_protects_its_stage_and_target_until_exit() {
+    let f = Fixture::new();
+    disable_cache(&f);
+    let directory = &f.installation.directory;
+    let unmarked = directory.join("stage-abc123");
+    fs::create_dir(&unmarked).unwrap();
+    fs::set_permissions(&unmarked, fs::Permissions::from_mode(0o700)).unwrap();
+    let stage = staging::Stage::create(directory).unwrap();
+    let stage_path = stage.path.clone();
+    let shared = directory.join("target/shared");
+    fs::create_dir_all(&shared).unwrap();
+    let mut child = std::process::Command::new("sleep")
+        .arg("30")
+        .stdin(stage.cargo_stdin().unwrap())
+        .spawn()
+        .unwrap();
+    drop(stage);
+    let sweep = || {
+        retention::enforce(
+            f.root.path(),
+            &f.installation,
+            f.installation.lock().unwrap(),
+            None,
+        )
+    };
+    sweep().await;
+    let protected =
+        stage_path.is_dir() && shared.is_dir() && staging::Stage::create(directory).is_err();
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(protected);
+    sweep().await;
+    assert!(!stage_path.exists() && !shared.exists());
+    assert!(unmarked.is_dir());
+}
+
+#[tokio::test]
+async fn target_root_and_cache_symlinks_never_redirect_cleanup_or_preparation() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new();
+    disable_cache(&f);
+    let outside = tempfile::tempdir().unwrap();
+    let old = "a".repeat(40);
+    let dependency = outside.path().join("shared/release/.fingerprint/gent-test");
+    fs::create_dir_all(&dependency).unwrap();
+    fs::create_dir(outside.path().join(&old)).unwrap();
+    let target = f.installation.directory.join("target");
+    let sweep = || {
+        retention::enforce(
+            f.root.path(),
+            &f.installation,
+            f.installation.lock().unwrap(),
+            None,
+        )
+    };
+    symlink(outside.path(), &target).unwrap();
+    sweep().await;
+    assert!(cache::prepare(&target, &old).await.is_err());
+    assert!(target.is_symlink());
+    assert!(dependency.is_dir() && outside.path().join(&old).is_dir());
+    fs::remove_file(&target).unwrap();
+    fs::create_dir(&target).unwrap();
+    symlink(outside.path(), target.join("shared")).unwrap();
+    symlink(outside.path(), target.join(&old)).unwrap();
+    sweep().await;
+    assert!(target.join("shared").is_symlink() && target.join(&old).is_symlink());
+    assert!(dependency.is_dir());
+
+    fs::rename(&f.installation.directory, f.root.path().join("original")).unwrap();
+    symlink(outside.path(), &f.installation.directory).unwrap();
+    assert!(f.installation.try_lock().is_err());
+    assert!(!outside.path().join("update.lock").exists());
 }

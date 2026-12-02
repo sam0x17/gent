@@ -35,6 +35,7 @@ pub(crate) fn parse(text: &str) -> Result<config::Config> {
     // of failure, leaving the original text in its private draft.
     let value: config::Config = toml::from_str(text)
         .map_err(|_| anyhow::anyhow!("configuration has invalid TOML or field types"))?;
+    value.update_cache_bytes()?;
     value.validate().map_err(|_| {
         anyhow::anyhow!("configuration has invalid identity, routing, labels or policy")
     })?;

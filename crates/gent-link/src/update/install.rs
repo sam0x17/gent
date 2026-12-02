@@ -219,6 +219,8 @@ impl Installation {
     }
 
     pub fn try_lock(&self) -> Result<Option<UpdateLock>> {
+        // A running daemon can outlive the directory it discovered at startup.
+        config::private_dir(&self.directory)?;
         match config::state_lock(&self.directory, "update.lock") {
             Err(error)
                 if error

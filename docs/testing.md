@@ -18,6 +18,7 @@ The script stops on failure and runs:
 
 | Check | Coverage |
 | --- | --- |
+| Check cache regression tests | Size limits, failed builds, concurrent checks, active Cargo locks, caller overrides and preservation of binaries and receipts. Linux also exercises a bind mount when user namespaces are available. |
 | `cargo fmt --all -- --check` | Formatting across the four client crates. |
 | `cargo clippy --workspace --all-targets --locked -- -D warnings` | Native library, binary, test and example targets. |
 | Wasm Clippy with all features | Protocol and crypto libraries, independent of the private service repository. |
@@ -32,6 +33,31 @@ The script stops on failure and runs:
 Rust commands keep `Cargo.lock` fixed. The smoke checks use disposable state and foreground processes; they need no accounts, model credentials or installed provider CLIs. They do not install a real OS service. Tests execute temporary fixtures, so `/tmp` and any custom `TMPDIR` must permit execution. The driver uses Cargo metadata to find the binary, so `CARGO_TARGET_DIR` is supported.
 
 Four tests that require local account/relay Workers remain explicitly ignored in the default suite. Run those through the service fixtures in the private parent. Default CI also does not establish native systemd/launchd lifecycle, real provider behavior, hosted OAuth, remote storage, GUI/mobile support or release installation. Those have separate acceptance checks.
+
+## Local build storage
+
+The local headless `scripts/check.sh` keeps up to **8 GiB** of reusable Cargo
+intermediates under `target/.gent-check-cache`. This includes native and Wasm
+build output. Cargo still publishes the CLI at `target/debug/gent`. An ordinary
+`cargo clean` removes the managed cache along with the rest of `target`.
+
+Set `GENT_CHECK_CACHE_MIB` for a different retained size. For example,
+`GENT_CHECK_CACHE_MIB=4096 scripts/check.sh` keeps a 4 GiB budget. Use `0` to
+discard check intermediates after each run, or `off` to use Cargo's ordinary
+directory layout. A build can exceed the budget while running. Before and after
+each check, including a failed check, the driver measures allocated disk space.
+If over budget it clears the idle Cargo intermediate directories together.
+Lock files and cache metadata stay in place. Active checks, busy Cargo build
+locks and mounted subtrees defer cleanup. After an interruption the next
+headless check retries the size check.
+
+CI and the desktop check use their existing build locations. Explicit target
+or build directory environment overrides and Cargo configurations that select
+another directory are exempt. Ordinary `cargo build` and `cargo test` in the
+client workspace use line-table debug info and disable incremental compilation
+by default. They have no size limit. For full local variable debugging, set
+`CARGO_PROFILE_DEV_DEBUG=2` or `CARGO_PROFILE_TEST_DEBUG=2`. Cargo's built-in
+automatic cleanup covers downloaded registry and Git data. [Cargo cache configuration](https://doc.rust-lang.org/cargo/reference/config.html#global-caches)
 
 ## Goal recovery
 
@@ -102,7 +128,12 @@ in an isolated installation and uses two persistent MCP clients. It checks
 unchanged/disabled versions, build failure, disabling during compilation,
 moving the stable tag during a build, atomic activation, image/message/reply
 continuity, startup rollback, explicit retry and notification eligibility.
-It also changes daemon code between revisions to check dependency rebuilding.
+The fixture puts its Cargo home, Git checkouts, installation and target
+directories inside a temporary subdirectory of `--cache`. It reuses the
+existing Cargo registry when available. The Gent home lives under `/tmp` to
+keep its Unix socket path short. The proof checks third-party dependency reuse
+while changing daemon code between revisions, then verifies zero retention
+after a Cargo failure.
 
 The `test-updates` feature permits only a local `file:///` release repository
 and an isolated installation root. Production builds reject these candidates.

@@ -4,10 +4,13 @@ mod coordination;
 mod install;
 pub(crate) use install::inspect as installed_build;
 mod integrations;
+mod mounts;
 mod notification;
 mod priority;
 mod process;
 mod release;
+mod retention;
+mod staging;
 mod status;
 mod workflow;
 use workflow::{Trigger, apply};
@@ -56,6 +59,10 @@ fn eligible(build: &Build) -> bool {
 }
 
 async fn check(home: &Path, installation: &Installation) -> Result<Value> {
+    // A check still resolves the release while a different process builds.
+    if let Some(lock) = installation.try_lock()? {
+        retention::enforce(home, installation, lock, None).await;
+    }
     compare_release(home, install::version(&installation.binary).await?).await
 }
 

@@ -22,18 +22,26 @@ pub(super) async fn apply(
     installation: &Installation,
     trigger: Trigger,
 ) -> Result<Value> {
-    let Some(_lock) =
-        super::coordination::acquire(installation, trigger != Trigger::Manual).await?
+    let Some(lock) = super::coordination::acquire(installation, trigger != Trigger::Manual).await?
     else {
         return Ok(json!({"state":"already_running"}));
     };
     let mut status = installation.status()?;
-    let result = run(home, installation, trigger, &mut status).await;
+    let mut built_revisions = None;
+    let result = run(
+        home,
+        installation,
+        trigger,
+        &mut status,
+        &mut built_revisions,
+    )
+    .await;
     if let Err(error) = &result {
         status.phase = "failed".into();
         status.error = Some(error.to_string());
         let _ = installation.write("status.json", &status);
     }
+    super::retention::enforce(home, installation, lock, built_revisions).await;
     result
 }
 
@@ -42,6 +50,7 @@ async fn run(
     installation: &Installation,
     trigger: Trigger,
     status: &mut Status,
+    built_revisions: &mut Option<[String; 2]>,
 ) -> Result<Value> {
     if let Some(pending) = installation.pending()? {
         let same_home = pending.home == home.canonicalize()?;
@@ -148,16 +157,14 @@ async fn run(
     status.phase = "building".into();
     status.error = None;
     installation.write("status.json", &status)?;
-    let stage = tempfile::Builder::new()
-        .prefix("stage-")
-        .tempdir_in(&installation.directory)?;
+    let stage = super::staging::Stage::create(&installation.directory)?;
     let progress = crate::ui::Progress::start(&format!(
         "Building {} release; daemon remains available",
         channel.channel
     ));
     let candidate = release::stage(
         &release,
-        stage.path(),
+        &stage,
         &installation.directory.join("target"),
         &installed.commit,
         &installation.directory.join("build.log"),
@@ -190,14 +197,7 @@ async fn run(
             "stable candidate does not confirm the selected release channel"
         );
     }
-    if let Err(error) = release::prune(
-        &installation.directory.join("target"),
-        &[&installed.commit, &blessed],
-    )
-    .await
-    {
-        eprintln!("Gent update cache cleanup pending: {error}");
-    }
+    *built_revisions = Some([installed.commit.clone(), blessed.clone()]);
     ensure!(
         channel.resolve().await?.resolution == *resolution,
         "{} changed during the build; retry for the current release",

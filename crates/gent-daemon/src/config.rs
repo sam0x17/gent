@@ -31,6 +31,15 @@ impl Default for Updates {
     }
 }
 
+// Keep this separate from Updates: older binaries reject new fields there.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct UpdateCache {
+    max_bytes: u64,
+}
+
+pub const DEFAULT_UPDATE_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeConfig {
     pub id: String,
@@ -353,7 +362,7 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
         }
         // Update preferences are node-local and direct TOML edits take effect
         // without config apply. Never replace them with a stale projection.
-        for name in ["updates", "discovery", "transport"] {
+        for name in ["updates", "update_cache", "discovery", "transport"] {
             match previous.extra.get(name) {
                 Some(value) => {
                     next.extra.insert(name.into(), value.clone());
@@ -411,6 +420,16 @@ impl Config {
             .map(|v| v.try_into().context("invalid update settings"))
             .transpose()
             .map(|v| v.unwrap_or_default())
+    }
+
+    pub fn update_cache_bytes(&self) -> Result<u64> {
+        let Some(value) = self.extra.get("update_cache") else {
+            return Ok(DEFAULT_UPDATE_CACHE_BYTES);
+        };
+        let settings: UpdateCache = value.clone().try_into().map_err(|_| {
+            anyhow::anyhow!("update_cache requires max_bytes as a nonnegative integer in bytes")
+        })?;
+        Ok(settings.max_bytes)
     }
 
     pub fn set_updates(&mut self, updates: Updates) -> Result<()> {
@@ -590,6 +609,7 @@ impl Config {
     /// edit. Live policy authority comes from the verified daemon database.
     pub fn validate_local(&self) -> Result<()> {
         self.updates()?;
+        self.update_cache_bytes()?;
         self.discovery()?;
         self.transport()?;
         ensure!(

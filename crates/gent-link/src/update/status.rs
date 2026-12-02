@@ -47,12 +47,16 @@ pub(super) async fn report(home: &Path, installation: &Installation) -> Result<V
     let pending = installation.pending()?;
     let applied = installation.applied_channel(home);
     let resolution = installation.read::<super::release::Resolution>("last-resolution.json");
+    let cleanup = installation.read::<Value>("cache-cleanup.json");
+    let settings = config::load(home)?;
     Ok(with_channel(
         home,
         json!({
             "applied_channel":applied.as_ref().ok(),
             "applied_channel_error":applied.as_ref().err().map(|_| "cannot read the applied release channel"),
-            "enabled":config::load(home)?.updates()?.enabled,
+            "enabled":settings.updates()?.enabled,
+            "cache_max_bytes":settings.update_cache_bytes()?,
+            "last_cache_cleanup":cleanup.unwrap_or_else(|_| Some(json!({"error":"cannot read the last cache cleanup"}))),
             "check_interval_seconds":300,
             "cli":build_info::current(),
             "running":running,

@@ -18,11 +18,8 @@ impl Drop for Running {
     }
 }
 
-pub(super) fn unattended(command: &mut Command) {
-    command
-        .stdin(Stdio::null())
-        .kill_on_drop(true)
-        .process_group(0);
+pub(super) fn unattended(command: &mut Command, stdin: Stdio) {
+    command.stdin(stdin).kill_on_drop(true).process_group(0);
     command.env("GIT_TERMINAL_PROMPT", "0");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() {
         command.env(
@@ -37,7 +34,7 @@ pub(super) async fn capture(
     limit: usize,
     timeout: Duration,
 ) -> Result<Vec<u8>> {
-    unattended(command);
+    unattended(command, Stdio::null());
     command.stdout(Stdio::piped()).stderr(Stdio::null());
     let mut process = Running(command.spawn().context("cannot start update subprocess")?);
     tokio::time::timeout(timeout, async {
@@ -64,9 +61,9 @@ pub(super) async fn capture(
     .context("update subprocess timed out")?
 }
 
-pub(super) async fn build(command: &mut Command, log: &Path) -> Result<()> {
+pub(super) async fn build(command: &mut Command, log: &Path, stdin: Stdio) -> Result<()> {
     use tokio::io::AsyncWriteExt;
-    unattended(command);
+    unattended(command, stdin);
     command.stdout(Stdio::null()).stderr(Stdio::piped());
     // Replace the log through a private temporary file; never follow an old
     // log symlink or truncate an inode another path may share.

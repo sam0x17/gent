@@ -48,3 +48,8 @@ zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
+
+# The test profile inherits these development defaults.
+[profile.dev]
+debug = "line-tables-only"
+incremental = false

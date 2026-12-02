@@ -32,9 +32,14 @@ def main():
     )
     args = parser.parse_args()
     os.umask(0o077)
-    with tempfile.TemporaryDirectory(prefix="gent-upd-") as directory:
+    args.cache.mkdir(parents=True, exist_ok=True)
+    with (
+        # Unix-domain sockets have a small absolute path limit on Linux and macOS.
+        tempfile.TemporaryDirectory(prefix="gent-upd-", dir="/tmp") as directory,
+        tempfile.TemporaryDirectory(prefix="gent-cargo-", dir=args.cache.resolve()) as cargo_dir,
+    ):
         root = Path(directory).resolve()
-        repo, install, home = root / "repo", root / "cargo", root / "node"
+        repo, install, home = root / "repo", Path(cargo_dir), root / "node"
         repo.mkdir()
         source = args.source.resolve()
         files = subprocess.check_output(
@@ -94,6 +99,14 @@ def main():
         broken = git("rev-parse", "HEAD")
         git("tag", "-a", "stable", a, "-m", "Annotated stable fixture")
         git("tag", "beta", b)  # Must never satisfy the beta branch lookup.
+        updates = install / ".gent-updates"
+        target = updates / "target"
+        target.mkdir(parents=True)
+        # Cargo clones each file:// repository under CARGO_HOME/git. Give it a
+        # disposable home, sharing only downloaded registry dependencies.
+        registry = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry"
+        if registry.is_dir():
+            (install / "registry").symlink_to(registry.resolve(), target_is_directory=True)
         env = dict(
             os.environ,
             GENT_TEST_UPDATE_ROOT=str(install),
@@ -101,27 +114,34 @@ def main():
             GENT_TEST_UPDATE_INTERVAL="2",
             GENT_TEST_UPDATE_FAIL_COMMIT=c,
             GENT_TEST_UPDATE_NOTIFICATIONS=str(root / "notifications"),
-            CARGO_TARGET_DIR=str(args.cache.resolve() / a),
+            CARGO_TARGET_DIR=str(target / a),
+            CARGO_BUILD_BUILD_DIR=str(target / a),
             CARGO_BUILD_JOBS="4",
+            CARGO_HOME=str(install),
+            CARGO_CACHE_AUTO_CLEAN_FREQUENCY="never",
             CARGO_NET_GIT_FETCH_WITH_CLI="true",
         )
         # MCP helper processes inherit these test-only variables too.
         os.environ.update(env)
-        updates = install / ".gent-updates"
-        updates.mkdir(parents=True)
-        (updates / "target").symlink_to(args.cache.resolve(), target_is_directory=True)
         binary = install / "bin/gent"
         base = [str(binary), "--home", str(home)]
 
         def cli(*argv, check=True):
-            return subprocess.run(
+            started = time.monotonic()
+            result = subprocess.run(
                 base + ["--json", *argv],
                 env=env,
-                check=check,
                 capture_output=True,
                 text=True,
                 timeout=600 if argv[:2] == ("update", "install") else 60,
             )
+            if check and result.returncode:
+                raise AssertionError(
+                    f"gent {' '.join(argv)} exited {result.returncode} after "
+                    f"{time.monotonic() - started:.1f}s\n"
+                    f"stdout: {result.stdout[-2000:]}\nstderr: {result.stderr[-3000:]}"
+                )
+            return result
 
         def status():
             path = updates / "status.json"
@@ -196,7 +216,7 @@ def main():
         try:
             with (root / "initial-build.log").open("w") as log:
                 if args.seed_cache:
-                    shutil.copytree(args.seed_cache.resolve(), args.cache.resolve() / a)
+                    shutil.copytree(args.seed_cache.resolve(), target / a)
                     subprocess.run(
                         [
                             "cargo", "clean", "--manifest-path", str(repo / "Cargo.toml"),
@@ -234,6 +254,16 @@ def main():
                     f"Initial fixture build: {time.monotonic() - initial_started:.1f}s",
                     flush=True,
                 )
+            # This bootstrap deliberately retains Cargo's target to seed the
+            # legacy cache. On one filesystem Cargo can leave bin/gent linked
+            # to a build artifact, unlike a normal disposable install target.
+            links = binary.stat().st_nlink
+            if links > 1:
+                detached = binary.with_name("gent-detached")
+                shutil.copy2(binary, detached)
+                detached.replace(binary)
+                print(f"Detached bootstrap executable ({links} links)", flush=True)
+            assert binary.stat().st_nlink == 1
             assert revision() == a
             initial_build = json.loads(cli("version").stdout)
             assert initial_build["dirty"] is False
@@ -249,9 +279,12 @@ def main():
                     if not path.name.startswith("libgent_")
                 }
 
-            dependencies = dependency_artifacts(args.cache.resolve() / a)
+            dependencies = dependency_artifacts(target / a)
             assert dependencies, "initial release did not populate the dependency cache"
             cli("cluster", "new", "update-proof", "--local")
+            # Keep dependency-reuse assertions independent of release artifact size.
+            with (home / "config.toml").open("a") as settings:
+                settings.write("\n[update_cache]\nmax_bytes = 1099511627776\n")
             cli("update", "disable")
             with (root / "daemon.log").open("w") as log:
                 daemon = subprocess.Popen(
@@ -404,8 +437,8 @@ def main():
                 "Gent updater proof B daemon listening"
                 in (root / "daemon.log").read_text()
             )
-            assert not (args.cache.resolve() / a).exists(), "legacy cache was not adopted"
-            assert dependency_artifacts(args.cache.resolve() / "shared") == dependencies, (
+            assert not (target / a).exists(), "legacy cache was not adopted"
+            assert dependency_artifacts(target / "shared") == dependencies, (
                 "third-party dependencies were rebuilt between revisions"
             )
             for line in (updates / "build.log").read_text().splitlines():
@@ -559,6 +592,21 @@ def main():
                 "activate manually installed beta SHA already on disk",
             )
             print("PASS matching disk SHA still activates a different loaded daemon", flush=True)
+
+            # Let the manual failure own the next cleanup. The fixture daemon's
+            # two-second timer could otherwise discard the warm cache first.
+            daemon.terminate()
+            daemon.wait(timeout=15)
+            daemon = None
+            beta(broken)
+            settings = home / "config.toml"
+            settings.write_text(settings.read_text().replace("max_bytes = 1099511627776", "max_bytes = 0"))
+            assert json.loads(cli("update", "status").stdout)["cache_max_bytes"] == 0
+            assert cli("update", "install", check=False).returncode != 0
+            assert "cargo install failed" in status()["error"]
+            assert not (target / "shared").exists()
+            assert revision() == a and (updates / "previous").is_file()
+            print("PASS failed Cargo build enforces zero retention and preserves rollback", flush=True)
         finally:
             for client in clients:
                 client.close()

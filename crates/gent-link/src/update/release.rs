@@ -214,7 +214,7 @@ fn cargo() -> Result<PathBuf> {
 
 pub(super) async fn stage(
     release: &Release,
-    root: &Path,
+    stage: &super::staging::Stage,
     cache: &Path,
     installed: &str,
     log: &Path,
@@ -238,7 +238,7 @@ pub(super) async fn stage(
             "--force",
             "--root",
         ])
-        .arg(root)
+        .arg(&stage.path)
         .arg("gent-link")
         .env("CARGO_TARGET_DIR", &target)
         // Keep intermediates beside artifacts so cache invalidation also works
@@ -257,27 +257,8 @@ pub(super) async fn stage(
     }
     #[cfg(feature = "test-updates")]
     command.args(["--features", "test-updates"]);
-    super::process::build(&mut command, log).await?;
-    super::install::snapshot_artifact(&root.join("bin/gent"))
-}
-
-/// Retain the current release and its rollback cache. Only SHA-named directories
-/// created by this backend are eligible; unrelated files and links are kept.
-pub(super) async fn prune(cache: &Path, keep: &[&str]) -> Result<()> {
-    let mut entries = tokio::fs::read_dir(cache).await?;
-    while let Some(entry) = entries.next_entry().await? {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if crate::build_info::valid_commit(name)
-            && !keep.contains(&name)
-            && entry.file_type().await?.is_dir()
-        {
-            tokio::fs::remove_dir_all(entry.path()).await?;
-        }
-    }
-    Ok(())
+    super::process::build(&mut command, log, stage.cargo_stdin()?).await?;
+    super::install::snapshot_artifact(&stage.path.join("bin/gent"))
 }
 
 #[cfg(test)]

@@ -65,9 +65,28 @@ Existing chat hosts and MCP processes stay open. Claude's native module can relo
 
 A failed startup before authenticated readiness restores the previous binary. Gent also recovers interrupted publication and startup records. Automatic checks suppress the failed commit on either channel until a check resolves a different commit. Use `gent update install` to retry the selected revision explicitly. Future releases must preserve backward compatibility of stored state for this binary rollback to remain usable.
 
-Update state, the saved binary, compilation cache and bounded build log live in `CARGO_HOME/.gent-updates/`. After a successful build, cache cleanup keeps the shared dependency cache and removes obsolete caches left by older updater versions. The executable's embedded metadata is authoritative. Cargo's installation inventory can continue to show the original manually installed revision after an automatic replacement; use `gent version` for the running command and `gent update status` for activation state.
+Update state, the saved binary, compilation cache and bounded build log live in `CARGO_HOME/.gent-updates/`. The executable's embedded metadata is authoritative. Cargo's installation inventory can continue to show the original manually installed revision after an automatic replacement; use `gent version` for the running command and `gent update status` for activation state.
 
 The Git discovery/build backend is separate from publication and activation so a future crates.io backend can reuse the same installation procedure.
+
+## Build cache budget
+
+Gent retains up to 4 GiB (4294967296 bytes) of rebuildable targets by default. To change the budget, run `gent config edit` on the node and add this top-level table to its `config.toml`. This example disables cache retention.
+
+```toml
+[update_cache]
+max_bytes = 0
+```
+
+Use a nonnegative TOML integer in bytes. Remove the table to restore the default. The separate table lets an older binary read the configuration after a rollback. Update enable/disable commands preserve the budget. When several Gent homes use one Cargo installation, the home performing the check supplies the budget for that installation.
+
+Run `gent update check` to apply the setting without installing a release. Cleanup takes the installation writer lock. A check that encounters an active writer skips cleanup. Gent also enforces the budget after scheduled checks and after successful or failed build attempts. The build can use more space while Cargo is running. Status requests and the ten-second channel poll use saved state.
+
+The budget covers whole directories under `CARGO_HOME/.gent-updates/target/` named `shared` or a lowercase 40-character Git commit. After a verified build Gent removes obsolete revision caches, keeping the installed and selected revisions eligible for reuse. Within the budget it prefers the shared cache, then legacy caches by newest directory modification time. A cache that cannot fit is removed as a unit. With a zero budget the next build starts with a fresh target.
+
+`gent update status --json` reports the configured `cache_max_bytes` and the last cleanup's `finished_at`, `retained_target_bytes` and `error` in `last_cache_cleanup`. The byte count sums allocated filesystem blocks across retained targets, counting each hard-linked inode once. A cleanup failure leaves the count unavailable. Gent preserves the installed and rollback executables, state, locks, build log and user data. These are outside the budget.
+
+The original updater selected `target/<commit>` and the shared-cache updater selected `target/shared`. A plain `target/release`, its Cargo locks, and a top-level `target/.rustc_info.json` have no reliable updater provenance. Cleanup excludes those paths and other unclassified entries from both measurement and eviction. It skips symlinked target roots and Linux mountpoints inside managed trees, including same-device bind mounts. An interrupted build's marked staging directory can be removed after Cargo exits. Older unmarked staging directories are preserved.
 
 ## Desktop notifications
 

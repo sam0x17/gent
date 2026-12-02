@@ -137,3 +137,41 @@ fn portable_web_downgrade_fence_survives_stale_projection() {
             .unwrap()
     );
 }
+
+#[test]
+fn update_cache_budget_validates_and_survives_old_style_toggles_and_projection() {
+    let root = private_tempdir();
+    let initial = config::initialize(root.path(), "retention").unwrap();
+    assert_eq!(initial.update_cache_bytes().unwrap(), 4 << 30);
+    for malformed in [
+        "max_bytes = -1",
+        "max_bytes = 1.5",
+        "max_bytes = '4 GiB'",
+        "max_byte = 0",
+        "max_bytes = 0\nunknown = 1",
+        "",
+    ] {
+        let result = config::edit_local(root.path(), |c| {
+            c.extra
+                .insert("update_cache".into(), toml::from_str(malformed)?);
+            Ok(())
+        });
+        assert!(result.unwrap_err().to_string().contains("max_bytes"));
+    }
+    config::edit_local(root.path(), |c| {
+        c.extra
+            .insert("update_cache".into(), toml::from_str("max_bytes = 0")?);
+        Ok(())
+    })
+    .unwrap();
+    config::edit_local(root.path(), |c| {
+        c.set_updates(config::Updates { enabled: false })
+    })
+    .unwrap();
+    config::save(root.path(), &initial).unwrap();
+    let saved = config::load(root.path()).unwrap();
+    assert_eq!(saved.update_cache_bytes().unwrap(), 0);
+    assert!(!saved.updates().unwrap().enabled);
+    assert_eq!(saved.version, initial.version);
+    assert_eq!(saved.extra["updates"].as_table().unwrap().len(), 1);
+}
