@@ -41,7 +41,8 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-bar button:enabled:hover { color: var(--text) }
 .board-bar button svg { width: 15px; height: 15px }
 .board-bar .board-hide { font-size: 17px; line-height: 1; font-weight: 400 }
-.board-card[data-agent] .board-bar:has(.board-toggle) { cursor: pointer; touch-action: none; user-select: none }
+.board-card[data-agent] .board-bar:has(.board-toggle) { cursor: pointer; touch-action: none }
+.board-bar:has(.board-toggle), .board-order-panel { -webkit-user-select: none; user-select: none }
 .board-tools { display: flex; align-items: center; flex: none; gap: 1px }
 .board-heading h2 { min-width: 0; max-width: 100% }
 .board-bar .board-toggle {
@@ -64,7 +65,7 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .board-order-panel {
   position: fixed; z-index: 20; display: flex; flex-direction: column; overflow-y: auto;
   overscroll-behavior: contain; padding: 3px; gap: 4px; background: var(--bg);
-  user-select: none; touch-action: pan-y;
+  touch-action: pan-y;
 }
 .board-order-slot {
   display: flex; align-items: center; gap: 8px; flex: 1 0 38px; min-height: 38px; min-width: 0;

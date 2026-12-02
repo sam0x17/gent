@@ -166,8 +166,13 @@ window.gentDashboardOrder = (list, move, announce) => {
     const bar = event.target.closest(".board-bar");
     const node = bar?.closest(".board-card");
     const control = event.target.closest("button");
-    if (!node?.dataset.agent || cards().length < 2 || event.button !== 0 || !event.isPrimary ||
+    if (!node?.dataset.agent || event.button !== 0 || !event.isPrimary ||
         (control && !control.matches(".board-move, .board-toggle"))) return;
+    // Stop WebKit's native selection before the first movement, then give the
+    // pressed control the focus it would normally receive from the mouse.
+    event.preventDefault();
+    (control || bar.querySelector(".board-toggle")).focus({preventScroll:true});
+    if (cards().length < 2) return;
     close();
     const capture = control || bar;
     gesture = {id:event.pointerId, card:node, startX:event.clientX, startY:event.clientY};

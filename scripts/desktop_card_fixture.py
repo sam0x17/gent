@@ -131,18 +131,28 @@ def main():
         # click a shell control outside the gallery, as in the windowed tray.
         frame = 'card("B").querySelector("iframe")'
         assert f.js('return document.elementFromPoint(...point('+frame+')) === '+frame)
-        for control in (".board-move", ".board-toggle"):
-            f.drag(f'card("A").querySelector("{control}")')
+        for control in (".board-move", ".board-toggle", ".board-publisher", ".board-updated"):
+            f.mouse(f'card("A").querySelector("{control}")')
+            f.input("mousedown", "1", "mousemove_relative", "--", "5", "0")
+            assert f.js("return !panel() && getSelection().isCollapsed"), control
+            f.input("mousemove_relative", "--", "4", "0")
+            wait(lambda: f.js("return !!panel()"), "drag crossed the threshold")
             f.mouse(frame)
+            assert f.js("return getSelection().isCollapsed"), control
             if control == ".board-move":
                 f.input("key", "Escape")
             else:
                 f.js('dispatchEvent(new CustomEvent("gent-message",{detail:{dashboard_reorder_cancel:true}}))')
             wait(lambda: f.js("return !panel()"), "Escape cancelled the held drag")
             f.input("mouseup", "1")
+            assert f.js("return getSelection().isCollapsed"), control
             f.click_toolbar()
             assert f.js("return !panel() && !calls.length")
             assert f.js("return tracking.splice(0)") == [True, False]
+        f.mouse('card("A").querySelector(".board-toggle")')
+        f.input("click", "1")
+        wait(lambda: f.js("return calls.length"), "clicking the title still toggles the card")
+        assert f.js("return calls.splice(0)") == [{"op":"dashboard_collapse","agent":"A","collapsed":False}]
         f.drag()
         geom = f.js("""return {panel:rect(panel()),clip:rect(clip),bay:rect(bay()),
           slots:[...panel().children].map(n=>rect(n))}""")
@@ -186,6 +196,7 @@ def main():
         f.input("mouseup", "1")
         wait(lambda: f.js("return calls.length"), "pointer drop request")
         assert f.js("return calls.splice(0)") == [{"op":"dashboard_move","agent":"B","before":None}]
+        assert f.js("return getSelection().isCollapsed")
         assert f.js("return [issued,released]") == [frames, []]
 
         # The supervisor decides the order. Focus follows the same card.
