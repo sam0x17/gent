@@ -26,6 +26,8 @@ Click a dashboard’s title to collapse or expand that card. Drag its title to c
 
 Use the pop-out button in a card’s header to open that dashboard in its own window. The adjacent fullscreen button opens that dashboard alone in fullscreen. The fullscreen button in the gallery titlebar still expands the whole gallery.
 
+In the fullscreen gallery, use **Grid** to choose columns × rows. **2 × N** (the default) and **3 × N** add rows as you scroll. Choose **2 × 2** or **2 × 3** for pages of two or three rows, then use the arrows beside the picker to change pages. Each card grows to fit its content. Use the width selector in its header to span more columns. A narrow display fits as many columns as it can, and widening the window restores the chosen layout. The full and compact galleries share these preferences on this Desktop profile.
+
 In the compact panel header, the gear opens the full Gent Desktop window, and **×** closes the panel. Outside fullscreen, you can also dismiss the panel by clicking outside it or pressing **Escape**.
 
 **Dashboard** shows the web pages your chats publish. The circular arrow beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.

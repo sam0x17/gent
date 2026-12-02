@@ -1,8 +1,8 @@
-//! Desktop owns card visibility, order and collapse. The daemon owns the boards and revisions.
+//! Desktop owns gallery preferences. The daemon owns the boards and revisions.
 use super::super::charts;
 use crate::owner;
 use anyhow::{Context, Result, ensure};
-use arrangement::{Arrangement, Edit};
+use arrangement::{Arrangement, Edit, GridSize};
 use gent_protocol::OwnerOp;
 use preferences::{Hidden, Label};
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,8 @@ pub(super) enum Request {
     DashboardHide { agent: String },
     DashboardRestore { agent: String },
     DashboardCollapse(Collapse),
+    DashboardGrid(GridSize),
+    DashboardGridSpan { agent: String, span: u8 },
     DashboardMove(Move),
     DashboardClick(Click),
     DashboardRefresh(Revision),
@@ -73,6 +75,10 @@ pub(super) enum TrayRequest {
     Hide { agent: String },
     #[serde(rename = "tray_dashboard_collapse")]
     Collapse(Collapse),
+    #[serde(rename = "tray_dashboard_grid")]
+    Grid(GridSize),
+    #[serde(rename = "tray_dashboard_grid_span")]
+    GridSpan { agent: String, span: u8 },
     #[serde(rename = "tray_dashboard_move")]
     Move(Move),
     #[serde(rename = "tray_dashboard_refresh")]
@@ -100,6 +106,8 @@ impl TrayRequest {
             Self::Read(layout) => Request::Dashboard(layout),
             Self::Hide { agent } => Request::DashboardHide { agent },
             Self::Collapse(value) => Request::DashboardCollapse(value),
+            Self::Grid(size) => Request::DashboardGrid(size),
+            Self::GridSpan { agent, span } => Request::DashboardGridSpan { agent, span },
             Self::Move(value) => Request::DashboardMove(value),
             Self::Refresh(board) => Request::DashboardRefresh(board),
             Self::Click(click) => Request::DashboardClick(click),
@@ -194,7 +202,9 @@ impl View {
                 row.decorate(&self.layout, width);
             }
         }
-        json!({"rows":rows,"hidden":self.labels()})
+        let mut frame = json!({"rows":rows,"hidden":self.labels()});
+        self.arrangement.grid_size().add_to(&mut frame);
+        frame
     }
 
     fn labels(&self) -> Vec<Value> {
@@ -238,14 +248,8 @@ impl View {
         Ok(self.render())
     }
 
-    fn arrange(&mut self, agent: &str, edit: Edit) -> Result<Value> {
-        let latest = Arrangement::edit(
-            &self.file,
-            &self.rows,
-            &self.hidden,
-            publisher(agent)?,
-            edit,
-        )?;
+    fn arrange(&mut self, edit: Edit) -> Result<Value> {
+        let latest = Arrangement::edit(&self.file, &self.rows, &self.hidden, edit)?;
         self.set_arrangement(latest);
         Ok(self.render())
     }
@@ -332,16 +336,28 @@ impl Page {
             Request::DashboardRestore { agent } => {
                 self.view_mut().and_then(|v| v.restore(publisher(&agent)?))
             }
-            Request::DashboardCollapse(Collapse { agent, collapsed }) => self
-                .view_mut()
-                .and_then(|v| v.arrange(&agent, Edit::Collapse(collapsed))),
+            Request::DashboardCollapse(Collapse { agent, collapsed }) => {
+                self.view_mut().and_then(|v| {
+                    v.arrange(Edit::Collapse {
+                        agent: publisher(&agent)?,
+                        collapsed,
+                    })
+                })
+            }
             Request::DashboardMove(Move { agent, before }) => self.view_mut().and_then(|v| {
-                v.arrange(
-                    &agent,
-                    Edit::Move {
-                        before: before.as_deref().map(publisher).transpose()?,
-                    },
-                )
+                v.arrange(Edit::Move {
+                    agent: publisher(&agent)?,
+                    before: before.as_deref().map(publisher).transpose()?,
+                })
+            }),
+            Request::DashboardGrid(size) => {
+                self.view_mut().and_then(|v| v.arrange(Edit::Grid(size)))
+            }
+            Request::DashboardGridSpan { agent, span } => self.view_mut().and_then(|v| {
+                v.arrange(Edit::Span {
+                    agent: publisher(&agent)?,
+                    span,
+                })
             }),
             Request::DashboardClick(Click {
                 agent,
@@ -380,9 +396,9 @@ impl Page {
             }
             if removed {
                 // An unavailable daemon cannot confirm continued access to the file.
-                let native = view.render();
-                reply["rows"] = native["rows"].clone();
-                reply["hidden"] = native["hidden"].clone();
+                if let Value::Object(frame) = view.render() {
+                    reply.as_object_mut().unwrap().extend(frame);
+                }
             }
         }
         if switched && reply.get("rows").is_none() {
@@ -429,6 +445,16 @@ impl Page {
         (current.as_deref() != Some(file)).then(|| self.clear(current.is_none(), example_layout))
     }
 
+    pub(super) fn add_grid_if_missing(&self, reply: &mut Value) {
+        if reply.get("rows").is_some() && reply.get("grid_columns").is_none() {
+            self.view
+                .as_ref()
+                .map(|v| v.arrangement.grid_size())
+                .unwrap_or_default()
+                .add_to(reply);
+        }
+    }
+
     fn view_mut(&mut self) -> Result<&mut View> {
         self.view.as_mut().context("Refresh the dashboard first.")
     }
@@ -438,6 +464,7 @@ impl Page {
         let unchanged = self.fresh
             && self.view.as_ref().is_some_and(|v| {
                 v.layout == next.layout
+                    && v.arrangement.grid_size() == next.arrangement.grid_size()
                     && v.hidden == next.hidden
                     && v.rows.is_empty() == next.rows.is_empty()
                     && v.visible().eq(next.visible())
@@ -471,7 +498,8 @@ impl Page {
         // On first open the daemon can be offline. The user can still restore
         // retained labels, and the next complete refresh supplies the live rows.
         let view = View::new(file, layout, Vec::new())?;
-        let reply = json!({"hidden":view.labels(),"error":error.to_string()});
+        let mut reply = json!({"hidden":view.labels(),"error":error.to_string()});
+        view.arrangement.grid_size().add_to(&mut reply);
         self.view = Some(view);
         Ok(reply)
     }

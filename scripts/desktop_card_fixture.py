@@ -5,6 +5,8 @@ from pathlib import Path
 import subprocess
 import time
 
+from desktop_grid_fixture import exercise_grid
+
 import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
@@ -36,7 +38,7 @@ window.gent={
   }
 };
 </script>
-<script src="ui.js"></script><script src="dashboard_order.js"></script><script src="dashboards.js"></script>
+<script src="ui.js"></script><script src="dashboard_order.js"></script><script src="dashboard_grid.js"></script><script src="dashboards.js"></script>
 <script>
 const view=gentDashboards;
 const rows=["A","B","C"].map((agent,i)=>({agent,chat:"Chat "+agent,collapsed:i===0,revision:1,
@@ -98,8 +100,11 @@ class Fixture:
 
     def mouse(self, selector):
         x, y = self.js("return point(" + selector + ")")
+        self.mouse_at(x, y)
+
+    def mouse_at(self, x, y):
         _, ox, oy = self.web.get_window().get_origin()
-        subprocess.run(["xdotool", "mousemove", str(x+ox), str(y+oy)], check=True, timeout=5)
+        self.input("mousemove", str(round(x+ox)), str(round(y+oy)))
 
     @staticmethod
     def input(*args):
@@ -116,6 +121,92 @@ class Fixture:
         self.input("click", "1")
         wait(lambda: self.js("return fullscreenClicks") == before + 1,
              "the first physical toolbar click activated Fullscreen once")
+
+
+def fullscreen_reorder(f):
+    f.load()
+    f.window.resize(1200, 500)
+    wait(lambda: f.js("return innerWidth===1200"), "WebKit viewport fits four gallery columns")
+    f.js("""
+        document.body.classList.add("dashboard-fullscreen");
+        for (let i=3; i<32; i++) rows.push({agent:"extra"+i, chat:"Chat "+i, collapsed:true,
+            revision:1, board:{title:"Board "+i, html:"<p>Extra</p>", widgets:[]}});
+        rows[0].grid_span=2;
+        view.receive({rows, grid_columns:3, grid_rows:1});
+        card("B").querySelector(".board-toggle").scrollIntoView({block:"center"});
+    """)
+    assert f.js('return !card("B").hidden && card("C").hidden && rect(card("A"))[2]>1.9*rect(card("B"))[2]')
+    wait(lambda: f.js('return !!card("B").querySelector("iframe")'), "spanning gallery is ready")
+    # The select and its options keep their native pointer handling.
+    assert f.js("""
+        const select=card("B").querySelector(".board-grid-span");
+        return [select, select.options[0]].every(node=>node.dispatchEvent(new PointerEvent(
+            "pointerdown",{bubbles:true,cancelable:true,isPrimary:true,button:0,pointerId:901})))
+    """)
+    documents = f.js("return [issued,released]")
+    global_order = f.js("return rows.map(r=>r.agent)")
+
+    def selected():
+        return f.js("return [...panel().children].findIndex(s=>s.hasAttribute('data-dragged'))")
+
+    f.drag()
+    boxes = f.js("return [...panel().children].map(rect)")
+    assert len(boxes) == len(global_order)
+    x, y, w, h = boxes[0]
+    assert 38 <= h <= 48
+    for i, (left, top, width, height) in enumerate(boxes):
+        assert abs(left-boxes[i % 3][0]) < 1 and abs(top-boxes[i//3*3][1]) < 1
+        assert abs(width-w) < 1 and height == h
+    assert boxes[2][0] > boxes[1][0] > x and boxes[3][1] > y+h
+    # Move in both gutter directions, across the hidden page boundary.
+    for index, px, py in [(2, boxes[2][0]-1, y+h/2), (4, boxes[1][0]+w/2, boxes[3][1]-1)]:
+        f.mouse_at(px, py)
+        wait(lambda: selected() == index, "2D gallery gutter picked the adjacent slot")
+        expected = global_order.copy()
+        expected.insert(index, expected.pop(1))
+        assert f.js("return [...panel().children].map(s=>s.dataset.agent)") == expected
+        assert f.js("""return [...panel().children].every(s=>
+            s.querySelector("strong").textContent===card(s.dataset.agent).querySelector("h2").textContent &&
+            s.querySelector(".board-publisher").textContent===card(s.dataset.agent).querySelector(".board-publisher").textContent)
+            && getComputedStyle(panel().querySelector("[data-dragged]")).outlineStyle==="dashed" """)
+        assert f.js("return [...panel().children].map(rect)") == boxes
+    assert f.js("return [issued,released,calls]") == [*documents, []]
+    f.input("mouseup", "1")
+    wait(lambda: f.js("return calls.length"), "cross-page drop sent")
+    assert f.js("return calls.splice(0)") == [{"op":"dashboard_move","agent":"B","before":"extra5"}]
+
+    # Direct move shortcuts and the picker both use the visible grid's stride.
+    handle = 'card("B").querySelector(".board-move")'
+    f.js(handle+'.focus()')
+    f.input("key", "Down")
+    wait(lambda: f.js("return calls.length"), "direct two-dimensional keyboard move")
+    assert f.js("return calls.splice(0)") == [{"op":"dashboard_move","agent":"B","before":"extra5"}]
+    f.input("key", "space")
+    wait(lambda: f.js("return !!panel()"), "keyboard opened the grid")
+    for key, index in [("Down",4), ("Right",5), ("Right",5), ("Up",2), ("End",31), ("Left",30), ("Up",27)]:
+        f.input("key", key)
+        wait(lambda: selected() == index, "grid selection after "+key)
+    f.input("key", "Home")
+    wait(lambda: selected() == 0, "Home reached the first global slot")
+    f.js('view.receive({rows, grid_columns:4, grid_rows:1})')
+    wait(lambda: f.js("return rect(panel().children[3])[1]===rect(panel().children[0])[1]"),
+         "open picker follows updated gallery tracks")
+    f.input("key", "Down")
+    wait(lambda: selected() == 4, "Down follows the new four-column geometry")
+    f.input("key", "Escape")
+    wait(lambda: f.js("return !panel() && !calls.length"), "cancelled the fullscreen picker")
+
+    f.js('view.receive({rows, grid_columns:3, grid_rows:1})')
+    f.drag()
+    px, py, pw, ph = f.js("return rect(panel())")
+    f.mouse_at(px+pw*.83, py+ph-2)
+    wait(lambda: f.js("return panel().scrollTop>0 && panel().scrollTop+panel().clientHeight>=panel().scrollHeight-1"),
+         "pointer scrolled through off-page grid rows")
+    assert selected() == 31, "empty trailing cell maps to final global destination"
+    f.input("mouseup", "1")
+    wait(lambda: f.js("return calls.length"), "dropped at final global position")
+    assert f.js("return calls.splice(0)") == [{"op":"dashboard_move","agent":"B","before":None}]
+    assert f.js("return [issued,released]") == documents
 
 
 def main():
@@ -264,10 +355,12 @@ def main():
         wait(lambda: f.js("return !panel()"), "Escape ended the scrolling drag")
         assert f.js("return !calls.length")
 
+        fullscreen_reorder(f)
         f.load(single=True)
         wait(lambda: f.js('return !!document.querySelector("iframe")'), "collapsed gallery board opened in single view")
         assert f.js('return !document.querySelector(".board-toggle,.board-move,.board-hide,.board-restore")')
-        print("PASS WebKit card disclosure, delayed URL release, scrolled drag geometry, cancellation, keyboard ordering, isolated header actions and single view")
+        print("PASS WebKit card disclosure, URL lifetime, windowed and fullscreen grid reordering, cross-page moves, isolated header actions and single view")
+        exercise_grid(f, UI, wait)
     finally:
         f.window.destroy()
 

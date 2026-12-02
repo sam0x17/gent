@@ -7,7 +7,7 @@ window.gentDashboards = (() => {
   let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
   let refreshQueued = false;
-  let tray = false, single = false, ordering, pendingMove;
+  let tray = false, single = false, ordering, pendingMove, grid;
 
   window.addEventListener("message", event => {
     const height = event.data?.gentBoardHeight;
@@ -164,13 +164,14 @@ window.gentDashboards = (() => {
         // click targeting their common ancestor. Only a background press toggles it.
         let backgroundPress = false;
         header.addEventListener("pointerdown", event => {
-          backgroundPress = event.button === 0 && !event.target.closest("button");
+          backgroundPress = event.button === 0 && !event.target.closest("button, select");
         });
         header.addEventListener("click", event => {
-          if (backgroundPress && !event.target.closest("button")) card.toggle.click();
+          if (backgroundPress && !event.target.closest("button, select")) card.toggle.click();
           backgroundPress = false;
         });
-        tools.append(openButton(card, false), openButton(card, true));
+        card.width = grid.widthControl(card);
+        tools.append(card.width, openButton(card, false), openButton(card, true));
       }
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
       addRefreshIcon(card.update);
@@ -284,6 +285,7 @@ window.gentDashboards = (() => {
     card.title.textContent = row.board.title;
     card.chat.textContent = row.chat;
     if (card.time) updateTime(card);
+    if (card.width) grid.updateCard(card);
     updateRefreshButton(card);
     if (card.toggle) {
       const collapsed = row.collapsed === true;
@@ -305,7 +307,7 @@ window.gentDashboards = (() => {
     showDocument(card, source, interactive);
   }
 
-  function renderRows(rows) {
+  function renderRows(rows, reply) {
     const keys = new Set(rows.map(row => row.agent || "example"));
     const orderChanged = rows.length !== list.children.length ||
       rows.some((row, i) => (row.agent || undefined) !== list.children[i]?.dataset.agent);
@@ -336,6 +338,7 @@ window.gentDashboards = (() => {
       if (card.move) card.move.hidden = rows.length < 2;
       renderCard(card, row);
     });
+    grid?.update(reply, orderChanged ? pendingMove : null);
     if (focused?.isConnected && !focused.closest("[hidden]") && focused !== document.activeElement)
       focused.focus({preventScroll:true});
     if (orderChanged && pendingMove) {
@@ -391,7 +394,8 @@ window.gentDashboards = (() => {
     }
     if (reply.error || (reply.notice && !reply.refresh_agent)) report(reply.error || reply.notice, !!reply.error);
     const hide = document.activeElement?.closest(".board-hide");
-    const rowIndex = hide ? Array.from(list.children).indexOf(hide.closest(".board-card")) : -1;
+    const rowIndex = hide ? Array.from(list.children).filter(node => !node.hidden)
+      .indexOf(hide.closest(".board-card")) : -1;
     if (Array.isArray(reply.rows)) {
       // An account switch can replace the whole view in lieu of a refresh acknowledgment.
       if (reply.pro_required || (reply.error && !reply.rows.length && !reply.stale)) refreshing.clear();
@@ -406,7 +410,7 @@ window.gentDashboards = (() => {
       }
       summary.hidden = !summary.textContent;
       const showExample = !single && !tray && reply.example && !reply.rows.length;
-      renderRows(showExample ? [reply.example] : reply.rows);
+      renderRows(showExample ? [reply.example] : reply.rows, reply);
     } else if (reply.stale && !stale) {
       stale = true;
       for (const card of cards.values()) {
@@ -422,7 +426,8 @@ window.gentDashboards = (() => {
     if (!reply.refresh_agent && (Array.isArray(reply.rows) || reply.read_failed || reply.unchanged)) finishRead();
     schedulePoll();
     if (rowIndex >= 0 && !hide.isConnected && (tray || !restore.hidden)) {
-      const adjacent = list.children[Math.min(rowIndex, list.children.length - 1)];
+      const visibleCards = Array.from(list.children).filter(node => !node.hidden);
+      const adjacent = visibleCards[Math.min(rowIndex, visibleCards.length - 1)];
       const update = cards.get(adjacent?.dataset.agent)?.update;
       const control = (update && !update.disabled ? update : adjacent?.querySelector(".board-toggle")) ||
         (tray ? document.getElementById("close-tray") : restore.querySelector("summary"));
@@ -454,6 +459,7 @@ window.gentDashboards = (() => {
     }
     container.replaceChildren(summary, feedback, retry, bay);
     if (!single) {
+      grid = window.gentDashboardGrid(list, report);
       const help = el("span", "Drag to reorder, use the arrow keys, or choose a position.", "sr-only");
       help.id = "board-order-help";
       const status = el("span", "", "sr-only");

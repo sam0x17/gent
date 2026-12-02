@@ -5,9 +5,17 @@ window.gentDashboardOrder = (list, move, announce) => {
   const bay = list.parentElement;
   let gesture = null, panel = null, slots = [], target = -1, source = null, tick = 0;
   let originalOrder = [], sourceIndex = -1;
+  let previewColumns = 1;
   let suppressClick = false;
+  // A finite gallery page hides off-page cards in place. Moves use global order.
   const cards = () => Array.from(list.children);
   const title = node => node.querySelector("h2").textContent;
+  function columnCount() {
+    if (!document.body.classList.contains("dashboard-fullscreen")) return 1;
+    const tracks = getComputedStyle(list).gridTemplateColumns.split(/\s+/);
+    return Math.max(1, tracks.filter(track => parseFloat(track) > 0).length);
+  }
+  const gridChanges = new MutationObserver(() => { if (panel) position(); });
   function nativeReordering(active) {
     window.gent?.setDashboardReordering?.(active).catch(() => {});
   }
@@ -32,6 +40,13 @@ window.gentDashboardOrder = (list, move, announce) => {
     }
     Object.assign(panel.style, {left: left+"px", top: top+"px",
       width: Math.max(0, right-left)+"px", height: Math.max(0, bottom-top)+"px"});
+    const columns = columnCount();
+    if (columns !== previewColumns) {
+      previewColumns = columns;
+      panel.classList.toggle("board-order-grid", columns > 1);
+      panel.style.gridTemplateColumns = columns > 1 ? `repeat(${columns}, minmax(0, 1fr))` : "";
+      if (!gesture) slots[target]?.scrollIntoView({block:"nearest"});
+    }
   }
 
   function choose(index) {
@@ -65,6 +80,7 @@ window.gentDashboardOrder = (list, move, announce) => {
     source = null;
     if (!panel) return;
     nativeReordering(false);
+    gridChanges.disconnect();
     window.removeEventListener("resize", position);
     window.removeEventListener("scroll", position, true);
     bay.removeAttribute("aria-hidden");
@@ -74,6 +90,7 @@ window.gentDashboardOrder = (list, move, announce) => {
     slots = [];
     originalOrder = [];
     sourceIndex = -1;
+    previewColumns = 1;
     target = -1;
   }
 
@@ -115,6 +132,8 @@ window.gentDashboardOrder = (list, move, announce) => {
     document.body.append(panel);
     nativeReordering(true);
     position();
+    gridChanges.observe(list, {attributes:true, attributeFilter:["style","class"]});
+    gridChanges.observe(document.body, {attributes:true, attributeFilter:["class"]});
     window.addEventListener("resize", position);
     window.addEventListener("scroll", position, true);
     choose(from);
@@ -127,9 +146,13 @@ window.gentDashboardOrder = (list, move, announce) => {
   }
 
   function keyPosition(key, index, count) {
+    const columns = columnCount();
+    const rowStart = index - index % columns;
     switch (key) {
-      case "ArrowLeft": case "ArrowUp": return Math.max(0, index-1);
-      case "ArrowRight": case "ArrowDown": return Math.min(count-1, index+1);
+      case "ArrowLeft": return Math.max(columns === 1 ? 0 : rowStart, index-1);
+      case "ArrowRight": return columns > 1 && index+1 === rowStart+columns ? index : Math.min(count-1, index+1);
+      case "ArrowUp": return rowStart === 0 ? index : index-columns;
+      case "ArrowDown": return rowStart+columns >= count ? index : Math.min(count-1, index+columns);
       case "Home": return 0;
       case "End": return count-1;
       default: return null;
@@ -140,6 +163,20 @@ window.gentDashboardOrder = (list, move, announce) => {
     const hit = document.elementFromPoint(gesture.x, gesture.y);
     const slot = hit?.closest(".board-order-slot");
     if (hit === panel) {
+      if (previewColumns > 1) {
+        // Split gutters at their midpoints. Empty cells in the final row
+        // resolve to the final occupied position.
+        const first = slots[0].getBoundingClientRect();
+        const style = getComputedStyle(panel);
+        const dx = parseFloat(style.columnGap), dy = parseFloat(style.rowGap);
+        const columns = previewColumns;
+        const row = Math.max(0, Math.min(Math.ceil(slots.length/columns)-1,
+          Math.floor((gesture.y-first.top+dy/2)/(first.height+dy))));
+        const col = Math.max(0, Math.min(columns-1,
+          Math.floor((gesture.x-first.left+dx/2)/(first.width+dx))));
+        choose(Math.min(slots.length-1, row*columns+col));
+        return;
+      }
       // The narrow gaps between slots are valid destinations as well.
       const next = slots.findIndex(row => row.getBoundingClientRect().bottom >= gesture.y);
       choose(next < 0 ? slots.length-1 : next);
@@ -165,7 +202,7 @@ window.gentDashboardOrder = (list, move, announce) => {
     suppressClick = false;
     const bar = event.target.closest(".board-bar");
     const node = bar?.closest(".board-card");
-    const control = event.target.closest("button");
+    const control = event.target.closest("button, select");
     if (!node?.dataset.agent || event.button !== 0 || !event.isPrimary ||
         (control && !control.matches(".board-move, .board-toggle"))) return;
     // Stop WebKit's native selection before the first movement, then give the

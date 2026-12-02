@@ -195,6 +195,22 @@ fn hour_cycle() -> Option<&'static str> {
     }
 }
 
+fn tray_request(mut value: Value) -> Result<Value, &'static str> {
+    let op = match value["op"].as_str() {
+        Some("dashboard") => "tray_dashboard",
+        Some("dashboard_hide") => "tray_dashboard_hide",
+        Some("dashboard_collapse") => "tray_dashboard_collapse",
+        Some("dashboard_grid") => "tray_dashboard_grid",
+        Some("dashboard_grid_span") => "tray_dashboard_grid_span",
+        Some("dashboard_move") => "tray_dashboard_move",
+        Some("dashboard_click") => "tray_dashboard_click",
+        Some("dashboard_refresh") => "tray_dashboard_refresh",
+        _ => return Err("Unknown tray dashboard request"),
+    };
+    value["op"] = op.into();
+    Ok(value)
+}
+
 #[tauri::command]
 pub(crate) fn gent_bridge(
     window: WebviewWindow,
@@ -276,17 +292,7 @@ pub(crate) fn gent_bridge(
             Ok(None)
         }
         "send" if window.label() == TRAY => {
-            let mut value = value;
-            let op = match value["op"].as_str() {
-                Some("dashboard") => "tray_dashboard",
-                Some("dashboard_hide") => "tray_dashboard_hide",
-                Some("dashboard_collapse") => "tray_dashboard_collapse",
-                Some("dashboard_move") => "tray_dashboard_move",
-                Some("dashboard_click") => "tray_dashboard_click",
-                Some("dashboard_refresh") => "tray_dashboard_refresh",
-                _ => return Err("Unknown tray dashboard request"),
-            };
-            value["op"] = op.into();
+            let value = tray_request(value)?;
             protocol::send(&value).map(|()| None)
         }
         "send" if crate::popout::is_window(window.label()) => {
@@ -361,6 +367,27 @@ mod tests {
                 .is_err()
         );
         assert!(shell.authorize("main", None, &shell.main.key).is_err());
+    }
+
+    #[test]
+    fn tray_grid_requests_keep_the_payload_and_receive_the_trusted_route() {
+        use serde_json::json;
+        for (request, expected) in [
+            (
+                json!({"op":"dashboard_grid","columns":3,"rows":0}),
+                "tray_dashboard_grid",
+            ),
+            (
+                json!({"op":"dashboard_grid_span","agent":"a","span":2}),
+                "tray_dashboard_grid_span",
+            ),
+        ] {
+            let mut routed = request.clone();
+            routed["op"] = expected.into();
+            assert_eq!(tray_request(request).unwrap(), routed);
+            assert!(tray_request(routed).is_err());
+        }
+        assert!(tray_request(json!({"op":"popout_dashboard_grid"})).is_err());
     }
 
     #[test]

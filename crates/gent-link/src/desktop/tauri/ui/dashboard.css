@@ -1,7 +1,7 @@
 body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 .toolbar #dashboard-fullscreen { display: grid; place-items: center; padding: 6px; min-width: 34px; flex: none; grid-column: 2; grid-row: 1 }
 .dashboard-fullscreen .toolbar { order: 1; display: flex; justify-content: flex-end; min-height: 0; padding: 0 8px 6px; background: var(--bg); border: 0 }
-.dashboard-fullscreen .toolbar > :not(#dashboard-fullscreen) { display: none }
+.dashboard-fullscreen .toolbar > :not(#dashboard-fullscreen, .board-grid-controls) { display: none }
 .tray.dashboard-fullscreen #tray-grips { display: none }
 #dashboard-content {
   --board-gutter: clamp(10px, 2vw, 16px);
@@ -66,6 +66,9 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   position: fixed; z-index: 20; display: flex; flex-direction: column; overflow-y: auto;
   overscroll-behavior: contain; padding: 3px; gap: 4px; background: var(--bg);
   touch-action: pan-y;
+}
+.board-order-panel.board-order-grid {
+  display: grid; grid-auto-flow: row; grid-auto-rows: 40px; align-content: start;
 }
 .board-order-slot {
   display: flex; align-items: center; gap: 8px; flex: 1 0 38px; min-height: 38px; min-width: 0;
@@ -138,6 +141,19 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 /* Keep the scrollbar inside WebKit's viewport, clear of the native window border. */
 .tray .board-bay { margin-inline-end: 0 }
 .tray .board-list { grid-template-columns: minmax(0, 1fr) }
+.dashboard-fullscreen .board-grid-gallery { grid-template-columns: repeat(var(--board-columns, 1), minmax(0, 1fr)) }
+.dashboard-fullscreen .board-grid-gallery > .board-card { grid-column: span var(--board-span, 1) }
+.board-grid-controls, .board-grid-span { display: none }
+.dashboard-fullscreen .board-grid-controls, .board-grid-pager {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 13px;
+}
+.dashboard-fullscreen .tray-bar { flex-wrap: wrap }
+.board-grid-controls label { font-weight: 600 }
+.board-grid-controls select { min-height: 30px; padding: 2px 5px }
+.board-grid-pager { margin-inline: 4px; font-variant-numeric: tabular-nums }
+.board-grid-pager button { width: 30px; min-height: 30px; padding: 0; font-size: 18px }
+.dashboard-fullscreen .board-grid-span { display: inline-block; min-height: 27px; padding: 1px 3px; font-size: 12px }
+.dashboard-fullscreen .board-tools { flex-wrap: wrap; max-width: 100% }
 #tray-grips button {
   position: absolute; display: grid; place-items: center; padding: 0; min-height: 0; border: 0; border-radius: 0;
   color: var(--muted); background: transparent; touch-action: none; user-select: none;

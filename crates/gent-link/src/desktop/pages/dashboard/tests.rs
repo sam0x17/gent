@@ -47,7 +47,7 @@ fn dashboard_refresh_only_sends_charts_when_the_snapshot_changes() {
     );
     assert_eq!(
         page.refresh(&file, dark.clone(), vec![]).unwrap(),
-        json!({"rows":[],"hidden":[]})
+        json!({"rows":[],"hidden":[],"grid_columns":2,"grid_rows":0})
     );
     assert_eq!(
         page.refresh(&file, dark, vec![]).unwrap(),
@@ -96,6 +96,8 @@ async fn free_desktop_clears_cached_boards_and_refuses_old_clicks() {
     let mut pages = Pages::default();
     for op in [
         r#"{"op":"dashboard_layout"}"#,
+        r#"{"op":"dashboard_grid","columns":4,"rows":0}"#,
+        r#"{"op":"dashboard_grid_span","agent":"old","span":3}"#,
         r#"{"op":"dashboard_hide","agent":"old"}"#,
         r#"{"op":"dashboard_restore","agent":"old"}"#,
         r#"{"op":"dashboard_move","agent":"old","before":null}"#,
@@ -112,7 +114,7 @@ async fn free_desktop_clears_cached_boards_and_refuses_old_clicks() {
         pages.dashboard.view_mut().unwrap().hide(agent).unwrap();
         assert_eq!(
             pages.respond(&home, op).await,
-            json!({"page":"dashboard","pro_required":true,"rows":[],"hidden":[],"example":example(&Layout::default())})
+            json!({"page":"dashboard","pro_required":true,"rows":[],"hidden":[],"grid_columns":2,"grid_rows":0,"example":example(&Layout::default())})
         );
         assert!(pages.dashboard.view.is_none());
     }
@@ -466,6 +468,10 @@ async fn dashboard_fetch_preserves_newer_daemon_fields_and_widget_kinds() {
     assert_eq!(
         rendered.as_object_mut().unwrap().remove("collapsed"),
         Some(json!(false))
+    );
+    assert_eq!(
+        rendered.as_object_mut().unwrap().remove("grid_span"),
+        Some(json!(1))
     );
     let graph = rendered["board"]["widgets"][1].as_object_mut().unwrap();
     assert!(graph.remove("chart_svg").unwrap().is_string());

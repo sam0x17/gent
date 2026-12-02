@@ -202,14 +202,17 @@ impl Pages {
         );
         let arrangement = matches!(
             request,
-            dashboard::Request::DashboardCollapse(_) | dashboard::Request::DashboardMove(_)
+            dashboard::Request::DashboardCollapse(_)
+                | dashboard::Request::DashboardMove(_)
+                | dashboard::Request::DashboardGrid(_)
+                | dashboard::Request::DashboardGridSpan { .. }
         );
         let mut reply = page.respond(home, request, &surface).await;
         if visibility && reply.get("error").is_none() {
             // The other window must reread visibility before using cached private HTML or controls.
             *other = dashboard::Page::default();
         }
-        // Order and collapse only change presentation. Keep the other surface's
+        // Arrangement edits only change presentation. Keep the other surface's
         // confirmed rows so it can render those preferences even if offline.
         if (visibility || arrangement)
             && reply.get("error").is_none()
@@ -227,6 +230,7 @@ impl Pages {
             fields.entry("rows").or_insert_with(|| json!([]));
             fields.entry("hidden").or_insert_with(|| json!([]));
         }
+        page.add_grid_if_missing(&mut reply);
         reply["page"] = name.into();
         reply
     }

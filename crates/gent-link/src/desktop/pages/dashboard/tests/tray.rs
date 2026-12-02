@@ -54,7 +54,7 @@ async fn both_windows_observe_publications_and_tray_actions_through_the_owner_so
     let empty = pages.respond(&home, &open(&ticket)).await;
     assert_eq!(
         empty,
-        json!({"page":"tray_dashboard","request_id":ticket,"rows":[],"hidden":[]})
+        json!({"page":"tray_dashboard","request_id":ticket,"rows":[],"hidden":[],"grid_columns":2,"grid_rows":0})
     );
     assert!(pages.respond(&home, main).await["example"]["board"]["static_html"].is_string());
 

@@ -46,7 +46,7 @@ def activate(item):
     pointer_click(item)
 
 
-def drag(process, document, order, *, cancel, from_title=False):
+def drag(process, document, order, *, cancel, from_title=False, columns=1):
     dragged = order[-1]
     handle = control(process, dragged if from_title else "Reorder " + dragged, document)
     handle.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
@@ -65,7 +65,13 @@ def drag(process, document, order, *, cancel, from_title=False):
 
         fixed = boxes()
         assert all(w > 0 and h > 0 for _, _, w, h in fixed)
-        assert all(a[1] + a[3] <= b[1] + 1 for a, b in zip(fixed, fixed[1:]))
+        for i, (left, top, _, _) in enumerate(fixed):
+            if i % columns:
+                x, y, w, _ = fixed[i-1]
+                assert abs(top-y) <= 1 and left >= x+w-1, fixed
+            if i >= columns:
+                x, y, _, h = fixed[i-columns]
+                assert abs(left-x) <= 1 and top >= y+h-1, fixed
         # Land explicitly in each slot: the opening pointer need not coincide
         # with the source position once the cards have collapsed.
         for destination in reversed(range(len(slots))):
@@ -173,7 +179,12 @@ def exercise_board_windows(cli, home, env, stop):
                     xid, = visible_windows("Gent Dashboards")
                     activate(control(process, "Enter dashboard fullscreen", mini, role=None))
                     wait_for(process, lambda: fullscreen_window(xid), "mini fullscreen before reorder")
-                    drag(process, mini, order, cancel=True)
+                    control(process, "Exit dashboard fullscreen", mini, role=None)
+                    # Compare the chooser with the gallery tracks on this display.
+                    bounds = [card(mini, name).queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                              for name in order]
+                    columns = sum(abs(b.y - bounds[0].y) <= 1 for b in bounds)
+                    drag(process, mini, order, cancel=True, columns=columns)
                     layout(process, mini, order, {"Blue"})
                     assert fullscreen_window(xid), "cancelling reorder also left fullscreen"
                     activate(control(process, "Focus Green", mini))
