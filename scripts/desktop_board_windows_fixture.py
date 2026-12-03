@@ -66,6 +66,8 @@ def drag(process, document, order, *, cancel, from_title=False, columns=1):
 
         fixed = boxes()
         assert all(w > 0 and h > 0 for _, _, w, h in fixed)
+        if columns is None:
+            columns = sum(abs(top - fixed[0][1]) <= 1 for _, top, _, _ in fixed)
         for i, (left, top, _, _) in enumerate(fixed):
             if i % columns:
                 x, y, w, _ = fixed[i-1]
@@ -94,6 +96,7 @@ def drag(process, document, order, *, cancel, from_title=False, columns=1):
             subprocess.run(["xdotool", "keydown", "Escape", "sleep", "1.2", "keyup", "Escape"], check=True)
     finally:
         subprocess.run(["xdotool", "mouseup", "1"], check=True)
+    return columns
 
 
 def open_panel(process, tray):
@@ -202,12 +205,15 @@ def exercise_board_windows(cli, home, env, stop):
                     activate(control(process, "Enter dashboard fullscreen", mini, role=None))
                     wait_for(process, lambda: fullscreen_window(xid), "mini fullscreen before reorder")
                     control(process, "Exit dashboard fullscreen", mini, role=None)
-                    # Compare the chooser with the gallery tracks on this display.
-                    bounds = [card(mini, name).queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-                              for name in order]
-                    columns = sum(abs(b.y - bounds[0].y) <= 1 for b in bounds)
-                    drag(process, mini, order, cancel=True, columns=columns)
+                    columns = drag(process, mini, order, cancel=True, columns=None)
                     layout(process, mini, order, {"Blue"})
+                    # Compare with the restored gallery. The native fullscreen
+                    # event can precede WebKit's first fullscreen layout.
+                    def same_tracks():
+                        bounds = [card(mini, name).queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+                                  for name in order]
+                        return sum(abs(b.y - bounds[0].y) <= 1 for b in bounds) == columns
+                    wait_for(process, same_tracks, "fullscreen chooser matches gallery columns")
                     assert fullscreen_window(xid), "cancelling reorder also left fullscreen"
                     choose_mini_grid_size(process, mini, xid, home)
                     activate(control(process, "Focus Green", mini))
