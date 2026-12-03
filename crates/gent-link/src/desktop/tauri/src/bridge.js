@@ -8,6 +8,7 @@
     window.__TAURI_INTERNALS__.invoke('gent_bridge', {key, action, value});
   Object.defineProperty(window, 'gent', { value: Object.freeze({
     showPreparedTray: requestId => call('show_prepared_tray', requestId),
+    retryTray: requestId => call('retry_tray', requestId),
     closeTray: () => call('close_tray'),
     setDashboardFullscreen: enabled => call('dashboard_fullscreen', enabled),
     setDashboardReordering: active => call('dashboard_reordering', active),

@@ -14,11 +14,13 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
 };
-use tokio::{io::AsyncWriteExt, net::UnixDatagram};
 #[cfg(not(target_os = "macos"))]
+use tokio::{io::BufReader, process::Command};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
-    process::Command,
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Lines},
+    net::UnixDatagram,
+    process::Child,
+    sync::Mutex,
 };
 
 mod about;
@@ -224,10 +226,10 @@ async fn supervise(
         "setup"
     };
     #[cfg(target_os = "macos")]
-    let (mut child, mut input, mut events) =
+    let (mut child, mut input, events) =
         notification_app::launch(home, runtime, &icon, mode).await?;
     #[cfg(not(target_os = "macos"))]
-    let (mut child, mut input, mut events) = {
+    let (mut child, mut input, events) = {
         let mut child = frontend(runtime)
             .await?
             .arg(&icon)
@@ -246,20 +248,68 @@ async fn supervise(
         Ok(None) => (),
         Err(error) => eprintln!("Gent Desktop could not load the dashboard window layout: {error}"),
     }
+    let input = Mutex::new(input);
+    // Launch Services and the CLI can raise the existing window while a page
+    // request waits for the daemon. Serialize only complete presenter frames.
+    tokio::select! {
+        result = forward_activations(socket, &input) => result?,
+        result = serve_presenter(home, &icon, &mut child, events, &input) => result?,
+    }
+    drop(input);
+    let status = child.wait().await?;
+    ensure!(status.success(), "Gent Desktop exited with {status}");
+    Ok(())
+}
+
+async fn write_frame(
+    input: &Mutex<impl AsyncWrite + Unpin>,
+    frame: &[u8],
+) -> std::io::Result<bool> {
+    match input.lock().await.write_all(frame).await {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn forward_activations(
+    socket: &UnixDatagram,
+    input: &Mutex<impl AsyncWrite + Unpin>,
+) -> Result<()> {
+    let mut activation = [0; 16];
+    loop {
+        let size = socket.recv(&mut activation).await?;
+        let frame: &[u8] = match &activation[..size] {
+            b"show" => b"{\"show\":true}\n",
+            b"quit" => b"{\"quit\":true}\n",
+            _ => continue,
+        };
+        if !write_frame(input, frame).await? {
+            return Ok(());
+        }
+    }
+}
+
+async fn serve_presenter(
+    home: &Path,
+    _icon: &Path,
+    child: &mut Child,
+    mut events: Lines<impl AsyncBufRead + Unpin>,
+    input: &Mutex<impl AsyncWrite + Unpin>,
+) -> Result<()> {
     let mut pages = pages::Pages::default();
     let mut about = about::Cache::default();
     let mut about_jobs = tokio::task::JoinSet::new();
     #[cfg(target_os = "macos")]
     let (destination, mut deliveries) = notification_delivery::channel();
     #[cfg(not(target_os = "macos"))]
-    let destination = icon;
+    let destination = _icon.to_owned();
     let watch = crate::auth::notifications::desktop_loop(home, &destination);
     tokio::pin!(watch);
     let mut jobs = tokio::task::JoinSet::new();
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
     let mut trigger_jobs = tokio::task::JoinSet::new();
-    let mut activation = [0; 16];
     loop {
         #[cfg(target_os = "macos")]
         let next_banner = deliveries.next();
@@ -276,11 +326,6 @@ async fn supervise(
                 let (cache, page) = result?;
                 about = cache;
                 page
-            },
-            size = socket.recv(&mut activation) => match &activation[..size?] {
-                b"show" => json!({"show":true}),
-                b"quit" => json!({"quit":true}),
-                _ => continue,
             },
             line = async {
                 // Drain a resize committed just before Quit. On macOS, open -W also
@@ -352,17 +397,9 @@ async fn supervise(
         };
         let mut bytes = serde_json::to_vec(&message)?;
         bytes.push(b'\n');
-        if let Err(e) = input.write_all(&bytes).await {
-            if e.kind() == ErrorKind::BrokenPipe {
-                break;
-            }
-            return Err(e.into());
+        if !write_frame(input, &bytes).await? {
+            break;
         }
-    }
-    drop(input);
-    let status = child.wait().await?;
-    if !status.success() {
-        bail!("Gent Desktop exited with {status}")
     }
     Ok(())
 }

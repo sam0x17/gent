@@ -116,7 +116,10 @@ pub(super) fn end_tracking() {
     }
 }
 
-pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
+pub(super) fn show_popup(window: &WebviewWindow, covered: bool) -> tauri::Result<()> {
+    if covered {
+        window.as_ref().hide()?;
+    }
     with_panel(
         window,
         "could not show Gent's dashboard panel",

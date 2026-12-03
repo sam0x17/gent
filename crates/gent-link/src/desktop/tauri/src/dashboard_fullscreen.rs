@@ -94,7 +94,9 @@ pub(super) fn cancel_reorder(app: &AppHandle, label: &str) -> bool {
 }
 
 pub(super) fn escape_key(app: &AppHandle, label: &str) -> bool {
-    cancel_reorder(app, label) || escape(app, label)
+    cancel_reorder(app, label)
+        || escape(app, label)
+        || (label == shell::TRAY && crate::popup::dismiss_before_shell_ready(app))
 }
 
 pub(super) fn escape(app: &AppHandle, label: &str) -> bool {

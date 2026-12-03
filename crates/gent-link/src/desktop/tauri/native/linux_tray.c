@@ -29,7 +29,7 @@ void gent_tray_anchor(gint x, gint y) {
     anchor_y = y;
 }
 
-void gent_tray_present(GtkWidget *webview) {
+void gent_tray_present(GtkWidget *webview, bool covered) {
     GtkWindow *window = GTK_WINDOW(gtk_widget_get_toplevel(webview));
     GdkDisplay *display = gdk_display_get_default();
     GdkMonitor *monitor = NULL;
@@ -40,7 +40,29 @@ void gent_tray_present(GtkWidget *webview) {
             monitor = gdk_display_get_monitor_at_window(display, gtk_widget_get_window(GTK_WIDGET(active)));
     }
     if (!monitor) monitor = gdk_display_get_monitor_at_point(display, anchor_x, anchor_y);
+    // show_all maps the panel and its children. Keep an uncleared document
+    // out of that first mapped frame until the trusted shell acknowledges reset.
+    gboolean previous = gtk_widget_get_no_show_all(webview);
+    if (covered) {
+        gtk_widget_set_no_show_all(webview, TRUE);
+        gtk_widget_hide(webview);
+        GtkWidget *label = g_object_get_data(G_OBJECT(webview), "gent-tray-loading");
+        if (!label) {
+            label = gtk_label_new("Loading dashboards…");
+            gtk_widget_set_no_show_all(label, TRUE);
+            gtk_container_add(GTK_CONTAINER(gtk_widget_get_parent(webview)), label);
+            g_object_set_data(G_OBJECT(webview), "gent-tray-loading", label);
+        }
+        gtk_widget_show(label);
+    }
     gent_dashboard_present(webview, monitor);
+    if (covered) gtk_widget_set_no_show_all(webview, previous);
+}
+
+void gent_tray_uncover(GtkWidget *webview) {
+    GtkWidget *label = g_object_get_data(G_OBJECT(webview), "gent-tray-loading");
+    if (label) gtk_widget_hide(label);
+    gtk_widget_show(webview);
 }
 
 static void present_wayland_menu(GtkWindow *window) {

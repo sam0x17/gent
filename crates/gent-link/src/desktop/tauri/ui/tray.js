@@ -4,37 +4,68 @@
   const close = byId("close-tray");
   const desktop = byId("open-desktop");
   const content = byId("dashboard-content");
-  let shown = false, closing = false, snapshot = null, reveal = null;
+  const loading = byId("tray-loading");
+  const status = byId("tray-status");
+  const retry = byId("retry-tray");
+  let request = null, acknowledgment = null, snapshot = null, slow = null;
+  let shown = false, closing = false;
   dashboards.mount(content, {tray: true});
 
-  function visible(next) {
-    shown = next;
-    reveal?.cancel();
-    reveal = null;
-    dashboards.visible(next);
-    if (next) {
-      if (snapshot) {
-        dashboards.receive(snapshot);
-        if (matchMedia("(prefers-reduced-motion: no-preference)").matches) {
-          reveal = content.animate([
-            {opacity: 0.84, clipPath: "inset(8px round 6px)"},
-            {opacity: 1, clipPath: "inset(0 round 0px)"}
-          ], {duration: 120, easing: "ease-out"});
-        }
-      } else dashboards.refresh();
-      if (document.activeElement === document.body) close.focus({preventScroll: true});
-    }
-    snapshot = null;
+  function reset() {
+    clearTimeout(slow);
+    content.hidden = true;
+    dashboards.visible(false);
+    shown = false;
+    request = acknowledgment = snapshot = null;
+    status.textContent = "Loading dashboards…";
+    retry.hidden = true;
+    retry.disabled = false;
+    loading.hidden = false;
+    notice("bridge-error", "");
   }
+
+  function begin(id, ack, focusClose) {
+    reset();
+    request = id;
+    if (focusClose) close.focus({preventScroll: true});
+    acknowledgment = window.gent.showPreparedTray(ack);
+    acknowledgment.catch(() => {
+      if (request === id) notice("bridge-error", "Could not connect to Gent Desktop.", true);
+    });
+    slow = setTimeout(() => {
+      if (request !== id || shown) return;
+      retry.hidden = false;
+    }, 5000);
+  }
+
+  function reveal() {
+    clearTimeout(slow);
+    shown = true;
+    dashboards.visible(true);
+    if (snapshot) dashboards.receive(snapshot);
+    else dashboards.refresh();
+    snapshot = null;
+    loading.hidden = true;
+    content.hidden = false;
+  }
+
+  retry.addEventListener("click", () => {
+    if (!request || closing) return;
+    const id = request;
+    retry.disabled = true;
+    window.gent.retryTray(id).catch(() => {
+      if (request !== id) return;
+      retry.disabled = false;
+      notice("bridge-error", "Could not retry loading dashboards.", true);
+    });
+  });
 
   function dismiss() {
     if (closing) return;
     closing = true;
-    visible(false);
     window.gent.closeTray().catch(() => {
       if (!closing) return;
       closing = false;
-      visible(true);
       notice("bridge-error", "Could not close the dashboard panel.", true);
     });
   }
@@ -89,27 +120,30 @@
     }
   });
   window.addEventListener("gent-message", ({detail: m}) => {
-    if (m?.dashboard_visibility_changed) {
-      snapshot = null;
-      dashboards.refresh();
-      return;
-    }
-    if (m?.page === "tray_dashboard") {
-      if (shown) dashboards.receive(m);
-      // Native sends the opening snapshot before visibility. Never mount a
-      // board document (or run its scripts) while the panel is hidden.
-      else if (Array.isArray(m.rows) || m.read_failed) {
-        snapshot = m;
-        if (m.request_id) {
-          close.focus({preventScroll: true});
-          window.gent.showPreparedTray(m.request_id).catch(() => notice("bridge-error", "Could not open the dashboard panel.", true));
-        }
-      }
-    }
     if (m?.visible === false) {
       closing = false;
-      visible(false);
-    } else if (m?.visible === true && !shown && !closing) visible(true);
+      reset();
+      if (m.cleared_ack) window.gent.showPreparedTray(m.cleared_ack).catch(() => {});
+    } else if (m?.tray_loading) {
+      closing = false;
+      begin(m.tray_loading, m.shell_ack, m.focus_close);
+    } else if (m?.tray_read_failed && m.tray_read_failed === request) {
+      clearTimeout(slow);
+      status.textContent = "Could not load dashboards.";
+      retry.hidden = false;
+    } else if (m?.page === "tray_dashboard" && !closing) {
+      if (m.request_id) {
+        if (m.request_id !== request || shown) return;
+        snapshot = m;
+        acknowledgment.then(() => {
+          if (!closing && snapshot === m) return window.gent.showPreparedTray(request);
+        }).catch(() => {
+          if (snapshot === m) notice("bridge-error", "Could not display dashboards.", true);
+        });
+      } else if (shown) dashboards.receive(m);
+    } else if (m?.visible === true && !shown && !closing) {
+      if (m.request_id ? snapshot && m.request_id === request : !request) reveal();
+    }
   });
   if (window.gent) {
     window.gent.ready().catch(() => notice("bridge-error", "Could not connect to Gent Desktop.", true));

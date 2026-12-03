@@ -1,6 +1,8 @@
 """Run the packaged Tauri presenter in a disposable logged-in Mac account."""
 import argparse
 import json
+import os
+import platform
 from pathlib import Path
 from queue import Empty, Queue
 import subprocess
@@ -60,9 +62,61 @@ def check_mode(app, mode):
                 presenter.kill()
 
 
+def check_tray_stall(app, scratch):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from desktop_tray_stall_fixture import exercise
+
+    probe = scratch / "tray-probe"
+    subprocess.run(["xcrun", "swiftc", "-O", "-target", f"{platform.machine()}-apple-macos14.0",
+                    Path(__file__).with_name("tray_probe.swift"),
+                    "-o", probe], check=True)
+    observer = scratch / "tray-renderer.dylib"
+    pid_file = scratch / "renderer.pid"
+    subprocess.run(["xcrun", "clang", "-dynamiclib", "-fobjc-arc", "-framework", "AppKit",
+                    "-framework", "WebKit", Path(__file__).with_name("tray_renderer.m"),
+                    "-o", observer], check=True)
+    env = dict(os.environ, DYLD_INSERT_LIBRARIES=str(observer), GENT_FIXTURE_RENDERER_FILE=str(pid_file))
+    binary = app / "Contents/MacOS/GentDesktop"
+    icon = app / "Contents/Resources/Inkling.icns"
+    with subprocess.Popen([binary, icon, "tray"], stdin=subprocess.PIPE, env=env,
+                          stdout=subprocess.PIPE, text=True) as presenter:
+        def native(action, *args, required=False):
+            status = subprocess.run([probe, str(presenter.pid), action, *args], timeout=4)
+            if required or status.returncode != 1:
+                status.check_returncode()
+            return status.returncode == 0
+
+        def renderer():
+            pid = int(pid_file.read_text())
+            assert "WebKit.WebContent" in subprocess.check_output(["ps", "-p", str(pid), "-o", "comm="], text=True)
+            return pid
+
+        def pixels():
+            reply = subprocess.run([probe, str(presenter.pid), "pixels"], capture_output=True, text=True, timeout=4)
+            return int(reply.stdout) if reply.returncode == 0 else -1
+
+        try:
+            deadline = time.monotonic() + 15
+            while not native("ready"):
+                if presenter.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Aqua status item did not appear")
+                time.sleep(.1)
+            exercise(presenter, lambda: native("activate", required=True), lambda: native("panel"),
+                     lambda: native("menu"), lambda text: native("has", text),
+                     lambda: native("escape", required=True), cover=(renderer, pixels))
+        finally:
+            presenter.stdin.close()
+            try:
+                presenter.wait(timeout=8)
+            except subprocess.TimeoutExpired:
+                presenter.kill()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--app", type=Path, help="existing candidate Gent.app; otherwise build it")
+    parser.add_argument("--tray-stall", action="store_true",
+                        help="exercise delayed tray replies in an Accessibility-enabled disposable GUI login")
     args = parser.parse_args()
     if sys.platform != "darwin":
         parser.error("run in a disposable macOS Aqua login")
@@ -75,8 +129,11 @@ def main():
         subprocess.run(["/usr/bin/codesign", "--verify", "--strict",
                         "-R=identifier link.gent.notifications", app], check=True)
         subprocess.run([app / "Contents/MacOS/GentDesktop", "--gent-revision"], check=True)
-        for mode in ("setup", "window", "tray"):
-            check_mode(app, mode)
+        if args.tray_stall:
+            check_tray_stall(app, Path(scratch))
+        else:
+            for mode in ("setup", "window", "tray"):
+                check_mode(app, mode)
 
 
 if __name__ == "__main__":

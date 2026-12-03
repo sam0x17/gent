@@ -248,7 +248,7 @@ pub(super) fn send(window: &WebviewWindow, value: Value) -> Result<(), &'static 
         .ok_or("Dashboard window closed")?
         .request(agent, &value)?;
     let timeout = json!({"agent":agent.to_string(),"request_id":id.to_string(),"read_failed":true});
-    if let Err(e) = protocol::send(&request) {
+    if let Err(e) = protocol::send(request) {
         receive(window.app_handle(), &timeout);
         return Err(e);
     }

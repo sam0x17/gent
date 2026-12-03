@@ -136,6 +136,8 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   /* Keep the controls on the brand line when the section title wraps below. */
   .tray-bar .brand { min-height: 34px }
 }
+#tray-loading { padding: 10px var(--resize-edge); color: var(--muted) }
+#tray-status { margin: 0 0 8px }
 .tray #dashboard-content { --board-gutter: 6px; padding: 10px var(--resize-edge) var(--resize-corner) }
 .tray.dashboard-fullscreen #dashboard-content { padding: 10px var(--board-gutter) var(--board-gutter) }
 /* Keep the scrollbar inside WebKit's viewport, clear of the native window border. */

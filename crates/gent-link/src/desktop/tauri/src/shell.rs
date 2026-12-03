@@ -260,6 +260,12 @@ pub(crate) fn gent_bridge(
             crate::popup::show_prepared(&window, request);
             Ok(None)
         }
+        "retry_tray" if window.label() == TRAY => {
+            let request =
+                serde_json::from_value(value).map_err(|_| "Invalid dashboard open request")?;
+            crate::popup::retry(&window, request);
+            Ok(None)
+        }
         "close_tray" if window.label() == TRAY => {
             crate::popup::dismiss(window.app_handle());
             Ok(None)
@@ -293,12 +299,12 @@ pub(crate) fn gent_bridge(
         }
         "send" if window.label() == TRAY => {
             let value = tray_request(value)?;
-            protocol::send(&value).map(|()| None)
+            protocol::send(value).map(|()| None)
         }
         "send" if crate::popout::is_window(window.label()) => {
             crate::popout::send(&window, value).map(|()| None)
         }
-        "send" if window.label() == MAIN => protocol::send(&value).map(|()| None),
+        "send" if window.label() == MAIN => protocol::send(value).map(|()| None),
         "release_board" => {
             window
                 .state::<Boards>()

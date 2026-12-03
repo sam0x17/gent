@@ -8,16 +8,19 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import struct
 import subprocess
 import tempfile
+import time
 
 import pyatspi
 
 from desktop_board_windows_fixture import exercise_board_windows
 from desktop_directory_fixture import exercise_nodes, exercise_chats
-from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, wait_for
+from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, visible_windows, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
 from desktop_tray_fixture import TrayHost
+from desktop_tray_stall_fixture import exercise_linux as exercise_tray_stall
 from mcp_client import Client
 
 
@@ -200,6 +203,7 @@ def run(binary, presenter, scratch, state):
     assert subprocess.check_output([install / "gent-desktop", "--gent-revision"], env=env,
                                    text=True).strip() == revision
     first_run(cli, home, env)
+    exercise_tray_stall(install / "gent-desktop", home / "auth/desktop/desktop-icon.png", env, home)
     created = json.loads(subprocess.check_output(
         [*cli, "--json", "cluster", "new", "Tauri Smoke", "--local"], env=env, timeout=25))
     (home / "test-entitlement").write_text(created["node"]["id"])
@@ -256,10 +260,73 @@ def restart_desktop(cli, home, env, sizes):
     print("PASS tray sizes after full Desktop restart and fullscreen", sizes, flush=True)
 
 
+def reopen_during_read(process, cli, home, env, tray, chat_id):
+    """Withhold this supervisor's real Chats reply while both native windows open."""
+    main, = visible_windows("Gent Desktop")
+    endpoint = home / "daemon.sock"
+    upstream = home / "daemon-smoke.sock"
+    with ExitStack() as sockets:
+        listener = sockets.enter_context(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+        endpoint.rename(upstream)
+        try:
+            listener.bind(str(endpoint))
+            listener.listen()
+            click(process, pyatspi.ROLE_PAGE_TAB, "Chats", exact=True)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                listener.settimeout(max(.01, deadline-time.monotonic()))
+                client, _ = listener.accept()
+                sockets.enter_context(client)
+                client.settimeout(3)
+                with client.makefile("rb") as reader:
+                    frame = reader.readline()
+                if not frame:
+                    continue
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as daemon:
+                    daemon.settimeout(3)
+                    daemon.connect(str(upstream))
+                    daemon.sendall(frame)
+                    with daemon.makefile("rb") as reader:
+                        reply = reader.readline()
+                request = json.loads(frame)
+                credentials = client.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+                pid, _, _ = struct.unpack("3i", credentials)
+                if pid == process.pid and request.get("role") == "owner" and request["action"]["op"] == "agents":
+                    assert json.loads(reply)["status"] == "ok"
+                    break
+                client.sendall(reply)
+            else:
+                raise AssertionError("Desktop did not read the chat directory")
+        finally:
+            upstream.replace(endpoint)
+
+        subprocess.run(["xdotool", "windowactivate", "--sync", main, "key", "alt+F4"], check=True, timeout=5)
+        wait_for(process, lambda: not visible_windows("Gent Desktop"), "main window hid during Chats read")
+        tray.activate(30, 30)
+        wait_for(process, lambda: visible_windows("Gent Dashboards") and find(None, "Loading dashboards…", exact=True),
+                 "mapped mini panel while Chats reply was held", timeout=4)
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+        wait_for(process, lambda: not visible_windows("Gent Dashboards"), "cancelled stalled panel", timeout=3)
+        start = time.monotonic()
+        subprocess.run([*cli, "desktop"], check=True, env=env, timeout=3)
+        wait_for(process, lambda: visible_windows("Gent Desktop") == [main],
+                 "desktop.sock raised the same full window before the Chats reply", timeout=3)
+        elapsed = time.monotonic() - start
+        # Reopening a hidden main window selects Dashboard. Return to Chats
+        # while its original directory read is still outstanding.
+        click(process, pyatspi.ROLE_PAGE_TAB, "Chats", exact=True)
+        client.sendall(reply)
+    wait_for(process, lambda: find(pyatspi.ROLE_TABLE_CELL, chat_id, exact=True, showing=False),
+             "held directory reply reached Chats")
+    click(process, pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True)
+    print(f"PASS mini loading and full Desktop reopen ({elapsed:.3f}s) during a held directory read", flush=True)
+
+
 def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
         boards(process, cli, home, env, publisher, agent)
+        reopen_during_read(process, cli, home, env, tray, agent["id"])
         sizes = exercise_tray_dashboard(process, tray, publisher, cli, home)
         click(process, pyatspi.ROLE_PAGE_TAB, "Status")
         exercise_nodes(process, cli, env, nodes)

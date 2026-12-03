@@ -3,6 +3,7 @@ import CoreServices
 import Security
 import UserNotifications
 import WebKit
+import OSLog
 
 private final class NotificationPresentation: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
@@ -41,6 +42,7 @@ public typealias TrayDockSave = @convention(c) (UnsafePointer<CChar>, Int32) -> 
 // The button owns this view. Tauri's tray also has a mouse target on the
 // button; handle presses above it so each press reaches exactly one action.
 private weak var trayControl: TrayControl?
+private let trayLog = Logger(subsystem: "link.gent.notifications", category: "tray")
 
 private extension NSScreen {
     var trayDisplayID: CGDirectDisplayID? {
@@ -119,6 +121,7 @@ private final class TrayControl: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     @objc private func activate() {
+        trayLog.notice("Primary menu-bar activation")
         finishGesture()
         clickedDisplay = window?.screen?.trayDisplayID
         watchForDismissal()
@@ -377,7 +380,10 @@ private final class TrayControl: NSView {
     }
 
     func show(_ panel: NSWindow) -> Bool {
-        guard let screen = selectedScreen, !screen.visibleFrame.isEmpty else { return false }
+        guard let screen = selectedScreen, !screen.visibleFrame.isEmpty else {
+            trayLog.error("Cannot present dashboard panel without a usable screen")
+            return false
+        }
         panel.level = .floating
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .ignoresCycle]
         layout(panel, on: screen)
@@ -392,6 +398,7 @@ private final class TrayControl: NSView {
         watchForDismissal()
         if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         panel.makeKeyAndOrderFront(nil)
+        trayLog.notice("Dashboard panel ordered front")
         return true
     }
 

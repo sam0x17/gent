@@ -30,7 +30,8 @@ unsafe extern "C" {
     fn gent_tray_start();
     fn gent_tray_status(label: *const c_char);
     fn gent_tray_open_menu();
-    fn gent_tray_present(webview: *mut c_void);
+    fn gent_tray_present(webview: *mut c_void, covered: bool);
+    fn gent_tray_uncover(webview: *mut c_void);
     fn gent_dashboard_start_move(window: *mut c_void) -> i32;
     fn gent_dashboard_start_resize(window: *mut c_void, edge: i32) -> i32;
     fn gent_dashboard_fullscreen(window: *mut c_void, enabled: i32);
@@ -108,8 +109,14 @@ pub(super) fn show_menu(_app: &AppHandle) {
     unsafe { gent_tray_open_menu() };
 }
 
-pub(super) fn show_popup(window: &WebviewWindow) -> tauri::Result<()> {
-    window.with_webview(|view| unsafe { gent_tray_present(view.inner().as_ptr().cast()) })
+pub(super) fn show_popup(window: &WebviewWindow, covered: bool) -> tauri::Result<()> {
+    window.with_webview(move |view| unsafe {
+        gent_tray_present(view.inner().as_ptr().cast(), covered)
+    })
+}
+
+pub(super) fn uncover_popup(window: &WebviewWindow) -> tauri::Result<()> {
+    window.with_webview(|view| unsafe { gent_tray_uncover(view.inner().as_ptr().cast()) })
 }
 
 pub(super) fn start_move(window: &WebviewWindow) -> tauri::Result<()> {

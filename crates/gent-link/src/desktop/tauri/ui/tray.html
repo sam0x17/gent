@@ -25,7 +25,11 @@
     <button type="button" id="close-tray" aria-label="Close dashboard panel" title="Close dashboard panel">×</button>
   </header>
   <p id="bridge-error" role="alert" hidden></p>
-  <main id="dashboard-content"></main>
+  <div id="tray-loading">
+    <p id="tray-status" role="status">Loading dashboards…</p>
+    <button type="button" id="retry-tray" hidden>Retry</button>
+  </div>
+  <main id="dashboard-content" hidden></main>
   <div id="tray-grips" role="group" aria-label="Resize dashboard panel" aria-description="Drag a handle or use the arrow keys to move that edge.">
     <button type="button" data-edge="top" aria-label="Resize top edge"></button>
     <button type="button" data-edge="bottom" aria-label="Resize bottom edge"></button>

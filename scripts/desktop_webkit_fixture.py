@@ -1,5 +1,8 @@
 """Drive the trusted WebKit presenter through Linux accessibility actions."""
 from contextlib import contextmanager, ExitStack
+import os
+from pathlib import Path
+import signal
 import subprocess
 import time
 
@@ -10,6 +13,10 @@ from mcp_client import Client
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkX11", "3.0")
 from gi.repository import Gdk, GdkX11
+
+# The same native window can show a loading title until WebKit clears the
+# previous board. Both titles count as mapped for first-key and dismissal tests.
+TRAY_TITLES = "(Gent Dashboards|Loading dashboards…)"
 
 
 def wait_for(process, read, description, timeout=30, *, interval=.15):
@@ -263,7 +270,7 @@ def exercise_fullscreen(process, window, document, heading, mini=False):
             assert tab and tab.getState().contains(pyatspi.STATE_SELECTED)
     if mini:
         subprocess.run(["xdotool", "key", "Escape"], check=True)
-        wait_for(process, lambda: not visible_windows("Gent Dashboards"), "second Escape dismissed restored panel")
+        wait_for(process, lambda: not visible_windows(TRAY_TITLES), "second Escape dismissed restored panel")
 
 
 def resize_panel(process, window, area, document):
@@ -381,7 +388,7 @@ def exercise_tray_dashboard(process, tray, publisher, cli, home, *, workareas=No
 
 def mapped_panel(process, tray, area):
     tray.activate(area.x + area.width // 2, area.y + 24)
-    xid, = wait_for(process, lambda: visible_windows("Gent Dashboards"), "separate tray window", interval=.005)
+    xid, = wait_for(process, lambda: visible_windows(TRAY_TITLES), "separate tray window", interval=.005)
     return xid
 
 
@@ -393,6 +400,68 @@ def panel_content(process, xid, heading):
              "authored dashboard in the tray window")
     native = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), int(xid))
     return close, document, native
+
+
+@contextmanager
+def frozen_web_content(presenter_pid):
+    # A sandbox wrapper can sit between the presenter and its content processes.
+    children = {}
+    for line in subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True).splitlines():
+        pid, parent = map(int, line.split())
+        children.setdefault(parent, []).append(pid)
+    remaining = [presenter_pid]
+    stopped = []
+    with ExitStack() as cleanup:
+        while remaining:
+            parent = remaining.pop()
+            for pid in children.get(parent, []):
+                remaining.append(pid)
+                proc = Path(f"/proc/{pid}")
+                if (proc / "exe").resolve().name != "WebKitWebProcess":
+                    continue
+                fd = os.pidfd_open(pid)
+                cleanup.callback(os.close, fd)
+                signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                cleanup.callback(signal.pidfd_send_signal, fd, signal.SIGCONT)
+                stopped.append(proc)
+        assert stopped, "no WebKit content process belongs to the fixture presenter"
+        until = time.monotonic() + 2
+        while not all("State:\tT" in (proc / "status").read_text() for proc in stopped):
+            assert time.monotonic() < until, "WebKit did not stop"
+            time.sleep(.01)
+        yield
+
+
+def reopen_before_clear(process, tray, area, heading):
+    xid = mapped_panel(process, tray, area)
+    _, _, native = panel_content(process, xid, heading)
+    presenter = int(subprocess.check_output(["xdotool", "getwindowpid", xid]))
+
+    def shows_board_color():
+        x, y, width, height = window_bounds(native)
+        image = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), x, y, width, height)
+        assert image is not None
+        pixel = bytes([250, 0, 200]) + (b"\xff" if image.get_has_alpha() else b"")
+        return pixel * 12 in image.get_pixels()
+
+    wait_for(process, shows_board_color, "authored board color painted on the X11 display")
+    with frozen_web_content(presenter):
+        tray.activate(30, 30)
+        wait_for(process, lambda: not visible_windows(TRAY_TITLES), "hid mini before WebKit could clear it", timeout=2)
+        assert mapped_panel(process, tray, area) == xid
+        wait_for(process, lambda: visible_windows("Loading dashboards…") == [xid],
+                 "same mini mapped with its native loading cover", timeout=2)
+        end = time.monotonic() + .4
+        while time.monotonic() < end:
+            assert not shows_board_color(), "reopened mini exposed pixels of its previous board"
+            time.sleep(.015)
+        subprocess.run(["xdotool", "key", "Escape"], check=True, timeout=2)
+        wait_for(process, lambda: not visible_windows(TRAY_TITLES), "native Escape dismissed covered mini", timeout=2)
+        assert mapped_panel(process, tray, area) == xid
+    close, _, _ = panel_content(process, xid, heading)
+    wait_for(process, shows_board_color, "current open rendered after WebKit resumed")
+    pointer_click(close)
+    wait_for(process, lambda: not visible_windows(TRAY_TITLES), "closed recovered mini")
 
 
 def move_panel(process, document, native, area, width, height):
@@ -425,7 +494,7 @@ def check_restarted_tray(process, tray, heading, sizes):
             close, _, native = panel_content(process, mapped_panel(process, tray, area), heading)
             panel_geometry(process, native, area, width, area.height, left=area.x + (area.width - width) // 2)
             pointer_click(close)
-            wait_for(process, lambda: not visible_windows("Gent Dashboards"), "closed clamped panel")
+            wait_for(process, lambda: not visible_windows(TRAY_TITLES), "closed clamped panel")
         wait_for(process, lambda: display.get_monitor(0).get_workarea().height == monitor.height,
                  "normal work area restored")
     # Activate on the first screen even when the last drag targeted another one.
@@ -450,7 +519,7 @@ def check_restarted_tray(process, tray, heading, sizes):
 def exercise_panel(process, tray, publisher, cli, home, areas):
     """Exercise the SNI item on a disposable publisher after the main gallery smoke."""
     main, = visible_windows("Gent Desktop")
-    panel_title = "Gent Dashboards"
+    panel_title = TRAY_TITLES
     menu_item = "Open Gent Desktop"
     title = "Tray fixture board"
     heading = "Published tray content"
@@ -480,7 +549,7 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
     open_menu(tray.activate, "primary activation menu with zero published boards")
     reply = publisher.call("gent_dashboard_publish", {
         "expected_revision": state["revision"], "title": title,
-        "html": f"<h1>{heading}</h1><button>Fixture board focus</button>"})[0]
+        "html": f'<h1 style="background:#fa00c8">{heading}</h1><button>Fixture board focus</button>'})[0]
     try:
         wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, exact=True),
                  "published board in the main gallery", timeout=45)
@@ -519,6 +588,7 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
                 subprocess.run(["xdotool", "key", key], check=True)
                 wait_for(process, lambda: not visible_windows(panel_title),
                          f"first {key} dismissed the {opening} panel at map", timeout=5)
+            reopen_before_clear(process, tray, areas[0], heading)
             focus_other()
             close, document, _ = open_panel()
             assert close.getState().contains(pyatspi.STATE_FOCUSED), "Close lacked initial keyboard focus"

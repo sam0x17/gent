@@ -16,7 +16,7 @@ Closing the window hides it in the tray. **Quit Gent Desktop** exits the compani
 
 ## Dashboard, Chats and Settings
 
-Click the Gent menu-bar icon on macOS or the tray icon on Linux to open a compact panel of published boards. It uses the same visible boards as the full **Dashboard** tab. If no boards are published or all are hidden, the click opens the tray menu.
+Click the Gent menu-bar icon on macOS or the tray icon on Linux to open the compact dashboard panel. You can close it or open the full window while Gent loads the boards. The panel uses the same visible boards as the full **Dashboard** tab. If the read confirms that no boards are published or all are hidden, Gent opens the tray menu.
 
 By default, the panel opens at 50% of the available work area’s width and 50% of its height. On macOS, X11 and Sway, the panel starts in the top-right corner. Drag the **Gent Dashboards** titlebar to slide it along the top edge or move it to another monitor. The panel follows the pointer on macOS and X11. On Sway it docks at the new position when you release it. Gent remembers the display and horizontal position for the next time you open the panel. Other Wayland compositors control window placement.
 

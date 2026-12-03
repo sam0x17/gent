@@ -238,9 +238,7 @@ fn run() -> Result<()> {
     }
     #[cfg(target_os = "macos")]
     let diagnose = flags.iter().any(|f| f == "--notification-diagnostics");
-    if !flags.is_empty() {
-        protocol::line("gent-desktop-ready")?;
-    }
+    protocol::start(!flags.is_empty())?;
     let app = tauri::Builder::default()
         .manage(Shell::new())
         .manage(popup::Popup::default())
