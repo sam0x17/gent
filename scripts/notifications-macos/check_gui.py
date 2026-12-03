@@ -58,13 +58,14 @@ def line_before(stream, child, deadline):
 
 
 @contextmanager
-def tray(executable, launch):
+def tray(executable, launch, *, diagnostics=True):
     args = [ROOT / "assets/branding/inkling-512.png", "tray"]
+    flags = ["--notification-diagnostics"] if diagnostics else []
     with ExitStack() as cleanup:
         errors = cleanup.enter_context(tempfile.TemporaryFile())
         gui_errors = cleanup.enter_context(tempfile.NamedTemporaryFile())
         if launch == "direct":
-            child = subprocess.Popen([executable, *args, "--notification-diagnostics"],
+            child = subprocess.Popen([executable, *args, *flags],
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=gui_errors, bufsize=0)
             writer, reader = child.stdin, child.stdout
         else:
@@ -80,7 +81,7 @@ def tray(executable, launch):
             output_guard = endpoint(output_path, os.O_WRONLY, "wb")
             child = subprocess.Popen(["/usr/bin/open", "-n", "-g", "-W", "--stdin", input_path,
                                       "--stdout", output_path, "--stderr", gui_errors.name, "-a", executable.parents[2],
-                                      "--args", *args, "--launch-services", "--notification-diagnostics"],
+                                      "--args", *args, "--launch-services", *flags],
                                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
         try:
             first = line_before(reader, child, time.monotonic() + 30)
@@ -138,9 +139,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--launch", choices=["ls", "direct", "both"], default="ls")
     parser.add_argument("--location", choices=["applications", "build"], default="applications")
+    parser.add_argument("--tray-focus", action="store_true",
+                        help="test physical mini-panel input in a disposable Aqua login with Accessibility access")
+    parser.add_argument("--app", type=Path, help="existing signed Gent.app for --tray-focus")
     options = parser.parse_args()
     if sys.platform != "darwin":
         sys.exit("Run on macOS.")
+    if options.tray_focus:
+        from tray_focus import check
+        if subprocess.run(["pgrep", "-x", "GentDesktop"], capture_output=True).returncode == 0:
+            parser.error("use a disposable login without an existing Gent Desktop")
+        executable = options.app.resolve() / "Contents/MacOS/GentDesktop" if options.app else build_tray()
+        subprocess.run(["codesign", "--verify", "--strict", "-R=identifier link.gent.notifications",
+                        executable.parents[2]], check=True)
+        with tempfile.TemporaryDirectory(prefix="gent-focus-") as scratch:
+            with tray(executable, "ls", diagnostics=False) as connection:
+                check(executable, connection, line_before, Path(scratch))
+        return
+    if options.app:
+        parser.error("--app requires --tray-focus")
     executable = build_tray()
     with ExitStack() as cleanup:
         if options.location == "applications":

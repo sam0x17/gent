@@ -77,6 +77,7 @@ private enum ResizeEdge: Int32 {
 
 private final class TrayControl: NSView {
     weak var popup: NSWindow?
+    private var openOnRelease = false
     private var clickedDisplay: CGDirectDisplayID?
     // A screen without a stable UUID can still remember a size for this session.
     private var sessionSizes: [CGDirectDisplayID: NSSize] = [:]
@@ -129,7 +130,21 @@ private final class TrayControl: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.control) { click(true) } else { activate() }
+        openOnRelease = false
+        if event.modifierFlags.contains(.control) {
+            click(true)
+        } else if popup != nil {
+            activate()
+        } else {
+            // Let the menu-bar press finish before transferring keyboard focus.
+            openOnRelease = true
+        }
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard openOnRelease else { return }
+        openOnRelease = false
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { activate() }
     }
 
     override func rightMouseDown(with event: NSEvent) { click(true) }
@@ -396,8 +411,10 @@ private final class TrayControl: NSView {
                                                    name: NSApplication.didChangeScreenParametersNotification, object: nil)
         }
         watchForDismissal()
-        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
         panel.makeKeyAndOrderFront(nil)
+        // This opening was requested by the user at the status item. The
+        // previously active app may still own the keyboard after ordering.
+        NSApp.activate(ignoringOtherApps: true)
         trayLog.notice("Dashboard panel ordered front")
         return true
     }

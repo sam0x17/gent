@@ -1,5 +1,6 @@
 """Drive the trusted WebKit presenter through Linux accessibility actions."""
 from contextlib import contextmanager, ExitStack
+from multiprocessing import get_context
 import os
 from pathlib import Path
 import signal
@@ -392,6 +393,19 @@ def mapped_panel(process, tray, area):
     return xid
 
 
+def foreground_editor():
+    """Run a normal GTK client that records real input before the tray host activates Gent."""
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    window = Gtk.Window(title="Tray fixture application")
+    entry = Gtk.Entry()
+    entry.get_accessible().set_name("Foreground editor")
+    window.add(entry)
+    window.show_all()
+    Gtk.main()
+
+
 def panel_content(process, xid, heading):
     close = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True),
                      "tray close button")
@@ -572,13 +586,17 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
                     tab.getState().contains(pyatspi.STATE_SELECTED) and field.queryText().getText(0, -1) == draft)
 
         open_menu(tray.context_menu, "secondary activation menu with a published board")
-        # A different X11 client has focus before the panel host sends Activate.
-        other = subprocess.Popen(["xmessage", "-title", "Tray fixture application", "-geometry", "180x80", "Fixture"])
+        other = get_context("spawn").Process(target=foreground_editor)
+        other.start()
         try:
-            xid, = wait_for(other, lambda: visible_windows("Tray fixture application"), "other app window")
+            xid, = wait_for(process, lambda: visible_windows("Tray fixture application"), "other app window")
+            editor = wait_for(process, lambda: find(pyatspi.ROLE_TEXT, "Foreground editor", exact=True),
+                              "other app editor").queryText()
             def focus_other():
+                key = "y" if editor.getText(0, -1) == "x" else "x"
                 subprocess.run(["xdotool", "windowactivate", "--sync", xid, "mousemove", "--window", xid,
-                                "28", "20", "click", "1"], check=True, timeout=5)
+                                "28", "12", "click", "1", "key", "ctrl+a", key], check=True, timeout=5)
+                wait_for(process, lambda: editor.getText(0, -1) == key, "keyboard input reached the other app")
                 assert subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip() == xid
 
             for opening, key in (("cold", "space"), ("warm", "Escape"), ("warm", "space")):
@@ -590,7 +608,9 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
                          f"first {key} dismissed the {opening} panel at map", timeout=5)
             reopen_before_clear(process, tray, areas[0], heading)
             focus_other()
-            close, document, _ = open_panel()
+            close, document, native = open_panel()
+            active = subprocess.check_output(["xdotool", "getactivewindow"], text=True).strip()
+            assert active == str(native.get_xid()), f"expected active mini {native.get_xid()}, got {active}"
             assert close.getState().contains(pyatspi.STATE_FOCUSED), "Close lacked initial keyboard focus"
             subprocess.run(["xdotool", "key", "Tab"], check=True)
             wait_for(process, lambda: pyatspi.findDescendant(document, lambda item:
@@ -615,7 +635,7 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             wait_for(process, lambda: not visible_windows(panel_title), "first physical click dismissed header ×")
         finally:
             other.terminate()
-            other.wait(timeout=5)
+            other.join(timeout=5)
         assert preserved()
         close, document, native = open_panel()
         saved = resize_panel(process, native, areas[0], document)

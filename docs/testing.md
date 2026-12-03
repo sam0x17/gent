@@ -112,6 +112,8 @@ The smoke copies the signed app to a temporary location, opens its setup and Das
 
 To check mini-panel focus in the Mac login, publish a board, bring TextEdit to the front and click the Gent menu-bar icon once. With the pointer still on the icon, press Space. It should activate the panel’s focused close button and leave the TextEdit document untouched. Repeat on the next open to cover reuse of the hidden panel.
 
+In a disposable Aqua login with Accessibility access, run `python3 scripts/notifications-macos/check_gui.py --tray-focus --app /path/to/Gent.app` to exercise the first keypress, the first dashboard click and click-away while a dashboard read is pending.
+
 ### macOS notification attribution
 
 In a logged-in Mac terminal, run `python3 scripts/notifications-macos/check_gui.py` from the client checkout. It copies the signed candidate into a disposable folder under `~/Applications`, launches it through Launch Services, and exchanges fixture data on private pipes. The check leaves an existing `~/Applications/Gent.app` alone. Account publication, the watcher and the daemon stay offline throughout the check.
