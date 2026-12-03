@@ -5,7 +5,7 @@ import subprocess
 
 import pyatspi
 from desktop_tray_fixture import TrayHost
-from desktop_webkit_fixture import find, pointer_click, visible_windows, wait_for
+from desktop_webkit_fixture import Gdk, GdkX11, find, pointer_click, visible_windows, wait_for
 from mcp_client import Client
 
 
@@ -51,11 +51,25 @@ def drag(process, document, order, *, cancel, from_title=False, columns=1):
     dragged = order[-1]
     handle = control(process, dragged if from_title else "Reorder " + dragged, document)
     handle.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-    box = handle.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-    x, y = box.x + box.width // 2, box.y + box.height // 2
-    subprocess.run(["xdotool", "mousemove", str(x), str(y), "mousedown", "1",
-                    "mousemove", str(x + 12), str(y)], check=True)
+    aimed = None
+
+    def aim():
+        nonlocal aimed
+        box = handle.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        center = (box.x + box.width // 2, box.y + box.height // 2)
+        hit = document.queryComponent().getAccessibleAtPoint(*center, pyatspi.DESKTOP_COORDS)
+        if hit == handle or (hit and pyatspi.findAncestor(hit, lambda node: node == handle)):
+            if center == aimed:
+                return center
+            subprocess.run(["xdotool", "mousemove", *map(str, center)], check=True)
+            aimed = center
+
+    x, y = wait_for(process, aim, f"pointer over {handle.name} after layout")
     try:
+        subprocess.run(["xdotool", "mousedown", "1"], check=True)
+        wait_for(process, lambda: handle.getState().contains(pyatspi.STATE_FOCUSED),
+                 f"physical press on {handle.name}")
+        subprocess.run(["xdotool", "mousemove", str(x + 12), str(y)], check=True)
         chooser = control(process, "Move " + dragged, document, role=None)
         slots = [child for child in chooser if child.getRole() == BUTTON]
         assert len(slots) == len(order)
@@ -205,10 +219,17 @@ def exercise_board_windows(cli, home, env, stop):
                     activate(control(process, "Enter dashboard fullscreen", mini, role=None))
                     wait_for(process, lambda: fullscreen_window(xid), "mini fullscreen before reorder")
                     control(process, "Exit dashboard fullscreen", mini, role=None)
+                    # Openbox and the fullscreen button can both update while
+                    # WebKit still lays out the cards at the docked size.
+                    display = Gdk.Display.get_default()
+                    window = GdkX11.X11Window.foreign_new_for_display(display, int(xid))
+                    monitor = display.get_monitor_at_window(window).get_geometry()
+                    full = (monitor.x, monitor.y, monitor.width, monitor.height)
+                    wait_for(process, lambda: tuple(mini.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)) == full,
+                             "fullscreen WebKit viewport before reorder")
                     columns = drag(process, mini, order, cancel=True, columns=None)
                     layout(process, mini, order, {"Blue"})
-                    # Compare with the restored gallery. The native fullscreen
-                    # event can precede WebKit's first fullscreen layout.
+                    # The gallery is hidden from accessibility while the chooser is open.
                     def same_tracks():
                         bounds = [card(mini, name).queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
                                   for name in order]
