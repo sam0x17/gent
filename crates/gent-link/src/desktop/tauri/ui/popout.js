@@ -1,7 +1,7 @@
 (() => {
   const {byId, notice, setupDashboardFullscreen} = window.gentUI;
   const dashboards = window.gentDashboards;
-  dashboards.mount(byId("dashboard-content"), {single: true});
+  dashboards.mount(byId("dashboard-content"), {single: true, header: byId("popout-info")});
   setupDashboardFullscreen();
   byId("close-dashboard").addEventListener("click", () => {
     window.gent.send({op: "close_dashboard_window"})

@@ -7,7 +7,7 @@ window.gentDashboards = (() => {
   let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
   let refreshQueued = false;
-  let tray = false, single = false, ordering, pendingMove, grid;
+  let tray = false, single = false, singleHeader, ordering, pendingMove, grid;
 
   window.addEventListener("message", event => {
     const height = event.data?.gentBoardHeight;
@@ -130,14 +130,15 @@ window.gentDashboards = (() => {
 
   function createCard(row) {
     const node = el("article", null, "board-card");
-    const header = el("header", null, "board-bar");
+    const header = singleHeader || el("header", null, "board-bar");
     const heading = el("div", null, "board-heading");
     const h2 = el("h2"), chat = el("span", null, "board-publisher");
     heading.append(h2, chat);
     header.append(heading);
     const body = el("div", null, "board-document");
     const actions = el("div", null, "board-actions");
-    node.append(header, body, actions);
+    if (!singleHeader) node.append(header);
+    node.append(body, actions);
     const card = {node, title:h2, chat, body, actions, row, source:null, frame:null};
     if (row.agent) {
       node.dataset.agent = row.agent;
@@ -317,6 +318,7 @@ window.gentDashboards = (() => {
       if (!keys.has(key)) {
         removeDocument(card);
         card.node.remove();
+        singleHeader?.replaceChildren();
         cards.delete(key);
       }
     }
@@ -438,6 +440,7 @@ window.gentDashboards = (() => {
   function mount(container, options = {}) {
     tray = options.tray === true;
     single = options.single === true;
+    singleHeader = single ? options.header : null;
     summary = el("p", null, "board-summary");
     feedback = el("p", null, "board-feedback");
     feedback.setAttribute("role", "status");

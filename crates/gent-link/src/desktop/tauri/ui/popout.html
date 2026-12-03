@@ -7,18 +7,17 @@
   <title>Gent Dashboard</title>
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="dashboard.css">
-  <style>
-    header { display: flex; justify-content: flex-end; gap: 4px; padding: 4px 10px }
-    .dashboard-fullscreen > header { order: 1 }
-  </style>
   <script defer src="ui.js"></script>
   <script defer src="dashboards.js"></script>
   <script defer src="popout.js"></script>
 </head>
-<body>
-  <header aria-label="Dashboard window controls">
+<body class="popout">
+  <header class="board-bar popout-bar" aria-label="Dashboard details and controls">
+    <div id="popout-info"></div>
     <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen"></button>
-    <button type="button" id="close-dashboard" aria-label="Close dashboard window" title="Close dashboard window">×</button>
+    <button type="button" id="close-dashboard" aria-label="Close dashboard window" title="Close dashboard window">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
   </header>
   <p role="status" id="bridge-error" hidden></p>
   <main id="dashboard-content"></main>

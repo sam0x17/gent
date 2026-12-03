@@ -111,6 +111,15 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
   .board-bar { padding-left: 7px }
 }
 
+.popout .popout-bar { gap: 2px; padding: 4px 8px; background: var(--toolbar) }
+#popout-info { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px }
+.popout-bar button { width: 32px; height: 32px }
+.popout-bar button svg { width: 16px; height: 16px }
+.popout-bar button:focus-visible { outline-offset: -2px }
+.popout #dashboard-content { height: auto; padding: 0 }
+.popout .board-bay { margin: 0; padding: 0 }
+.popout .board-card { border: 0; border-radius: 0 }
+
 .tray { position: relative; --resize-edge: 8px; --resize-corner: 16px }
 @media (min-resolution: 2dppx) {
   .tray { --resize-edge: 12px }

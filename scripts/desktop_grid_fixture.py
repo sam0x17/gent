@@ -90,6 +90,73 @@ def singles(*lines):
     return [[(agent, 1) for agent in line] for line in lines]
 
 
+def exercise_popout(f, until, resize, fullscreen):
+    def click_button(selector):
+        x, y = f.js(f'''const r = select({json.dumps(selector)}).getBoundingClientRect();
+                        return [r.x+r.width/2, r.y+r.height/2]''')
+        f.mouse_at(x, y)
+        f.input("click", "1")
+
+    until('select("iframe")?.offsetHeight === 920', "tall standalone board loaded")
+    button_boxes = '''return [...select("header").querySelectorAll("button")].map(button => {
+        const r = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.x+r.width/2, r.y+r.height/2);
+        return [button.ariaLabel, r.x, r.y, r.width, r.height, button.contains(hit) && !button.disabled];
+    })'''
+    for width in (1200, 350):
+        resize(width)
+        for active in (False, True):
+            if active:
+                fullscreen(True)
+            assert not f.js("return gridControlsVisible()")
+            check_layout(f, singles("B"), 1)
+            assert f.js('''const bar = select("header"), r = bar.getBoundingClientRect();
+                const frame = select("iframe").getBoundingClientRect();
+                const heading = bar.querySelector("h2"), chat = bar.querySelector(".board-publisher"),
+                      time = bar.querySelector("time");
+                const refresh = bar.querySelector("button").getBoundingClientRect();
+                const inHeader = n => {
+                    if (!shown(n)) return false;
+                    const box = n.getBoundingClientRect();
+                    return box.left >= 0 && box.right <= refresh.left &&
+                        box.top >= r.top && box.bottom <= r.bottom;
+                };
+                return document.querySelectorAll("header").length === 1 && r.top === 0 &&
+                    [heading, chat, time].every(inHeader) && heading.textContent === "Board B" &&
+                    chat.textContent === "Chat B" && time.dateTime === new Date(1700000000000).toISOString() &&
+                    Math.abs(frame.top-r.bottom) <= 1 && frame.left === 0 &&
+                    Math.abs(select(".board-bay").getBoundingClientRect().right-innerWidth) <= 1 &&
+                    Math.abs(frame.right-select(".board-bay").clientWidth) <= 1'''), (width, active)
+            buttons = f.js(button_boxes)
+            assert [b[0] for b in buttons] == ["Request dashboard update",
+                ("Exit" if active else "Enter") + " dashboard fullscreen", "Close dashboard window"], buttons
+            assert all(b[2:5] == buttons[0][2:5] and b[3] > 0 and b[4] > 0 and b[5] for b in buttons), buttons
+            f.js('select(".board-bay").scrollTop = 180')
+            assert f.js('return select("iframe").getBoundingClientRect().top < 0')
+            assert f.js(button_boxes) == buttons, (width, active)
+            f.js('select(".board-bay").scrollTop = 0')
+        fullscreen(False)
+
+    f.js('boards[0].board.title="Revised board"; boards[0].revision++; boards[0].updated_at+=60; reply()')
+    assert f.js('return select("header h2").textContent === "Revised board" && '
+                'select("header time").dateTime === new Date(1700000060000).toISOString()')
+    click_button('[aria-label="Request dashboard update"]')
+    until("edits.length", "clicked the revised board's refresh button")
+    assert f.js("return edits.splice(0)") == [{"op":"dashboard_refresh", "agent":"B", "revision":2}]
+
+    # Deliver the actual invalidation event while the next scoped read is empty.
+    f.js('boards=[]; emit({dashboard_invalidated:true})')
+    assert not f.js('return !!select("iframe, header h2, header time, header .board-publisher")')
+    buttons = f.js(button_boxes)
+    assert [b[0] for b in buttons] == ["Enter dashboard fullscreen", "Close dashboard window"], buttons
+    assert all(b[5] for b in buttons), buttons
+    fullscreen(True)
+    click_button("#close-dashboard")
+    until("edits.length", "clicked Close on an empty fullscreen window")
+    assert f.js("return edits.splice(0)") == [{"op":"close_dashboard_window"}]
+    print("PASS standalone header, flush content, pinned controls and empty-window actions")
+
+
 def exercise_grid(f, ui, wait):
     def until(condition, description):
         wait(lambda: f.js("return " + condition), description)
@@ -119,7 +186,8 @@ def exercise_grid(f, ui, wait):
 
     for shell in ("index.html", "tray.html", "popout.html"):
         standalone = shell == "popout.html"
-        initial = "boards = sourceRows.slice(0,1); columns=4; rows=2; boards[0].grid_span=3;" if standalone else ""
+        initial = ("boards=[sourceRows[1]]; columns=4; rows=2; boards[0].grid_span=3; "
+                   "boards[0].updated_at=1700000000;" if standalone else "")
         page = "tray_dashboard" if shell == "tray.html" else "dashboard"
         mock = f"<script>const page={json.dumps(page)};{BRIDGE}{initial}</script>"
         html = (ui / shell).read_text().replace("</head>", mock + "</head>")
@@ -127,16 +195,14 @@ def exercise_grid(f, ui, wait):
         wait(lambda: not f.web.is_loading(), shell+" loaded")
         if not standalone:
             f.js('emit({visible:true})')
-        until('visibleIds() === '+json.dumps("A" if standalone else "ABCDEFGH"), shell+" received its boards")
+        until('visibleIds() === '+json.dumps("B" if standalone else "ABCDEFGH"), shell+" received its boards")
+        if standalone:
+            exercise_popout(f, until, resize, fullscreen)
+            continue
         resize(1200)
         assert not f.js("return gridControlsVisible()"), shell
         windowed = f.js("return positions().cards.map(r=>[r[0],r[1],r[3]])")
         fullscreen(True)
-        if standalone:
-            assert not f.js("return gridControlsVisible()")
-            check_layout(f, singles("A"), 1)
-            fullscreen(False)
-            continue
 
         until("shown(size())", shell+" exposes its fullscreen grid size")
         assert f.js('return size().value') == "2x0"
