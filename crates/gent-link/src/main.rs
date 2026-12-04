@@ -49,7 +49,7 @@ use std::{io::Write, path::PathBuf};
     name = "gent",
     version,
     about = "Permissioned communication between chats",
-    after_help = "Guided setup: gent setup\nScripted setup: gent auth login && gent setup --new demo --no-input\nLocal development: gent setup --local demo\nConnect a host: gent mcp serve --binding /private/path/to/chat.key"
+    after_help = "Guided setup: gent setup\nScripted setup: gent login && gent setup --new demo --no-input\nLocal development: gent setup --local demo\nConnect a host: gent mcp serve --binding /private/path/to/chat.key"
 )]
 struct Cli {
     /// Isolated state directory for development (default: ~/.gent).
@@ -127,6 +127,8 @@ enum Command {
         #[command(subcommand)]
         command: Option<SyncCommand>,
     },
+    /// Sign in with GitHub (alias for `gent auth login`).
+    Login(auth::LoginArgs),
     /// Sign in to Gent's service, inspect the account session, or sign out.
     Auth {
         #[command(subcommand)]
@@ -641,7 +643,12 @@ async fn main() {
     }
 }
 
-async fn execute(cli: Cli) -> Result<()> {
+async fn execute(mut cli: Cli) -> Result<()> {
+    if let Some(Command::Login(args)) = cli.command {
+        cli.command = Some(Command::Auth {
+            command: Some(auth::Command::Login(args)),
+        });
+    }
     let chat_output = matches!(
         &cli.command,
         Some(Command::Agent { .. } | Command::Agents { .. } | Command::Resolve { .. })
@@ -991,7 +998,9 @@ async fn execute(cli: Cli) -> Result<()> {
             command: Some(ClusterCommand::Status),
         }) => node::cluster_status(&home).await?,
         Some(Command::Cluster { command: None }) => owner(&home, OwnerOp::Status).await?,
-        Some(Command::Daemon { .. } | Command::Auth { .. } | Command::Desktop(_)) => unreachable!(),
+        Some(
+            Command::Daemon { .. } | Command::Auth { .. } | Command::Login(_) | Command::Desktop(_),
+        ) => unreachable!(),
         Some(Command::Hooks { .. } | Command::Completions { .. }) => unreachable!(),
         Some(Command::Mcp {
             command:

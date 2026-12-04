@@ -44,18 +44,30 @@ pub enum Command {
     /// Renew an active session near expiry; never signs in or revives a revoked session.
     Renew,
     /// Sign in with GitHub. SSH sessions use the device-code flow by default.
-    Login {
-        #[arg(long)]
-        headless: bool,
-        /// Print the browser URL without opening it; still uses a local callback.
-        #[arg(long, conflicts_with = "headless")]
-        no_browser: bool,
-        /// Alternate Gent service origin. HTTPS is required except on loopback.
-        #[arg(long)]
-        service: Option<String>,
-    },
+    Login(LoginArgs),
     /// Stop using this session and revoke it at the service. Retry if offline.
     Logout,
+}
+
+#[derive(clap::Args)]
+pub struct LoginArgs {
+    /// Use GitHub device authorization.
+    #[arg(long)]
+    pub headless: bool,
+    /// Print the browser URL and wait for a local callback.
+    #[arg(long, conflicts_with = "headless")]
+    pub no_browser: bool,
+    /// Alternate Gent service origin. HTTPS is required except on loopback.
+    #[arg(long)]
+    pub service: Option<String>,
+}
+
+pub(crate) async fn confirm_login(home: &Path, args: LoginArgs, interactive: bool) -> Result<()> {
+    execute(home, Command::Login(args)).await?;
+    if interactive {
+        eprintln!("GitHub sign-in confirmed.");
+    }
+    Ok(())
 }
 
 #[derive(Serialize, Deserialize)]
@@ -550,11 +562,11 @@ pub(crate) async fn desktop_login(home: &Path) -> Result<Value> {
     };
     execute_at(
         &directory,
-        Command::Login {
+        Command::Login(LoginArgs {
             headless: false,
             no_browser: false,
             service,
-        },
+        }),
         true,
     )
     .await
@@ -743,11 +755,11 @@ async fn execute_at(directory: &Path, command: Command, desktop: bool) -> Result
         save(&path, None)?;
         return Ok(json!({"status":"signed_out"}));
     }
-    let Command::Login {
+    let Command::Login(LoginArgs {
         headless,
         no_browser,
         service,
-    } = command
+    }) = command
     else {
         unreachable!()
     };

@@ -165,7 +165,7 @@ Shell hooks must use a clearly marked managed block or dedicated sourced file. R
 | Command | Behavior |
 | --- | --- |
 | `gent auth` / `gent auth status` | Show the signed-in account and session state without printing credentials. |
-| `gent auth login` | Sign in with GitHub through a browser, with a device-code flow for headless machines. |
+| `gent login` or `gent auth login` | Sign in with GitHub through a browser, or use `--headless` for device authorization. Both commands verify and reuse an active service session. |
 | `gent auth billing [--no-browser]` | Open the signed-in account’s billing page. On a headless machine, print a private link that expires in five minutes. |
 | `gent auth renew` | Renew a currently active session during its final seven days, preserving credentials and encryption keys. The daemon also checks automatically. |
 | `gent auth logout` | Disable and revoke this installation's service session, preserving encryption identity and local data. Retry if server revocation is pending. |

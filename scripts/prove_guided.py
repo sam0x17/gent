@@ -62,6 +62,7 @@ def prove(binary, root, env, origin, fault, calls):
                 process.wait(timeout=5)
             os.close(master)
             (root / (home.name + '-terminal.log')).write_bytes(output)
+        return output
 
     def identity(home):
         cfg = tomllib.loads((home / 'config.toml').read_text())
@@ -76,6 +77,12 @@ def prove(binary, root, env, origin, fault, calls):
         assert not empty.exists()
         terminal(empty, [('Set up Gent:', b'\x04')], code=1)
         assert not empty.exists()
+        calls_before = len(calls)
+        output = terminal(empty, [('Set up Gent:', b'2\n'),
+            ('full gent cluster join command:', b'gent cluster join invalid\n')], code=1)
+        assert b'invalid pairing code' in output
+        assert b'Checking GitHub sign-in' not in output and len(calls) == calls_before
+        assert not (empty / 'auth/session.json').exists()
 
         home = root / 'guided-scripted'
         homes.append(home)

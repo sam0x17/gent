@@ -12,7 +12,7 @@ Free includes Babysitter on Stable and Beta for eligible goals in managed Codex 
 
 To use multiple active nodes in one cluster, open your account with `gent auth billing` on a signed-in machine. Pro costs $8 USD per month for one person and includes chat dashboards. Pro has no plan limit on active nodes per cluster. Protocol limits still apply. The account page shows whether checkout is available. [Plans and pricing](https://gent.link/pricing)
 
-If you already have a cluster, choose to join with a node invitation code or an invitation file. After enrollment the wizard starts the per-user daemon and offers the integrations below. `gent daemon install` runs the same wizard.
+If you already have a cluster, choose to join with a node invitation code or an invitation file. At the code prompt, paste the code itself or the full `gent cluster join CODE` command from the existing node. Setup checks the code format before starting GitHub sign-in and reuses an active Gent account session. After enrollment the wizard starts the per-user daemon and offers the integrations below. `gent daemon install` runs the same wizard.
 
 Every interactive run offers these choices, including when completing an
 already enrolled node. Every yes/no setup question defaults to Yes:

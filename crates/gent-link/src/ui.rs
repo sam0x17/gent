@@ -107,7 +107,7 @@ impl Output {
             Some(C::Daemon { .. }) => "Daemon",
             Some(C::Desktop(_)) => "Desktop",
             Some(C::Setup { .. }) => "Setup",
-            Some(C::Auth { .. }) => "Account",
+            Some(C::Auth { .. } | C::Login(_)) => "Account",
             Some(C::Node { .. }) => "Node",
             Some(C::Nodes) => "Nodes",
             Some(C::Stats) => "Stats",

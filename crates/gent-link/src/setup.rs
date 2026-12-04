@@ -277,7 +277,7 @@ fn plan(
                 "1" | "new" => options.new_cluster = Some(prompt(true, "Cluster name: ", "")?),
                 "2" | "join" => {
                     return Ok(Plan::CodeJoin {
-                        code: prompt(true, "Node invitation code: ", "")?,
+                        code: crate::enrollment::prompt_code()?.expose().to_string(),
                     });
                 }
                 "3" | "invitation" => {
@@ -377,13 +377,14 @@ pub async fn install(
             if human {
                 eprintln!("Checking GitHub sign-in for Gent setup...");
             }
-            auth::execute(
+            auth::confirm_login(
                 &home,
-                auth::Command::Login {
+                auth::LoginArgs {
                     headless: options.headless,
                     no_browser: options.no_browser,
                     service: options.service.clone(),
                 },
+                interactive,
             )
             .await?;
         } else {

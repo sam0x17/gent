@@ -76,23 +76,26 @@ async fn join_inner(home: &Path, mut args: crate::pairing::JoinArgs) -> Result<V
     let code = if resume.is_some() {
         None
     } else {
-        let raw = match (&args.cluster, &args.code_file) {
-            (Some(code), None) => Zeroizing::new(code.clone()),
-            (None, Some(file)) => Zeroizing::new(
-                storage::private(file)?
-                    .text
-                    .context("code file is missing")?,
-            ),
+        let code = match (&args.cluster, &args.code_file) {
+            (Some(code), None) => Code::parse(code.trim())?,
+            (None, Some(file)) => {
+                let raw = Zeroizing::new(
+                    storage::private(file)?
+                        .text
+                        .context("code file is missing")?,
+                );
+                Code::parse(raw.trim())?
+            }
             (None, None) => {
                 ensure!(
                     crate::setup::interactive(crate::ui::human() && !args.no_input),
                     "provide a node invitation code or --code-file for noninteractive joining"
                 );
-                prompt("Node invitation code: ")?
+                prompt_code()?
             }
             _ => anyhow::bail!("supply either a code or --code-file"),
         };
-        Some(Code::parse(raw.trim())?)
+        Some(code)
     };
     let directory = home.join("auth/enrollment");
     let file = match (&code, resume) {
@@ -113,13 +116,14 @@ async fn join_inner(home: &Path, mut args: crate::pairing::JoinArgs) -> Result<V
     // The code authenticates encrypted bootstrap data; it never selects an origin.
     storage::directory(home)?;
     if crate::setup::interactive(crate::ui::human() && !args.no_input) {
-        auth::execute(
+        auth::confirm_login(
             home,
-            auth::Command::Login {
+            auth::LoginArgs {
                 headless: true,
                 no_browser: false,
                 service: None,
             },
+            true,
         )
         .await?;
     }

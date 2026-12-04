@@ -1,6 +1,36 @@
 use super::*;
 use gent_daemon::store::Store;
 
+#[test]
+fn interactive_code_accepts_bare_codes_and_printed_join_commands() {
+    for invitation in [
+        Code::generate().unwrap(),
+        Code::named("test cluster", "node.one").unwrap(),
+    ] {
+        let code = invitation.expose();
+        for input in [
+            code.to_string(),
+            format!("  gent  cluster\tjoin {}  \r\n", code.as_str()),
+        ] {
+            assert_eq!(parse_prompt_code(&input).unwrap().id(), invitation.id());
+        }
+        for input in [
+            "gent cluster join".to_string(),
+            format!("gent node add {}", code.as_str()),
+            format!("gent cluster join -- {}", code.as_str()),
+            format!("gent cluster join {} --no-input", code.as_str()),
+            format!("gent cluster join {}; echo text", code.as_str()),
+            format!("gent cluster join '{}'", code.as_str()),
+            "gent cluster join invalid".to_string(),
+        ] {
+            let err = parse_prompt_code(&input)
+                .err()
+                .expect("invalid prompt input");
+            assert!(!err.to_string().contains(code.as_str()));
+        }
+    }
+}
+
 fn invitations(root: &Path) -> (Invitation, Invitation) {
     let owner = root.join("owner");
     let mut cfg = config::initialize(&owner, "personal").unwrap();

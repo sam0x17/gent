@@ -114,11 +114,11 @@ mod tests {
         let previous = Snapshot::read(&path)?;
         let lease = home.join("account-entitlements.json");
         config::write_private(&lease, b"old lease")?;
-        let login = Command::Login {
+        let login = Command::Login(LoginArgs {
             headless: true,
             no_browser: true,
             service: None,
-        };
+        });
         assert!(execute_at(&directory, login, false).await.is_err());
         assert!(!lease.exists());
         assert!(previous.verify().is_err());
