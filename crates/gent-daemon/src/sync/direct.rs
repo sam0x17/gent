@@ -13,6 +13,7 @@ pub(crate) mod board_grant;
 pub(crate) mod board_html;
 mod bulk;
 mod chat_rename;
+mod contact;
 mod file_chunks;
 mod helper_routes;
 mod helper_service;
@@ -95,6 +96,11 @@ impl Drop for Direct {
 }
 
 impl Direct {
+    #[cfg(test)]
+    pub(crate) fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+
     pub(crate) async fn start(
         store: SharedStore,
         health: Arc<health::Health>,
@@ -122,6 +128,7 @@ impl Direct {
         };
         let key = SecretKey::generate();
         let mut builder = Endpoint::builder(presets::Minimal)
+            .hooks(contact::Contact::new(&store))
             .secret_key(key.clone())
             .alpns(vec![
                 quic::ALPN.to_vec(),

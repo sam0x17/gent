@@ -204,15 +204,16 @@ async fn mixed_hosts_inspect_tracked_remotes_and_keep_only_scoped_handoffs() -> 
 }
 
 #[tokio::test]
-async fn protocol_blocker_precedes_prepare_even_when_a_child_attaches_during_inspection()
--> Result<()> {
+async fn authorization_precedes_prepare_even_when_a_child_attaches_during_inspection() -> Result<()>
+{
     let f = Fixture::new()?;
     let listener = UnixListener::bind(f.home.path().join("daemon.sock"))?;
     let web = Uuid::new_v4().to_string();
     let check = async {
         f.route(&web, &f.cfg.node.id);
-        f.blocker
-            .set(Some("other native member has not confirmed protocol 16"));
+        f.blocker.set(Some(
+            "web suspension review requires an active native administrator",
+        ));
         let empty = f
             .run(None, |_, req| {
                 assert!(req.is_none());
@@ -231,7 +232,7 @@ async fn protocol_blocker_precedes_prepare_even_when_a_child_attaches_during_ins
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            "Suspension was not submitted. other native member has not confirmed protocol 16"
+            "Suspension was not submitted. web suspension review requires an active native administrator"
         );
         assert_eq!(f.checks.get(), 1);
         assert!(f.prepared.borrow().is_empty());

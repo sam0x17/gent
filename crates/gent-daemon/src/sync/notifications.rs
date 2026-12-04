@@ -53,6 +53,19 @@ impl Listener {
                 // request headers, which carry the transport credential.
                 let result =
                     listen(&relay, &wakeup, &health, &hints, &route, &store, take_over).await;
+                // A returning service client may be denied the data watch
+                // before it can receive "ready". Its ordered reads still work.
+                if relay.service()
+                    && result.as_ref().is_err_and(|error| {
+                        matches!(
+                            error.downcast_ref::<tokio_tungstenite::tungstenite::Error>(),
+                            Some(tokio_tungstenite::tungstenite::Error::Http(response))
+                                if matches!(response.status().as_u16(), 403 | 409)
+                        )
+                    })
+                {
+                    health.configuration_contact.notify_one();
+                }
                 health.watch_ended(
                     result.as_ref().err().map(|e| safe_reason(e)),
                     started.elapsed(),
@@ -246,4 +259,41 @@ async fn listen(
             }
         }
     }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn refused_service_watch_wakes_signed_sync_before_data_ready() -> Result<()> {
+    use crate::{config, store::Store, sync::test_http};
+    use std::sync::Mutex;
+
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("node");
+    config::initialize(&home, "watch-contact")?;
+    for status in [403, 409] {
+        let (relay, requests) = test_http::service(vec![(status, vec![], "")]).await;
+        let mut store = Store::open(&home)?;
+        store.transport_relay = Some(relay.clone());
+        let health = store.sync_health.clone();
+        let wakeup = store.sync_wakeup.clone();
+        let listener = Listener::start(
+            relay,
+            Arc::new(Mutex::new(store)),
+            wakeup,
+            health.connected.clone(),
+            Arc::default(),
+            health.clone(),
+        );
+        tokio::time::timeout(
+            Duration::from_secs(3),
+            health.configuration_contact.notified(),
+        )
+        .await?;
+        assert!(!health.connected.load(Ordering::SeqCst));
+        drop(listener);
+        let received = requests.await?;
+        assert_eq!(received.len(), 1);
+        assert!(received[0].0.starts_with("GET /v3/v1/watch "));
+    }
+    Ok(())
 }

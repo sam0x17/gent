@@ -482,6 +482,7 @@ async fn run(
     let mut previous_error = None;
     let configuration = crate::configuration_log::ConfigurationRelay::from_relay(relay.clone());
     let mut next_control = Instant::now();
+    let mut next_contact = Instant::now();
     loop {
         let cycle_started = Instant::now();
         health.stats.tick.notify_one();
@@ -721,6 +722,15 @@ async fn run(
             pause = pause.min(retry);
         }
         tokio::select! {
+            _ = async {
+                tokio::time::sleep_until(next_contact).await;
+                health.configuration_contact.notified().await;
+            } => {
+                // One read covers all peers. Keep one pending hint during a
+                // burst, without letting repeated handshakes drive a busy loop.
+                next_control = Instant::now();
+                next_contact = next_control + Duration::from_secs(5);
+            }
             _ = wakeup.notified() => {}
             _ = tokio::time::sleep(pause) => {}
         }

@@ -615,7 +615,7 @@ async fn review(
             break;
         }
         if support_checked_at != Some(dir.revision) {
-            progress.report("Checking peer compatibility for suspension…");
+            progress.report("Checking permission to suspend the selected node…");
             check_support(home, carrier).await?;
             support_checked_at = Some(dir.revision);
         }

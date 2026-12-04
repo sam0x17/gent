@@ -52,6 +52,7 @@ impl Transport {
         metrics: Arc<Metrics>,
     ) -> Result<Self> {
         let builder = Endpoint::builder(presets::Minimal)
+            .hooks(super::contact::Contact::new(&store))
             .secret_key(key)
             .clear_address_lookup()
             .relay_mode(RelayMode::Disabled)

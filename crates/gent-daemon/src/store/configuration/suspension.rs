@@ -67,29 +67,6 @@ impl StoreSession<'_> {
             member.hosted_by.is_none() && !member.suspended,
             "web suspension review requires an active native target"
         );
-        self.check_suspension_readers(
-            target,
-            crate::messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY,
-        )
-    }
-
-    fn check_suspension_readers(&self, target: &str, required: u8) -> Result<()> {
-        // Each remaining active native replica must decode the ordered header.
-        // The suspended target can upgrade before catching up.
-        for (id, peer) in &self.state.state().nodes {
-            if id != target
-                && id != self.identity.node.id()
-                && !peer.suspended
-                && peer.hosted_by.is_none()
-            {
-                ensure!(
-                    self.last_wire_version(id, &peer.signing_key)?
-                        .is_some_and(|v| v >= required),
-                    "update and reconnect {} ({id}), then refresh nodes so it can confirm suspension support at protocol {required}",
-                    peer.name
-                );
-            }
-        }
         Ok(())
     }
 
@@ -194,14 +171,6 @@ impl StoreSession<'_> {
             target.suspended != suspended,
             "node already has the requested suspension state"
         );
-        if suspended && self.identity.can_administer(&self.state) {
-            let required = if edit.suspension_review().is_some() {
-                crate::messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY
-            } else {
-                crate::messages::wire::NODE_SUSPENSION_CAPABILITY
-            };
-            self.check_suspension_readers(node_id, required)?;
-        }
         Ok(())
     }
 }

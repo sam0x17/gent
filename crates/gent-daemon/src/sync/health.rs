@@ -44,6 +44,7 @@ pub(crate) struct Health {
     pub(crate) connected: Arc<AtomicBool>,
     pub(crate) stats: Arc<StatsWatch>,
     pub(crate) verify_watch: tokio::sync::Notify,
+    pub(crate) configuration_contact: tokio::sync::Notify,
     pass: Mutex<Pass>,
     wss: Mutex<Option<Arc<super::notifications::wss::Metrics>>>,
     exchange: Mutex<Option<Arc<super::exchange::Exchange>>>,

@@ -52,9 +52,30 @@ fn reply(parent: &str) -> AgentOp {
     }
 }
 
+fn enroll_offline_node(p: &mut Pair) -> Result<String> {
+    let node = gent_crypto::NodeIdentity::generate()?;
+    let state = p.stores[0].identity.state(&p.stores[0].db)?;
+    let request =
+        node.request_enrollment(state.anchor(), state.checkpoint(), "offline", now() as u64)?;
+    p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: Uuid::new_v4().to_string(),
+            edit: ConfigurationEdit::EnrollNode {
+                request: STANDARD.encode(request.encode()?),
+                can_configure: false,
+                invitation: None,
+            },
+        },
+    )?;
+    p.pump();
+    Ok(node.id().to_owned())
+}
+
 #[tokio::test]
 async fn suspension_discards_unseen_records_and_stale_exchanges_across_restart() -> Result<()> {
     let mut p = Pair::new().await;
+    enroll_offline_node(&mut p)?;
     migrate(&mut p)?;
     let node = p.stores[1].identity.node.id().to_owned();
     let root = p.send(vec![])?["message_id"].as_str().unwrap().to_owned();
@@ -401,52 +422,29 @@ async fn web_suspension_preflight_requires_fresh_native_authority_and_is_read_on
 }
 
 #[tokio::test]
-async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_the_header()
--> Result<()> {
+async fn suspension_review_and_commit_allow_an_unrelated_peer_on_an_older_protocol() -> Result<()> {
     let mut p = Pair::new().await;
     let (_home, child, _, chat) = super::hosted_tests::host_web_chat(&mut p);
-    let target = gent_crypto::NodeIdentity::generate()?;
-    let state = p.stores[0].identity.state(&p.stores[0].db)?;
-    let request = target.request_enrollment(
-        state.anchor(),
-        state.checkpoint(),
-        "offline target",
-        now() as u64,
-    )?;
-    p.owner(
-        0,
-        OwnerOp::Configure {
-            request_id: Uuid::new_v4().to_string(),
-            edit: ConfigurationEdit::EnrollNode {
-                request: STANDARD.encode(request.encode()?),
-                can_configure: false,
-                invitation: None,
-            },
-        },
-    )?;
-    p.pump();
+    let target = enroll_offline_node(&mut p)?;
     migrate(&mut p)?;
     let other = p.stores[1].local_node_id().to_owned();
     let host = p.stores[0].local_node_id().to_owned();
-    let version = |p: &Pair, v: u8| -> Result<()> {
-        assert_eq!(
-            p.stores[0].db.execute(
-                "UPDATE wire_peers SET version=?2 WHERE peer=?1",
-                params![other, v]
-            )?,
-            1
-        );
-        Ok(())
-    };
+    // The other native reader last negotiated a version predating suspension.
+    assert_eq!(
+        p.stores[0]
+            .db
+            .execute("UPDATE wire_peers SET version=14 WHERE peer=?1", [&other],)?,
+        1
+    );
     let head = p.stores[0].configuration_log_head()?.unwrap();
     let expires_at = now() as u64 + 60;
     let plain = ConfigurationEdit::SetNodeSuspended {
-        node_id: target.id().into(),
+        node_id: target.clone(),
         suspended: true,
         at_revision: Some(head.sequence),
     };
     let migrated = ConfigurationEdit::SuspendNodeAfterMigration {
-        node_id: target.id().into(),
+        node_id: target.clone(),
         at_revision: head.sequence,
         expires_at,
         moved: vec![SuspensionMove {
@@ -458,7 +456,7 @@ async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_th
         }],
     };
     let recovery = ConfigurationEdit::SuspendNodeWithRecovery {
-        node_id: target.id().into(),
+        node_id: target.clone(),
         at_revision: head.sequence,
         expires_at,
         moved: vec![],
@@ -473,7 +471,7 @@ async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_th
         }],
     };
     let check = OwnerOp::CheckWebSuspensionSupport {
-        node_id: target.id().into(),
+        node_id: target.clone(),
     };
     assert!(
         p.owner(
@@ -486,62 +484,39 @@ async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_th
         .to_string()
         .contains("active native target")
     );
-    // Neither the offline target nor the hosted child needs to negotiate.
-    version(&p, 16)?;
     assert_eq!(p.owner(0, check.clone())?, json!({"supported": true}));
-    version(&p, 15)?;
-    let preflight_error = p.owner(0, check.clone()).unwrap_err().to_string();
-    assert!(preflight_error.contains(&other) && preflight_error.contains("protocol 16"));
-    let plain_id = Uuid::new_v4().to_string();
-    p.owner(
-        0,
-        OwnerOp::Configure {
-            request_id: plain_id.clone(),
-            edit: plain,
-        },
-    )?;
-    assert_eq!(
-        p.stores[0]
-            .prepare_configuration_proposal(&plain_id)?
-            .header
-            .review_expires_at,
-        None
-    );
-    for edit in [migrated, recovery] {
+    let mut propose = |edit| -> Result<Commit> {
         let id = Uuid::new_v4().to_string();
-        let submit = OwnerOp::Configure {
-            request_id: id.clone(),
-            edit,
-        };
-        let err = p.owner(0, submit.clone()).unwrap_err().to_string();
-        assert_eq!(err, preflight_error);
-        version(&p, 16)?;
-        p.owner(0, check.clone())?;
-        p.owner(0, submit)?;
-        assert_eq!(
-            p.stores[0]
-                .prepare_configuration_proposal(&id)?
-                .header
-                .review_expires_at,
-            Some(expires_at)
-        );
-        version(&p, 15)?;
-        let err = p.stores[0]
-            .prepare_configuration_proposal(&id)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains(&other) && err.contains("protocol 16"), "{err}");
-    }
+        p.owner(
+            0,
+            OwnerOp::Configure {
+                request_id: id.clone(),
+                edit,
+            },
+        )?;
+        p.stores[0].prepare_configuration_proposal(&id)
+    };
+    let plain = propose(plain)?;
+    assert_eq!(plain.header.review_expires_at, None);
+    assert_eq!(
+        propose(migrated)?.header.review_expires_at,
+        Some(expires_at)
+    );
+    let reviewed = propose(recovery)?;
+    assert_eq!(reviewed.header.review_expires_at, Some(expires_at));
     assert_eq!(p.stores[0].configuration_log_head()?.unwrap(), head);
-    suspend(&mut p, target.id(), true)?;
+    p.stores[0].accept_configuration_commit(&reviewed)?;
     assert!(
         p.owner(0, check)
             .unwrap_err()
             .to_string()
             .contains("active native target")
     );
-    // The former target never negotiated, and it is now a suspended reader.
-    p.owner(0, OwnerOp::CheckWebSuspensionSupport { node_id: other })?;
+    suspend(&mut p, &target, false)?;
+    let resumed = p.stores[0].configuration_log_head()?;
+    assert!(p.stores[0].accept_configuration_commit(&plain).is_err());
+    assert_eq!(p.stores[0].configuration_log_head()?, resumed);
+    assert!(!p.stores[0].identity.state(&p.stores[0].db)?.state().nodes[&target].suspended);
     Ok(())
 }
 

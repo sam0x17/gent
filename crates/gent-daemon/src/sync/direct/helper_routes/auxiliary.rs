@@ -88,6 +88,7 @@ impl Auxiliary {
         let mut report = NetReportConfig::minimal();
         report.https_probes = true;
         let mut builder = Endpoint::builder(presets::Minimal)
+            .hooks(crate::sync::direct::contact::Contact::new(&store))
             .secret_key(key)
             .clear_address_lookup()
             .relay_mode(RelayMode::Custom(relay_config.clone().into()))

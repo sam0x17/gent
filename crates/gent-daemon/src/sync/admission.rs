@@ -115,7 +115,7 @@ impl Relay {
         send(request, self.scope.as_ref()).await
     }
 
-    async fn admit(&self, scope: &Scope) -> Result<()> {
+    async fn admit(&self, scope: &Scope, configuration: &Notify) -> Result<()> {
         let path = if scope.peers.is_empty() {
             "v1/configuration/admission/self"
         } else {
@@ -126,6 +126,14 @@ impl Relay {
             .get(self.origin.join(path)?)
             .header(header::CACHE_CONTROL, "no-store");
         let response = scope.headers(request).send().await?;
+        // A reused peer connection may have no new handshake. A policy
+        // refusal still prompts a signed read; it never admits the request.
+        if matches!(
+            response.status(),
+            StatusCode::FORBIDDEN | StatusCode::CONFLICT
+        ) {
+            configuration.notify_one();
+        }
         ensure!(
             response.status() != StatusCode::NOT_FOUND,
             "service data admission requires a relay upgrade ({})",
@@ -148,15 +156,16 @@ impl Relay {
 /// Admit local RPC payloads against the same service policy as transport. An
 /// empty list includes the native caller; hosted identities must be supplied.
 pub(crate) async fn local_data(store: SharedStore, participants: Vec<String>) -> Result<()> {
-    let (relay, scope) = local(store, move |s| {
+    let (relay, scope, health) = local(store, move |s| {
         Ok((
             s.transport_relay.clone(),
             s.local_data_scope(&participants)?,
+            s.sync_health.clone(),
         ))
     })
     .await?;
     if let Some(relay) = relay.filter(Relay::service) {
-        relay.admit(&scope).await?;
+        relay.admit(&scope, &health.configuration_contact).await?;
     }
     Ok(())
 }
@@ -168,14 +177,14 @@ pub(super) async fn direct(
     endpoint: iroh::EndpointId,
     mut participants: Vec<String>,
 ) -> Result<()> {
-    let (relay, scope) = local(store, move |s| {
+    let (relay, scope, health) = local(store, move |s| {
         participants.push(s.direct_binding(endpoint, false)?.0);
         let scope = s.transport_scope(&participants)?;
-        Ok((s.transport_relay.clone(), scope))
+        Ok((s.transport_relay.clone(), scope, s.sync_health.clone()))
     })
     .await?;
     if let Some(relay) = relay.filter(Relay::service) {
-        relay.admit(&scope).await?;
+        relay.admit(&scope, &health.configuration_contact).await?;
     }
     Ok(())
 }
@@ -184,6 +193,7 @@ pub(super) async fn direct(
 mod tests {
     use super::*;
     use crate::sync::test_http::server_with_headers;
+    use futures_util::FutureExt;
     use uuid::Uuid;
 
     #[tokio::test]
@@ -203,12 +213,18 @@ mod tests {
         let helper = Uuid::new_v4().to_string();
         let peers = BTreeSet::from([peer, helper]);
         let scope = Scope::new(7, peers.clone()).unwrap();
-        relay.admit(&scope).await.unwrap();
-        for _ in 0..5 {
-            assert!(relay.admit(&scope).await.is_err());
+        let configuration = Notify::new();
+        relay.admit(&scope, &configuration).await.unwrap();
+        assert!(configuration.notified().now_or_never().is_none());
+        for expected_hint in [true, true, false, false, false] {
+            assert!(relay.admit(&scope, &configuration).await.is_err());
+            assert_eq!(
+                configuration.notified().now_or_never().is_some(),
+                expected_hint
+            );
         }
         relay
-            .admit(&Scope::new(9, peers.clone()).unwrap())
+            .admit(&Scope::new(9, peers.clone()).unwrap(), &configuration)
             .await
             .unwrap();
         let requests = requests.await.unwrap();
@@ -233,7 +249,9 @@ mod tests {
     async fn native_only_admission_declares_revision_without_a_synthetic_peer() -> Result<()> {
         let (relay, requests) =
             server_with_headers(vec![(204, vec![], "X-Gent-Suspension: 1\r\n")]).await;
-        relay.admit(&Scope::new(14, BTreeSet::new())?).await?;
+        relay
+            .admit(&Scope::new(14, BTreeSet::new())?, &Notify::new())
+            .await?;
         let received = requests.await?;
         assert!(
             received[0]

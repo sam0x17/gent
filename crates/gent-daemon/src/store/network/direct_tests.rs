@@ -804,3 +804,188 @@ async fn migration_requires_a_bound_relay_for_every_data_scope() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn returning_quic_peer_fetches_signed_policy_even_when_contact_is_refused() -> Result<()> {
+    use crate::{configuration_log::ConfigurationRelay, sync::test_http};
+    use futures_util::FutureExt;
+    use iroh::{Endpoint, EndpointAddr, endpoint::ConnectionError};
+    use std::time::Duration;
+    use tokio::time::timeout;
+
+    let mut pair = Pair::new().await;
+    let target = pair.stores[1].local_node_id().to_owned();
+    pair.owner(
+        0,
+        OwnerOp::DelegateConfiguration {
+            node_id: target.clone(),
+            allow: false,
+        },
+    )?;
+    pair.pump();
+    let owner = config::read_private(&pair.homes[0].path().join("owner.key"))?;
+    pair.stores[0].prepare_configuration_log(&owner)?;
+    let migration = pair.stores[0].configuration_log_migration()?.unwrap();
+    for store in &mut pair.stores {
+        store.accept_configuration_commit(&migration)?;
+    }
+    super::directory_push_tests::negotiate(&mut pair);
+    let health = pair.stores.each_ref().map(|s| s.sync_health.clone());
+    let stores = pair.stores.map(|s| Arc::new(Mutex::new(s)));
+    let a = Direct::start(stores[0].clone(), health[0].clone())
+        .await?
+        .unwrap();
+    let b = Direct::start(stores[1].clone(), health[1].clone())
+        .await?
+        .unwrap();
+    a.advertise(stores[0].clone()).await?;
+    b.advertise(stores[1].clone()).await?;
+    pump(&stores);
+
+    let proposal = |s: &mut Store, suspended| -> Result<_> {
+        let request = Uuid::now_v7().to_string();
+        s.execute(Request::Owner {
+            credential: owner.clone(),
+            action: OwnerOp::Configure {
+                request_id: request.clone(),
+                edit: ConfigurationEdit::SetNodeSuspended {
+                    node_id: target.clone(),
+                    suspended,
+                    at_revision: None,
+                },
+            },
+        })?;
+        s.prepare_configuration_proposal(&request)
+    };
+    let (pause, paused, resume, resumed) = {
+        let mut s = stores[0].lock().unwrap();
+        let pause = proposal(&mut s, true)?;
+        let paused = s.accept_configuration_commit(&pause)?.head;
+        let resume = proposal(&mut s, false)?;
+        // A newer ordered resume will be visible to the returning target,
+        // while the other endpoint still holds the signed suspension.
+        let resumed = gent_crypto::configuration_log::verify(&resume)?.head;
+        (pause, paused, resume, resumed)
+    };
+    let status = |sequence, suspended: bool| {
+        serde_json::to_vec(&json!({
+            "node_id":target,"generation":sequence,"sequence":sequence,
+            "suspended":suspended,"data_allowed":!suspended
+        }))
+    };
+    let (relay, requests) = test_http::service(vec![
+        (200, serde_json::to_vec(&paused)?, ""),
+        (200, serde_json::to_vec(&pause)?, ""),
+        (
+            200,
+            status(paused.sequence, true)?,
+            "X-Gent-Suspension: 1\r\n",
+        ),
+        (200, serde_json::to_vec(&resumed)?, ""),
+        (200, serde_json::to_vec(&resume)?, ""),
+        (
+            200,
+            status(resumed.sequence, false)?,
+            "X-Gent-Suspension: 1\r\n",
+        ),
+        (200, serde_json::to_vec(&resumed)?, ""),
+    ])
+    .await;
+    stores[1].lock().unwrap().transport_relay = Some(relay.clone());
+    let configuration = ConfigurationRelay::from_relay(relay);
+    let address = EndpointAddr::new(a.endpoint().id()).with_ip_addr(std::net::SocketAddr::from((
+        [127, 0, 0, 1],
+        a.endpoint().bound_sockets()[0].port(),
+    )));
+    let refused = |ep: Endpoint| {
+        let address = address.clone();
+        async move {
+            let conn = ep.connect(address, b"gent/mls-stream/2").await?;
+            let ConnectionError::ApplicationClosed(reason) = conn.closed().await else {
+                anyhow::bail!("expected a QUIC application close");
+            };
+            Ok::<_, anyhow::Error>((reason.error_code.into_inner(), reason.reason))
+        }
+    };
+    let bound = Duration::from_secs(3);
+    let unknown = Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .clear_address_lookup()
+        .clear_ip_transports()
+        .bind_addr("127.0.0.1:0")?
+        .relay_mode(iroh::RelayMode::Disabled)
+        .bind()
+        .await?;
+    let (code, reason) = timeout(bound, refused(unknown)).await??;
+    assert_eq!(
+        (code, reason.as_ref()),
+        (1, b"unrecognized node".as_slice())
+    );
+    assert!(
+        health[0]
+            .configuration_contact
+            .notified()
+            .now_or_never()
+            .is_none()
+    );
+
+    for (changed, expected) in [(true, &paused), (true, &resumed), (false, &resumed)] {
+        let (code, reason) = timeout(bound, refused(b.endpoint().clone())).await??;
+        assert_eq!(code, 0x474e01);
+        assert_eq!(
+            &reason[..],
+            b"peer recorded suspension; refresh signed configuration"
+        );
+        for local in &health {
+            timeout(bound, local.configuration_contact.notified()).await?;
+        }
+        assert_eq!(configuration.sync_once(stores[1].clone()).await?, changed);
+        let returning = stores[1].lock().unwrap();
+        assert_eq!(returning.configuration_log_head()?.as_ref(), Some(expected));
+        assert_eq!(
+            returning.identity.state(&returning.db)?.state().nodes[&target].suspended,
+            expected == &paused
+        );
+    }
+    assert_eq!(requests.await?.len(), 7);
+    assert_eq!(
+        health[0].snapshot()["direct_traffic"]["connections_opened"],
+        0
+    );
+    assert_eq!(
+        health[0].snapshot()["direct_traffic"]["received_packet_bytes"],
+        0
+    );
+
+    // Simulate conflicting ownership, then replacement of a previously valid
+    // pin. Neither endpoint is entitled to a node-specific explanation.
+    let returning_id = b.endpoint().id().to_string();
+    stores[0]
+        .lock()
+        .unwrap()
+        .db
+        .execute("UPDATE direct_local SET endpoint=?1", [&returning_id])?;
+    let generic = (1, b"unrecognized node".as_slice());
+    let (code, reason) = timeout(bound, refused(b.endpoint().clone())).await??;
+    assert_eq!((code, reason.as_ref()), generic);
+    {
+        let s = stores[0].lock().unwrap();
+        s.db.execute(
+            "UPDATE direct_local SET endpoint=?1",
+            [a.endpoint().id().to_string()],
+        )?;
+        s.db.execute(
+            "UPDATE direct_peers SET endpoint=?1 WHERE peer=?2",
+            params![iroh::SecretKey::generate().public().to_string(), target],
+        )?;
+    }
+    let (code, reason) = timeout(bound, refused(b.endpoint().clone())).await??;
+    assert_eq!((code, reason.as_ref()), generic);
+    assert!(
+        health[0]
+            .configuration_contact
+            .notified()
+            .now_or_never()
+            .is_none()
+    );
+    Ok(())
+}

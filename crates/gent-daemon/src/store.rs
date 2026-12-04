@@ -417,7 +417,7 @@ impl Store {
             }
         );
         let read_only = match &request {
-            // A compatibility check only reads signed state and peer capabilities,
+            // The suspension preflight only reads signed membership and local authority,
             // even if an earlier configuration still needs filesystem projection.
             Request::Owner {
                 action: OwnerOp::CheckWebSuspensionSupport { .. },

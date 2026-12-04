@@ -395,14 +395,16 @@ async fn restricted_operator_resumes_independently_without_the_peer_writer() {
             .exists([&self_edit])
             .unwrap()
     );
-    // The target has never connected and supplies no protocol proof.
+    // The target has never connected, and the other enrolled member has no
+    // negotiated capability on the writer.
     assert!(
-        configure(&mut pair, 0, &id(), edit(target.id(), true))
-            .unwrap_err()
-            .to_string()
-            .contains("confirm suspension support")
+        !pair.stores[0]
+            .db
+            .prepare("SELECT 1 FROM wire_peers WHERE peer IN (?1, ?2)")
+            .unwrap()
+            .exists([target.id(), &origin])
+            .unwrap()
     );
-    super::super::directory_push_tests::negotiate(&mut pair);
     let pause = id();
     configure(&mut pair, 0, &pause, edit(target.id(), true)).unwrap();
     {

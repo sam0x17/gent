@@ -173,6 +173,48 @@ impl StoreSession<'_> {
     }
 }
 impl Store {
+    /// The handshake proves possession of an endpoint key. Its last MLS binding
+    /// can prompt an ordering read even while a member is suspended. Never use
+    /// this lookup to admit a connection, an address advertisement or a frame.
+    pub(crate) fn note_configuration_contact(&self, endpoint: EndpointId) -> Result<bool> {
+        let mut query = self
+            .db
+            .prepare_cached("SELECT peer,peer_key FROM direct_sources WHERE endpoint=?1 LIMIT 2")?;
+        let mut matches = query.query([endpoint.to_string()])?;
+        let row = matches.next()?.context("unknown peer endpoint")?;
+        let peer: String = row.get(0)?;
+        let key: gent_crypto::PublicKey = row.get(1)?;
+        ensure!(
+            matches.next()?.is_none() && peer != self.local_node_id(),
+            "ambiguous peer endpoint"
+        );
+        let state = self.identity.state(&self.db)?;
+        let member = state.state().nodes.get(&peer).context("removed peer")?;
+        ensure!(
+            member.signing_key == key && state.transport_host(&peer)? == peer,
+            "changed peer identity"
+        );
+        if state.state().peer.is_some()
+            || self
+                .transport_relay
+                .as_ref()
+                .is_some_and(crate::sync::Relay::service)
+        {
+            self.sync_health.configuration_contact.notify_one();
+        }
+        // An expired checkpoint still warrants a refresh, but it cannot tell
+        // another member its current status.
+        Ok(member.suspended
+            && state.may_exchange_data(self.local_node_id())
+            && state
+                .authorize_node(
+                    self.local_node_id(),
+                    &self.identity.node.public_key(),
+                    now() as u64,
+                )
+                .is_ok())
+    }
+
     pub(crate) fn direct_allowed(&self, endpoint: EndpointId) -> Result<()> {
         self.direct_binding(endpoint, true).map(|_| ())
     }
