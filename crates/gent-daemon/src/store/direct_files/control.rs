@@ -66,6 +66,7 @@ impl StoreSession<'_> {
         self.db.execute("INSERT INTO direct_file_transfers(message_id,direction,state,peer,binding,size_bytes,deadline,source)
             VALUES(?1,'send','offered',?2,?3,?4,?5,?6)",
             params![id,to.node,serde_json::to_string(&binding)?,offer.bytes.to_string(),binding.offer_expires,serde_json::to_string(&source)?])?;
+        checkins::observe(self.db, &id, self.timestamp)?;
         Ok(Row::load(self.db, &id)?
             .context(UNAVAILABLE)?
             .status(&id, self.timestamp))
@@ -108,6 +109,7 @@ impl StoreSession<'_> {
                 state == "cancelled"
             ],
         )?;
+        checkins::observe(self.db, id, self.timestamp)?;
         Row::load(self.db, id)?.context(UNAVAILABLE)
     }
 
@@ -154,6 +156,7 @@ impl StoreSession<'_> {
                 self.db.execute("UPDATE direct_file_transfers SET state='cancelled',deadline=?2,
                     cleanup=(direction='receive'),pending_ack=(direction='receive') WHERE message_id=?1",
                     params![id,self.timestamp+IDLE_SECONDS])?;
+                checkins::observe(self.db, id, self.timestamp)?;
             }
         } else {
             self.save_incoming(id, &self.received_offer(who, id)?, "cancelled")?;

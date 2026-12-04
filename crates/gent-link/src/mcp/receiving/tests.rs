@@ -1,0 +1,63 @@
+use super::*;
+use gent_protocol::Response;
+use serde_json::json;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    net::UnixListener,
+};
+
+async fn answer(listener: &UnixListener, op: &str, response: Option<Response>) {
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut stream = BufReader::new(stream);
+    let mut frame = String::new();
+    stream.read_line(&mut frame).await.unwrap();
+    let frame: Value = serde_json::from_str(&frame).unwrap();
+    assert_eq!(frame["action"]["op"], op);
+    if let Some(response) = response {
+        let mut bytes = serde_json::to_vec(&response).unwrap();
+        bytes.push(b'\n');
+        stream.get_mut().write_all(&bytes).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn direct_file_checkins_inbox_keeps_message_array_and_retries_only_unsupported_calls() {
+    let fixture = tempfile::tempdir().unwrap();
+    let reader = || inbox(fixture.path(), "native-fixture".into());
+    let listener = UnixListener::bind(fixture.path().join("daemon.sock")).unwrap();
+    let messages = json!([{"id":"notice","text":"same text"},{"id":"ordinary","text":"same text"}]);
+    let current = json!({"messages":messages,"file_checkin_ids":["notice"]});
+    let (page, ()) = tokio::join!(
+        reader(),
+        answer(&listener, "inbox_with_hints", Some(Response::Ok(current)))
+    );
+    let page = page.unwrap();
+    assert_eq!(page.messages, messages);
+    let hints =
+        serde_json::to_string(&reminders("inbox", &page.messages, &page.file_checkin_ids)).unwrap();
+    assert!(hints.contains("call gent_reply with message_id ordinary"));
+    assert!(!hints.contains("message_id notice"));
+
+    let (legacy, ()) = tokio::join!(reader(), async {
+        answer(
+            &listener,
+            "inbox_with_hints",
+            Some(Response::Error("invalid request".into())),
+        )
+        .await;
+        answer(&listener, "inbox", Some(Response::Ok(messages.clone()))).await;
+    });
+    assert_eq!(legacy.as_ref().unwrap().messages, messages);
+    assert!(legacy.unwrap().file_checkin_ids.is_empty());
+
+    // A failed response may follow an actual read. Repeating it could mark
+    // newly arrived notices observed before the adapter displayed anything.
+    let (lost, ()) = tokio::join!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), reader()),
+        answer(&listener, "inbox_with_hints", None)
+    );
+    assert!(
+        lost.expect("adapter repeated ambiguous inbox read")
+            .is_err()
+    );
+}

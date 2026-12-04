@@ -1,6 +1,9 @@
 //! Exercise the native RPCs and the authenticated store operations used by QUIC.
 use super::*;
 
+#[path = "direct_file_checkin_tests.rs"]
+mod checkins;
+
 struct Offer {
     id: String,
     source: PathBuf,

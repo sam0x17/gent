@@ -3,6 +3,7 @@
 use super::*;
 use gent_protocol::wake::{WakeRecord, WakeState, WakeTarget};
 
+mod checkins;
 mod direct;
 pub(super) mod retention;
 
@@ -49,6 +50,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS wake_dispatch_agent ON wake_dispatches(agent)",
         [],
     )?;
+    checkins::schema(&tx)?;
     tx.commit()?;
     Ok(())
 }
@@ -193,7 +195,8 @@ impl StoreSession<'_> {
              SELECT a.id,a.credential_hash,
                 EXISTS(SELECT 1 FROM eligible m WHERE m.recipient=a.id AND m.acknowledged=0
                     AND json_extract(m.payload,'$.expires_at')>?2
-                    AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id)) AS fresh,
+                    AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id)
+                    AND NOT EXISTS(SELECT 1 FROM direct_file_quiet_checkins q WHERE q.notice_id=m.id AND q.quiet_at<=?2)) AS fresh,
                 CASE WHEN ?4 THEN (
                     SELECT r.id FROM relay_turns r JOIN wake_dispatches w ON w.message_id=r.id
                     JOIN eligible m ON m.id=r.id WHERE r.target=a.id AND w.agent=a.id
@@ -283,14 +286,21 @@ impl StoreSession<'_> {
             "SELECT m.payload FROM messages m
             WHERE m.recipient=?1 AND m.acknowledged=0
             AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id)
+            AND NOT EXISTS(SELECT 1 FROM direct_file_quiet_checkins q WHERE q.notice_id=m.id AND q.quiet_at<=?2)
             ORDER BY m.rowid",
         )?;
-        let rows = statement.query_map([&who.id], |r| r.get::<_, String>(0))?;
+        let rows =
+            statement.query_map(params![who.id, self.timestamp], |r| r.get::<_, String>(0))?;
         let mut pending = Vec::new();
         for row in rows {
             let message: Message = serde_json::from_str(&row?)?;
             if self.deliverable(&message)? && self.relay_inbox_visible(&message)? {
-                pending.push(json!({"message_id":message.id,"expires_at":message.expires_at}));
+                let mut item = json!({"message_id":message.id,"expires_at":message.expires_at});
+                if self.is_checkin(&message.id)? {
+                    item["file_checkin_prompt_version"] =
+                        json!(gent_protocol::wake::PromptFormat::FILE_CHECKIN_VERSION);
+                }
+                pending.push(item);
                 if pending.len() == 50 {
                     break;
                 }
@@ -323,6 +333,7 @@ impl StoreSession<'_> {
         ensure!(
             message.recipient == who.id
                 && !message.acknowledged
+                && !self.checkin_quiet(message_id)?
                 && self.deliverable(&message)?
                 && self.relay_inbox_visible(&message)?,
             UNAVAILABLE
@@ -381,6 +392,7 @@ impl StoreSession<'_> {
     }
 
     pub(super) fn wake_observe(&self, who: &Agent, message_id: &str) -> Result<()> {
+        self.db.execute("UPDATE direct_file_checkin_messages SET seen=1 WHERE notice_id=?1 AND local_chat=?2 AND seen=0", params![message_id,who.id])?;
         if let Some(mut record) = self.wake_record(message_id)? {
             ensure!(
                 record.agent == who.id,

@@ -485,7 +485,9 @@ async fn run(home: &Path, directory: &Path, input: Input) -> Result<Value> {
                 home,
                 &key,
                 if direct {
-                    format.claim(message, &attempt, target)
+                    format
+                        .for_message(&pending[0])
+                        .claim(message, &attempt, target)
                 } else {
                     AgentOp::WakeClaim {
                         message_id: message.into(),

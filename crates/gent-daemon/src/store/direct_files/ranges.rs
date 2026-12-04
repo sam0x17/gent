@@ -190,7 +190,13 @@ impl Store {
                 .as_deref()
                 .context("missing pinned direct file source")?,
         )?;
-        tx.commit()?;
+        checkins::commit(
+            &self.file_checkin_wakeup,
+            id,
+            s.timestamp,
+            row.state == "offered",
+            tx,
+        )?;
         Ok(SourceRange {
             home: self.home.clone(),
             agent: row.binding.sender.chat,
@@ -235,8 +241,15 @@ impl Store {
                 ],
             )?;
         }
-        tx.commit()?;
-        Ok(())
+        // served_bytes reserves the range before QUIC writes it. Only the
+        // receiver's next requested offset confirms bytes on the sender.
+        checkins::commit(
+            &self.file_checkin_wakeup,
+            id,
+            s.timestamp,
+            offset > row.offset,
+            tx,
+        )
     }
 
     pub(crate) fn direct_file_sink(&self, peer: &str, id: &str, offset: u64) -> Result<SinkRange> {
@@ -266,7 +279,7 @@ impl Store {
                 Err(error) => {
                     tx.execute("UPDATE direct_file_transfers SET state='failed',error=?2,cleanup=1,deadline=?3 WHERE message_id=?1",
                         params![id,format!("cannot prepare direct file destination: {error}").chars().take(256).collect::<String>(),s.timestamp+IDLE_SECONDS])?;
-                    tx.commit()?;
+                    checkins::commit(&self.file_checkin_wakeup, id, s.timestamp, true, tx)?;
                     return Err(error);
                 }
             };
@@ -316,8 +329,7 @@ impl Store {
         );
         tx.execute("UPDATE direct_file_transfers SET transferred_bytes=?2,receiver=?3,deadline=?4 WHERE message_id=?1",
             params![id,next.offset.to_string(),serde_json::to_string(&next)?,s.timestamp+IDLE_SECONDS])?;
-        tx.commit()?;
-        Ok(())
+        checkins::commit(&self.file_checkin_wakeup, id, s.timestamp, true, tx)
     }
 
     pub(crate) fn direct_file_finish(
@@ -355,15 +367,14 @@ impl Store {
             Err(error) if error.is::<transfer::DestinationChanged>() => {
                 tx.execute("UPDATE direct_file_transfers SET state='failed',error=?2,cleanup=1,deadline=?3 WHERE message_id=?1",
                     params![id,format!("cannot publish direct file: {error}").chars().take(256).collect::<String>(),s.timestamp+IDLE_SECONDS])?;
-                tx.commit()?;
+                checkins::commit(&self.file_checkin_wakeup, id, s.timestamp, true, tx)?;
                 return Err(error);
             }
             Err(error) => return Err(error),
         };
         tx.execute("UPDATE direct_file_transfers SET state='complete',path=?2,pending_ack=1,deadline=?3 WHERE message_id=?1",
             params![id,path.to_str().context("invalid export path")?,s.timestamp+IDLE_SECONDS])?;
-        tx.commit()?;
-        Ok(())
+        checkins::commit(&self.file_checkin_wakeup, id, s.timestamp, true, tx)
     }
 
     pub(crate) fn direct_file_ack(&mut self, peer: &str, id: &str, size: u64) -> Result<()> {
@@ -381,8 +392,13 @@ impl Store {
                 params![id, s.timestamp + IDLE_SECONDS],
             )?;
         }
-        tx.commit()?;
-        Ok(())
+        checkins::commit(
+            &self.file_checkin_wakeup,
+            id,
+            s.timestamp,
+            row.state != "complete",
+            tx,
+        )
     }
 
     pub(crate) fn direct_file_acked(&mut self, peer: &str, id: &str) -> Result<()> {
@@ -399,13 +415,12 @@ impl Store {
         let s = self.file_session(&tx)?;
         let row = s.transfer_peer(peer, id, true)?;
         s.check_file_grant(&row.binding)?;
-        tx.execute(
+        let changed = tx.execute(
             "UPDATE direct_file_transfers SET state='cancelled',deadline=?2 WHERE message_id=?1
             AND state IN ('offered','accepted')",
             params![id, s.timestamp + IDLE_SECONDS],
         )?;
-        tx.commit()?;
-        Ok(())
+        checkins::commit(&self.file_checkin_wakeup, id, s.timestamp, changed != 0, tx)
     }
 
     pub(crate) fn direct_file_fail(
@@ -415,9 +430,11 @@ impl Store {
         sending: bool,
         reason: &str,
     ) -> Result<()> {
-        self.db.execute("UPDATE direct_file_transfers SET state='failed',error=?4,cleanup=(direction='receive'),deadline=?5
+        let tx = self.db.unchecked_transaction()?;
+        let timestamp = requests::diagnostic_clock(&tx, now())?;
+        let changed = tx.execute("UPDATE direct_file_transfers SET state='failed',error=?4,cleanup=(direction='receive'),deadline=?5
             WHERE message_id=?1 AND peer=?2 AND direction=?3 AND state IN ('accepted','offered')",
-            params![id,peer,if sending {"send"}else{"receive"},reason.chars().take(256).collect::<String>(),requests::diagnostic_clock(&self.db,now())?+IDLE_SECONDS])?;
-        Ok(())
+            params![id,peer,if sending {"send"}else{"receive"},reason.chars().take(256).collect::<String>(),timestamp+IDLE_SECONDS])?;
+        checkins::commit(&self.file_checkin_wakeup, id, timestamp, changed != 0, tx)
     }
 }

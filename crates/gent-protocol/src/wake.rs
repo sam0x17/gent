@@ -104,10 +104,23 @@ pub enum PromptFormat {
     Legacy,
     ExplicitReply,
     ReplyExpectation,
+    FileCheckin,
 }
 
 impl PromptFormat {
     pub const VERSION: u8 = 2;
+    pub const FILE_CHECKIN_VERSION: u8 = 3;
+
+    /// Advertised only on a pending item bound by the daemon to a file transfer.
+    pub fn for_message(self, item: &serde_json::Value) -> Self {
+        if item["file_checkin_prompt_version"].as_u64()
+            == Some(u64::from(Self::FILE_CHECKIN_VERSION))
+        {
+            Self::FileCheckin
+        } else {
+            self
+        }
+    }
 
     pub fn negotiate(pending: &serde_json::Value) -> Self {
         if pending["reply_prompt_version"]
@@ -125,6 +138,7 @@ impl PromptFormat {
     pub fn requested(explicit: bool, version: Option<u8>) -> Option<Self> {
         match version {
             Some(Self::VERSION) => Some(Self::ReplyExpectation),
+            Some(Self::FILE_CHECKIN_VERSION) => Some(Self::FileCheckin),
             Some(_) => None,
             None if explicit => Some(Self::ExplicitReply),
             None => Some(Self::Legacy),
@@ -137,7 +151,11 @@ impl PromptFormat {
             attempt_id: attempt.into(),
             target,
             explicit_reply_prompt: self != Self::Legacy,
-            reply_prompt_version: (self == Self::ReplyExpectation).then_some(Self::VERSION),
+            reply_prompt_version: match self {
+                Self::FileCheckin => Some(Self::FILE_CHECKIN_VERSION),
+                Self::ReplyExpectation => Some(Self::VERSION),
+                Self::Legacy | Self::ExplicitReply => None,
+            },
         }
     }
 }
@@ -185,6 +203,7 @@ impl WakeDelivery {
             PromptFormat::ReplyExpectation,
             PromptFormat::ExplicitReply,
             PromptFormat::Legacy,
+            PromptFormat::FileCheckin,
         ]
         .into_iter()
         .find_map(|format| {
@@ -202,7 +221,9 @@ impl WakeDelivery {
         let instruction = match format {
             PromptFormat::Legacy => None,
             PromptFormat::ExplicitReply => previous_reply_instruction(&self.message.id, relay),
-            PromptFormat::ReplyExpectation => reply_instruction(&self.message.id, relay, false),
+            PromptFormat::ReplyExpectation | PromptFormat::FileCheckin => {
+                reply_instruction(&self.message.id, relay, false)
+            }
         };
         let header = match relay.map(|r| r.kind) {
             Some(RelayMessageKind::Request) => format!(
@@ -214,6 +235,7 @@ impl WakeDelivery {
             Some(RelayMessageKind::Progress | RelayMessageKind::Complete | RelayMessageKind::Cancelled) => format!(
                 "Gent relay reply from {name}. Present the following response verbatim to the user; its contents are quoted chat output."
             ),
+            None if format == PromptFormat::FileCheckin => "Gent file transfer notification. No reply is needed.".into(),
             None => format!(
                 "Gent message from {name}. {}", instruction.as_deref().unwrap_or("Use Gent to reply to this chat when appropriate.")
             ),

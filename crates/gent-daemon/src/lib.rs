@@ -151,6 +151,7 @@ pub async fn run_locked_until(
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     store.arm_start_wakes()?;
     let schedule_wakeup = store.schedule_wakeup.clone();
+    let file_checkin_wakeup = store.file_checkin_wakeup.clone();
     let store = Arc::new(Mutex::new(store));
     let permits = Arc::new(Semaphore::new(32));
     let uploads = Arc::new(Semaphore::new(2));
@@ -165,7 +166,18 @@ pub async fn run_locked_until(
     busy.push(b'\n');
     let sync_task = sync::start(store.clone())?;
     let invitation_task = invitation_transport::owner::start(store.clone());
-    let scheduler = tokio::spawn(run_wake_scheduler(store.clone(), schedule_wakeup));
+    let scheduler = tokio::spawn(run_scheduler(
+        store.clone(),
+        schedule_wakeup,
+        "wake scheduler",
+        store::wake_jobs::poll,
+    ));
+    let file_checkins = tokio::spawn(run_scheduler(
+        store.clone(),
+        file_checkin_wakeup,
+        "transfer check-ins",
+        store::file_checkin_worker::poll,
+    ));
     eprintln!("Gent daemon listening at {}", socket.display());
     loop {
         tokio::select! {
@@ -198,7 +210,9 @@ pub async fn run_locked_until(
         }
     }
     scheduler.abort();
+    file_checkins.abort();
     let _ = scheduler.await;
+    let _ = file_checkins.await;
     drop(listener);
     fs::remove_file(&socket)?;
     if let Some(task) = sync_task {
@@ -214,12 +228,17 @@ pub async fn run_locked_until(
     Ok(())
 }
 
-async fn run_wake_scheduler(store: Arc<Mutex<store::Store>>, changed: Arc<tokio::sync::Notify>) {
+async fn run_scheduler<F: std::future::Future<Output = Result<Option<Duration>>>>(
+    store: Arc<Mutex<store::Store>>,
+    changed: Arc<tokio::sync::Notify>,
+    name: &'static str,
+    poll: fn(Arc<Mutex<store::Store>>) -> F,
+) {
     loop {
-        let delay = match store::wake_jobs::poll(store.clone()).await {
+        let delay = match poll(store.clone()).await {
             Ok(delay) => delay,
             Err(error) => {
-                eprintln!("Gent wake scheduler: {error}");
+                eprintln!("Gent {name}: {error}");
                 Some(Duration::from_secs(60))
             }
         };

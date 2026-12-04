@@ -39,6 +39,7 @@ pub mod direct;
 pub(crate) mod direct_files;
 pub(crate) mod directory;
 mod directory_sync;
+pub(crate) mod file_checkin_worker;
 mod files;
 pub(crate) mod handoff;
 mod history;
@@ -99,6 +100,7 @@ pub struct Store {
     stats_cache: Option<stats_sync::Ranking>,
     stats_poll: Option<stats_sync::Poll>,
     pub(crate) schedule_wakeup: Arc<Notify>,
+    pub(crate) file_checkin_wakeup: Arc<Notify>,
     pub(crate) rename_wakeup: Arc<Notify>,
     pub(crate) sync_wakeup: Arc<Notify>,
     pub(crate) sync_health: Arc<crate::sync::health::Health>,
@@ -265,6 +267,7 @@ impl Store {
             owner_hash,
             identity,
             schedule_wakeup: Arc::default(),
+            file_checkin_wakeup: Arc::default(),
             rename_wakeup: Arc::default(),
             sync_wakeup: Arc::new(Notify::new()),
             sync_health: Arc::default(),
@@ -483,6 +486,15 @@ impl Store {
                 ..
             }
         );
+        let file_action = matches!(
+            &request,
+            Request::Agent {
+                action: AgentOp::FileOffer { .. }
+                    | AgentOp::FileAccept { .. }
+                    | AgentOp::FileTransferCancel { .. },
+                ..
+            }
+        );
         let rename = matches!(
             &request,
             Request::Owner {
@@ -556,6 +568,9 @@ impl Store {
         tx.commit()?;
         if schedule_changed {
             self.schedule_wakeup.notify_one();
+        }
+        if file_action {
+            self.file_checkin_wakeup.notify_one();
         }
         if rename && value["state"] == "queued" {
             self.rename_wakeup.notify_one();
@@ -1754,12 +1769,14 @@ impl StoreSession<'_> {
                     },
                 )
             }
-            AgentOp::Inbox => {
+            AgentOp::Inbox | AgentOp::InboxWithHints => {
+                let with_hints = matches!(action, AgentOp::InboxWithHints);
                 let mut statement=self.db.prepare("SELECT payload,acknowledged FROM messages WHERE recipient=?1 AND acknowledged=0 ORDER BY rowid")?;
                 let rows = statement.query_map([&who.id], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
                 })?;
                 let mut inbox = Vec::new();
+                let mut file_checkin_ids = Vec::new();
                 let mut bytes = 0;
                 for row in rows {
                     let (payload, acknowledged) = row?;
@@ -1771,10 +1788,17 @@ impl StoreSession<'_> {
                         }
                         bytes += payload.len();
                         self.wake_observe(&who, &message.id)?;
+                        if with_hints && self.is_checkin(&message.id)? {
+                            file_checkin_ids.push(message.id.clone());
+                        }
                         inbox.push(message);
                     }
                 }
-                Ok(json!(inbox))
+                if with_hints {
+                    Ok(json!({"messages":inbox,"file_checkin_ids":file_checkin_ids}))
+                } else {
+                    Ok(json!(inbox))
+                }
             }
             AgentOp::Ack { message_id } => self.acknowledge(&who, &message_id),
             AgentOp::MessageStatus { message_id } => {
@@ -1850,7 +1874,7 @@ impl StoreSession<'_> {
         if !self.web_message_ready(message)? {
             return Ok(false);
         }
-        if message.expires_at <= self.timestamp {
+        if message.expires_at <= self.timestamp || !self.checkin_deliverable(message)? {
             return Ok(false);
         }
         let a = self.get_agent(&message.sender)?;
@@ -1946,6 +1970,10 @@ impl StoreSession<'_> {
         let message_id = crate::messages::message_id(&sender.id, request_id)?;
         let timestamp = self.timestamp;
         let (exchange_id, created_at, expires_at) = if let Some(parent) = parent {
+            ensure!(
+                !self.is_checkin(&parent.id)?,
+                "file transfer check-ins do not accept replies"
+            );
             ensure!(
                 self.admitted_message(&parent.id, &sender.node_id, &recipient.node_id)?
                     && self.config.policy.can_reply(sender, &recipient),

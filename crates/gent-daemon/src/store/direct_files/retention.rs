@@ -3,11 +3,12 @@ use super::*;
 impl Store {
     pub(in crate::store) fn clean_direct_files(&mut self) -> Result<()> {
         let timestamp = requests::diagnostic_clock(&self.db, now())?;
-        self.db.execute(
-            "UPDATE direct_file_transfers SET state='expired',deadline=?2,
-            cleanup=(direction='receive') WHERE state IN ('accepted','offered') AND deadline<=?1",
-            params![timestamp, timestamp + IDLE_SECONDS],
-        )?;
+        let tx = self.db.unchecked_transaction()?;
+        let expired = checkins::expire(&tx, timestamp)?;
+        tx.commit()?;
+        if expired {
+            self.file_checkin_wakeup.notify_one();
+        }
         // Cleanup is retried independently of message retention. Never unlink a
         // published result, or an inode that no longer belongs to this transfer.
         let ids = self

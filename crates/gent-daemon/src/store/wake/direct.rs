@@ -140,6 +140,9 @@ impl StoreSession<'_> {
         host: WakeTarget,
         format: PromptFormat,
     ) -> Result<Value> {
+        if format == PromptFormat::FileCheckin {
+            ensure!(self.is_checkin(message)?, UNAVAILABLE);
+        }
         let source = self.message(message)?;
         if source
             .relay

@@ -3,7 +3,47 @@ use gent_protocol::{RelayMessage, RelayMessageKind, wake::reply_instruction};
 use rmcp::model::ContentBlock;
 use serde_json::Value;
 
-pub(super) fn reminders(operation: &str, result: &Value) -> Vec<ContentBlock> {
+use gent_protocol::{AgentOp, Request};
+use std::{collections::BTreeSet, path::Path};
+
+#[derive(serde::Deserialize)]
+pub(super) struct InboxPage {
+    pub messages: Value,
+    pub file_checkin_ids: BTreeSet<String>,
+}
+
+pub(super) async fn inbox(home: &Path, credential: String) -> anyhow::Result<InboxPage> {
+    let request = Request::Agent {
+        credential: credential.clone(),
+        action: AgentOp::InboxWithHints,
+    };
+    match gent_daemon::request(home, request).await {
+        Ok(page) => Ok(serde_json::from_value(page)?),
+        // Older native daemons return exactly this when request decoding fails,
+        // before dispatch. An ambiguous transport error must not repeat a read.
+        Err(error) if error.to_string() == "invalid request" => {
+            let messages = gent_daemon::request(
+                home,
+                Request::Agent {
+                    credential,
+                    action: AgentOp::Inbox,
+                },
+            )
+            .await?;
+            Ok(InboxPage {
+                messages,
+                file_checkin_ids: BTreeSet::new(),
+            })
+        }
+        Err(error) => Err(error),
+    }
+}
+
+pub(super) fn reminders(
+    operation: &str,
+    result: &Value,
+    file_checkin_ids: &BTreeSet<String>,
+) -> Vec<ContentBlock> {
     let (messages, cancelled) = match operation {
         "inbox" => {
             let Some(messages) = result.as_array() else {
@@ -35,6 +75,9 @@ pub(super) fn reminders(operation: &str, result: &Value) -> Vec<ContentBlock> {
         let Some(id) = message["id"].as_str() else {
             continue;
         };
+        if file_checkin_ids.contains(id) {
+            continue;
+        }
         // Only Gent's routing metadata determines the tool and urgency.
         let Ok(relay) = serde_json::from_value::<Option<RelayMessage>>(message["relay"].clone())
         else {
@@ -62,3 +105,6 @@ pub(super) fn reminders(operation: &str, result: &Value) -> Vec<ContentBlock> {
     required.extend(other);
     required
 }
+
+#[cfg(test)]
+mod tests;

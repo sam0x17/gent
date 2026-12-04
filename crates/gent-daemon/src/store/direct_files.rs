@@ -6,6 +6,7 @@ pub(crate) use files::transfer::{ReceiverFile, ReverifyReceiver, VerifiedReceive
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod checkins;
 mod control;
 mod ranges;
 mod retention;
@@ -38,7 +39,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         cleanup_after INTEGER NOT NULL DEFAULT 0);
         CREATE INDEX IF NOT EXISTS direct_file_peer ON direct_file_transfers(peer,state,deadline);
         CREATE INDEX IF NOT EXISTS direct_file_deadline ON direct_file_transfers(deadline);")?;
-    Ok(())
+    checkins::schema(db)
 }
 
 pub(in crate::store) fn source_in_use(
@@ -166,26 +167,21 @@ fn descriptor(message: &Message) -> Result<DirectFileOffer> {
 }
 
 impl StoreSession<'_> {
+    fn file_principal(&self, agent: &Agent) -> Option<Principal> {
+        let member = self.state.state().nodes.get(&agent.node_id)?;
+        (!agent.revoked && member.hosted_by.is_none()).then(|| Principal {
+            chat: agent.id.clone(),
+            node: agent.node_id.clone(),
+            key: member.signing_key,
+        })
+    }
+
     fn native_file_principal(&self, chat: &str) -> Result<(Principal, Agent)> {
         let agent = self.get_agent(chat)?;
-        let member = self
-            .state
-            .state()
-            .nodes
-            .get(&agent.node_id)
-            .context(UNAVAILABLE)?;
-        ensure!(
-            !agent.revoked && member.hosted_by.is_none(),
-            "direct files require active native chats"
-        );
-        Ok((
-            Principal {
-                chat: agent.id.clone(),
-                node: agent.node_id.clone(),
-                key: member.signing_key,
-            },
-            agent,
-        ))
+        let principal = self
+            .file_principal(&agent)
+            .context("direct files require active native chats")?;
+        Ok((principal, agent))
     }
 
     fn direct_file_binding(&self, message: &Message) -> Result<Binding> {
@@ -211,17 +207,21 @@ impl StoreSession<'_> {
         })
     }
 
-    fn check_file_grant(&self, b: &Binding) -> Result<()> {
+    fn file_grant_allowed(&self, b: &Binding) -> Result<bool> {
         self.state.require_fresh(self.timestamp.try_into()?)?;
-        let (sender, a) = self.native_file_principal(&b.sender.chat)?;
-        let (recipient, z) = self.native_file_principal(&b.recipient.chat)?;
+        let a = self.get_agent(&b.sender.chat)?;
+        let z = self.get_agent(&b.recipient.chat)?;
+        Ok(self.file_principal(&a).as_ref() == Some(&b.sender)
+            && self.file_principal(&z).as_ref() == Some(&b.recipient)
+            && self
+                .chat_floor(&a.node_id, &z.node_id)
+                .is_some_and(|floor| floor <= b.revision)
+            && self.config.policy.can_open(&a, &z))
+    }
+
+    fn check_file_grant(&self, b: &Binding) -> Result<()> {
         ensure!(
-            sender == b.sender
-                && recipient == b.recipient
-                && self
-                    .chat_floor(&sender.node, &recipient.node)
-                    .is_some_and(|floor| floor <= b.revision)
-                && self.config.policy.can_open(&a, &z),
+            self.file_grant_allowed(b)?,
             "direct file permission withdrawn"
         );
         Ok(())

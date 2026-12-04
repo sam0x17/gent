@@ -535,7 +535,7 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
             ),
             (
                 "gent_file_transfer_status",
-                "Check a direct file offer or transfer by its original message ID. Either participant can check state, transferred_bytes and size_bytes. An accepted job can wait for a direct connection or resume after a restart. Check periodically using the same ID. Use the recipient's returned path only when state is complete.",
+                "Check a direct file offer or transfer by its original message ID. Either participant can check state, transferred_bytes and size_bytes. An accepted job can wait for a direct connection or resume after a restart. Both chats get check-ins at state changes, 10% milestones or five minutes since the last check-in. Use the same ID for an on-demand snapshot. Use the recipient's returned path only when state is complete.",
                 message_id.clone(),
                 vec!["message_id"],
             ),
@@ -886,7 +886,14 @@ impl ServerHandler for GentMcp {
                 json!(registration_name.resolve(&credential, provider).await),
             );
         }
-        let result = if matches!(operation, "relay_wait" | "wait" | "send" | "relay_send") {
+        let mut file_checkin_ids = std::collections::BTreeSet::new();
+        let result = if operation == "inbox" && !matches!(self.credentials, Credentials::Remote(_))
+        {
+            receiving::inbox(&self.home, credential).await.map(|page| {
+                file_checkin_ids = page.file_checkin_ids;
+                page.messages
+            })
+        } else if matches!(operation, "relay_wait" | "wait" | "send" | "relay_send") {
             let remote = match &self.credentials {
                 Credentials::Remote(registry) => Some(relay_wait::Remote {
                     registry,
@@ -970,7 +977,7 @@ impl ServerHandler for GentMcp {
                     None
                 };
                 let mut content = vec![ContentBlock::text(value.to_string())];
-                content.extend(receiving::reminders(operation, &value));
+                content.extend(receiving::reminders(operation, &value, &file_checkin_ids));
                 content.extend(viewed_image);
                 if matches!(
                     operation,

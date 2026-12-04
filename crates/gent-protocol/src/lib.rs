@@ -511,6 +511,8 @@ pub enum AgentOp {
         file_ids: Vec<String>,
     },
     Inbox,
+    /// Same bounded inbox page, with separate local notification provenance.
+    InboxWithHints,
     /// Local host adapter operations; not exposed as model-callable MCP tools.
     WakePending,
     WakeClaim {

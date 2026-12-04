@@ -275,7 +275,7 @@ async fn dispatch(
     let claim = agent(
         home,
         credential,
-        format.claim(
+        format.for_message(&pending[0]).claim(
             message,
             &attempt,
             WakeTarget::Codex {
