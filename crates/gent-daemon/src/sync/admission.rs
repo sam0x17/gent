@@ -248,15 +248,16 @@ mod tests {
     #[tokio::test]
     async fn standalone_ciphertext_client_sends_only_a_pre_policy_revision() -> Result<()> {
         let (authority, requests) = server_with_headers(vec![(409, vec![], "")]).await;
-        let home = tempfile::tempdir()?;
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("node");
         let credential = format!("gent_t1.1.{}", "0".repeat(64));
-        config::write_private(&home.path().join("relay.key"), credential.as_bytes())?;
+        config::write_private(&home.join("relay.key"), credential.as_bytes())?;
         let relay = crate::file_transport::FileRelay::open(
             &config::RelayConfig {
                 endpoint: authority.origin.to_string(),
                 credential_file: "relay.key".into(),
             },
-            home.path(),
+            &home,
         )?;
         let id = Uuid::new_v4().to_string();
         assert!(relay.status(&id).await.is_err());
