@@ -199,7 +199,7 @@ pub(crate) async fn setup_start_codex(home: &Path) -> Result<Value> {
             host: Host::Codex,
             session_id: None,
             config_dir: None,
-            host_binary: Some(executable::resolve(Host::Codex)?),
+            host_binary: None,
         },
     )
     .await

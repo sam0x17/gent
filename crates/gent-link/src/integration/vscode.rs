@@ -1,7 +1,7 @@
 //! IDE framing transport, with a shared-server route and a provider wrapper.
 //! The IDE sends every protocol request, including initialization and approvals.
 //! The transport never alters fields, reconnects or replays partial messages.
-use super::{install, shell_arg};
+use super::{install, runtime, shell_arg};
 use anyhow::{Context, Result, ensure};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ pub(crate) mod wrapped;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Target {
-    Shared(PathBuf),
+    Shared { socket: PathBuf, default: bool },
     Window(PathBuf),
     ProviderSwitcher,
 }
@@ -212,15 +212,36 @@ pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
         "unsupported Codex IDE invocation; inspect the installed extension version before updating Gent"
     );
     let target = || install::codex_ide_target(home, &args.config_dir, &args.installation_id);
-    let socket = match target()? {
-        Target::Shared(socket) => socket,
+    let selected = target().await?;
+    let verify = || async {
+        ensure!(
+            target().await? == selected,
+            "Codex IDE installation changed during startup"
+        );
+        Ok(())
+    };
+    let host = match &selected {
+        Target::Shared { socket, default } => {
+            let connect = || crate::wake::codex::connect_socket(socket, LIMIT);
+            let host = if *default {
+                runtime::connect_or_start(&args.config_dir, socket, None, &verify, connect)
+                    .await?
+                    .0
+            } else {
+                connect().await.context(
+                    "cannot connect to the custom Codex socket; start its server separately",
+                )?
+            };
+            verify().await?;
+            host
+        }
         Target::ProviderSwitcher => {
             anyhow::bail!("Codex transport mode changed; reload the editor")
         }
         Target::Window(path) => {
             // Resolve the selected release once per window. An updater may move
             // the symlink while the child is starting or serving a turn.
-            let executable = std::fs::canonicalize(&path)
+            let executable = std::fs::canonicalize(path)
                 .context("cannot resolve the selected Codex window host")?;
             ensure!(
                 executable != std::fs::canonicalize(args.config_dir.join(LAUNCHER_NAME))?,
@@ -228,17 +249,9 @@ pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
             );
             let mut invocation = vec![executable.into_os_string()];
             invocation.extend_from_slice(&args.invocation);
-            return wrapped::run(home, &args.config_dir, &invocation, || {
-                ensure!(
-                    target()? == Target::Window(path.clone()),
-                    "Codex window installation changed during startup"
-                );
-                Ok(())
-            })
-            .await;
+            return wrapped::run(home, &args.config_dir, &invocation, verify).await;
         }
     };
-    let host = crate::wake::codex::connect_socket(&socket, LIMIT).await.context("start the selected Codex server with gent integration start codex before opening the IDE")?;
     transport(
         BufReader::new(tokio::io::stdin()),
         tokio::io::stdout(),

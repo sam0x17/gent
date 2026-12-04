@@ -1,3 +1,4 @@
+use super::codex::launch;
 use super::*;
 use futures_util::{SinkExt, StreamExt};
 use std::{fs, os::unix::fs::PermissionsExt};
@@ -145,7 +146,11 @@ async fn launcher_uses_scoped_arguments_without_shell_expansion_and_bounds_outpu
     let directory = root.path().join("config ' $HOME");
     fs::write(&binary,"#!/bin/sh\nprintf '%s\\n' \"$CODEX_HOME\" \"$@\" > \"$0.args\"\nprintf '%s\\n' '{\"status\":\"started\",\"socketPath\":\"/fixture.sock\",\"appServerVersion\":\"fixture\"}'\n").unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(launch(&binary, &directory).await.unwrap().status, "started");
+    let socket = Path::new("/fixture.sock");
+    assert_eq!(
+        launch(&binary, &directory, socket).await.unwrap().status,
+        "started"
+    );
     let recorded = fs::read_to_string(binary.with_file_name("codex ' $HOME.args")).unwrap();
     assert_eq!(
         recorded.lines().collect::<Vec<_>>(),
@@ -154,7 +159,10 @@ async fn launcher_uses_scoped_arguments_without_shell_expansion_and_bounds_outpu
     assert!(!directory.exists());
     fs::write(&binary, "#!/bin/sh\nhead -c 65537 /dev/zero\n").unwrap();
     assert!(
-        format!("{:#}", launch(&binary, &directory).await.unwrap_err())
-            .contains("exceeded its limit")
+        format!(
+            "{:#}",
+            launch(&binary, &directory, socket).await.unwrap_err()
+        )
+        .contains("exceeded its limit")
     );
 }

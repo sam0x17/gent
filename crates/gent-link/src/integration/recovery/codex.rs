@@ -30,9 +30,10 @@ pub(super) async fn select(
     cfg: &config::Config,
     thread_id: String,
     config_dir: Option<PathBuf>,
-    host_binary: PathBuf,
+    host_binary: Option<PathBuf>,
 ) -> Result<(String, RecoveryAgent)> {
     let (directory, socket) = install::codex_runtime_target(home, config_dir, true)?;
+    let host_binary = super::super::executable::selected_codex(&directory, host_binary.as_deref())?;
     let registry = Registry::codex(home, &socket)?;
     let credential = registry.credential(&thread_id)?.context(
         "use a Gent tool in this Codex conversation with --wake enabled before selecting recovery",

@@ -16,6 +16,10 @@ pub(super) fn resolve(host: Host) -> Result<PathBuf> {
         Host::Codex => "codex",
         Host::ClaudeCode => "claude",
     };
+    find(name, standard_directories()).with_context(|| format!("{name} executable unavailable; checked PATH and standard user/Homebrew installation locations"))
+}
+
+fn standard_directories() -> Vec<PathBuf> {
     let mut directories: Vec<_> =
         std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .filter(|path| path.is_absolute())
@@ -36,7 +40,20 @@ pub(super) fn resolve(host: Host) -> Result<PathBuf> {
         ]
         .map(PathBuf::from),
     );
-    find(name, directories).with_context(|| format!("{name} executable unavailable; checked PATH and standard user/Homebrew installation locations"))
+    directories
+}
+
+pub(super) fn selected_codex(profile: &Path, explicit: Option<&Path>) -> Result<PathBuf> {
+    if explicit.is_some() {
+        return selected(Host::Codex, explicit);
+    }
+    codex_in_profile(standard_directories(), profile)
+        .context("codex executable unavailable; checked PATH, standard installs and the selected CODEX_HOME standalone package")
+}
+
+fn codex_in_profile(directories: Vec<PathBuf>, profile: &Path) -> Option<PathBuf> {
+    let packaged = profile.join("packages/standalone/current/bin");
+    find("codex", directories.into_iter().chain([packaged]))
 }
 
 fn user_directories(home: &Path) -> [PathBuf; 5] {
@@ -125,5 +142,20 @@ mod tests {
             find("claude", [first.clone(), brew]),
             Some(first.join("claude"))
         );
+    }
+
+    #[test]
+    fn selected_profile_package_is_the_last_fallback() {
+        let root = tempfile::tempdir().unwrap();
+        let standard = root.path().join("bin");
+        let profile = root.path().join("selected");
+        let packaged = profile.join("packages/standalone/current/bin/codex");
+        let resolve = || codex_in_profile(vec![standard.clone()], &profile);
+        script(&packaged, 0o600);
+        assert_eq!(resolve(), None);
+        script(&packaged, 0o700);
+        assert_eq!(resolve(), Some(packaged));
+        script(&standard.join("codex"), 0o700);
+        assert_eq!(resolve(), Some(standard.join("codex")));
     }
 }

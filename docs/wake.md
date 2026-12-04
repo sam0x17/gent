@@ -189,10 +189,9 @@ A separate experimental Rust route now connects a fresh IDE chat to the native b
 
 ```sh
 gent integration install codex --vscode
-gent integration start codex
 ```
 
-Reload VS Code, then open or explicitly resume a conversation. Installation preserves unrelated settings and JSON comments, refuses unknown executable overrides, and records enough information to recover an interrupted update. It installs a small private shell launcher that invokes Gent's Rust transport. `--vscode-settings PATH` selects another VS Code user-settings file; the default is stable Code's user configuration on Linux or macOS. For the default socket with a custom `--config-dir`, start both the server and VS Code with that `CODEX_HOME`. The editor's home must match the managed launcher. An explicit `--wake-socket PATH` can select a separately configured foreground server.
+Reload VS Code, then open or explicitly resume a conversation. The launcher connects to the shared server. If the default socket is missing or refuses the connection, it starts the native Codex daemon for that profile and connects the same window. This also applies when an explicit `--wake-socket` names the default rendezvous path. For any other socket path, start its server separately. Installation preserves unrelated settings and JSON comments, refuses unknown executable overrides, and records enough information to recover an interrupted update. It installs a small private shell launcher that invokes Gent's Rust transport. `--vscode-settings PATH` selects another VS Code user-settings file; the default is stable Code's user configuration on Linux or macOS. For the default socket with a custom `--config-dir`, launch VS Code with that `CODEX_HOME`. The editor's home must match the managed launcher. An explicit `--wake-socket PATH` can select a separately configured foreground server.
 
 ### Keep a VS Code window running across Codex daemon updates
 

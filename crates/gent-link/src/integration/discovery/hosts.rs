@@ -49,7 +49,7 @@ fn position(previous: Option<&Value>) -> Result<Cursor> {
 
 pub(super) async fn codex(home: &Path, previous: Option<&Value>) -> Result<Inventory> {
     let (directory, socket) = super::super::install::codex_runtime_target(home, None, false)?;
-    let binary = super::super::executable::resolve(Host::Codex)?;
+    let binary = super::super::executable::selected_codex(&directory, None)?;
     let can_recover =
         super::super::install::codex_runtime_target(home, Some(directory.clone()), true).is_ok();
     let mut host = crate::wake::codex::Host::connect_with_limit(&socket, 4 * 1024 * 1024).await?;

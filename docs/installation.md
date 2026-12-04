@@ -26,7 +26,7 @@ Linux uses systemd user services; macOS uses LaunchAgents. This setup needs a wo
 
 Installing the daemon also registers Gent Desktop for graphical login. Open it with `gent desktop`. The Linux GUI uses WebKitGTK 4.1 and downloads a matching presenter on first launch of an official release. [Desktop requirements and login options](desktop.md)
 
-Host installation enables [automatic incoming-message delivery](wake.md) by default for Codex and Claude Code. Codex also needs `gent integration start codex` and a conversation attached with `codex --remote unix://`. For its experimental [VS Code route](wake.md#vs-code-delivery), install with `--vscode`, start the server, then reload the editor and open or explicitly resume the original chat. Claude Code needs a host restart to load its plugin. Reinstalling preserves an existing custom socket and VS Code route; automatic delivery is always enabled. Verify a message and reply in the intended chat before leaving it unattended.
+Host installation enables [automatic incoming-message delivery](wake.md) by default for Codex and Claude Code. Codex CLI delivery also needs `gent integration start codex` and a conversation attached with `codex --remote unix://`. For its experimental [VS Code route](wake.md#vs-code-delivery), install with `--vscode`, then reload the editor and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start a custom socket server separately. Claude Code needs a host restart to load its plugin. Reinstalling preserves an existing custom socket and VS Code route; automatic delivery is always enabled. Verify a message and reply in the intended chat before leaving it unattended.
 
 ## Local development
 

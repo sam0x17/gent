@@ -105,10 +105,23 @@ pub(super) fn codex_runtime_target(
     config_dir: Option<PathBuf>,
     default_only: bool,
 ) -> Result<(PathBuf, PathBuf)> {
-    let home = normalize(home)?;
     let layout = Layout::resolve(Host::Codex, config_dir)?;
+    let (socket, _) = codex_installation(home, &layout)?;
+    if default_only {
+        ensure!(
+            socket == layout.wake_socket()?,
+            "Gent startup uses Codex's default socket; start your custom server separately or reinstall with --wake"
+        );
+    }
+    Ok((layout.directory, socket))
+}
+
+fn codex_installation(
+    home: &Path,
+    layout: &Layout,
+) -> Result<(PathBuf, Option<vscode::Installation>)> {
     let (snapshot, state) = layout.read()?;
-    state.owner(&home)?;
+    state.owner(&normalize(home)?)?;
     ensure!(
         state.pending.is_none(),
         "Codex integration update is pending"
@@ -125,49 +138,50 @@ pub(super) fn codex_runtime_target(
         .wake_socket
         .as_ref()
         .context("queued delivery is not enabled; run gent integration install codex --wake")?;
-    if default_only {
-        ensure!(
-            socket == &layout.wake_socket()?,
-            "Gent startup uses Codex's default socket; start your custom server separately or reinstall with --wake"
-        );
-    }
     for edit in layout.edits(Some(spec), Some(spec), false, true)? {
         edit.snapshot.verify()?;
     }
     snapshot.verify()?;
-    Ok((layout.directory, socket.clone()))
+    Ok((socket.clone(), spec.codex_ide.clone()))
 }
 
-pub(super) fn codex_ide_target(home: &Path, directory: &Path, id: &str) -> Result<vscode::Target> {
-    let (directory, socket) = codex_runtime_target(home, Some(directory.into()), false)?;
-    let effective = Layout::resolve(Host::Codex, None)?;
+pub(super) async fn codex_ide_target(
+    home: &Path,
+    directory: &Path,
+    id: &str,
+) -> Result<vscode::Target> {
+    files::retry_read(|| read_codex_ide_target(home, directory, id)).await
+}
+
+fn read_codex_ide_target(home: &Path, directory: &Path, id: &str) -> Result<vscode::Target> {
+    let layout = Layout::resolve(Host::Codex, None)?;
     ensure!(
-        effective.directory == directory,
+        layout.directory == normalize(directory)?,
         "VS Code uses a different CODEX_HOME; reload it with the selected host directory"
     );
-    let layout = Layout::resolve(Host::Codex, Some(directory))?;
-    let (snapshot, state) = layout.read()?;
-    ensure!(
-        state.pending.is_none(),
-        "Codex integration update is pending"
-    );
-    let ide = state
-        .installed
-        .as_ref()
-        .and_then(|s| s.codex_ide.as_ref())
-        .context("Codex IDE integration is not installed")?;
+    let (socket, ide) = codex_installation(home, &layout)?;
+    let ide = ide.context("Codex IDE integration is not installed")?;
     ensure!(
         ide.id == id,
         "Codex IDE launcher belongs to an old installation"
     );
-    snapshot.verify()?;
     Ok(if ide.provider_switcher.is_some() {
         vscode::Target::ProviderSwitcher
     } else if let Some(path) = &ide.window_host {
         vscode::Target::Window(path.clone())
     } else {
-        vscode::Target::Shared(socket)
+        vscode::Target::Shared {
+            default: socket == layout.wake_socket()?,
+            socket,
+        }
     })
+}
+
+/// Serialize cold Codex daemon launches with each other and with managed route changes.
+pub(super) async fn lock_codex_start(directory: &Path) -> Result<std::fs::File> {
+    let lock = Layout::resolve(Host::Codex, Some(directory.into()))?.lock();
+    tokio::task::spawn_blocking(move || files::lock_for(&lock, std::time::Duration::from_secs(90)))
+        .await?
 }
 
 impl Layout {
@@ -865,7 +879,7 @@ fn delivery_next(host: Host, status: &Value) -> &'static str {
             "After current work finishes, reload the editor and open the chat in one window. Each new window starts the selected native Codex executable. Call gent_identity in that chat to attach Gent delivery."
         }
         Host::Codex if !status["vscode"].is_null() => {
-            "Start the selected server with gent integration start codex (custom sockets must be started separately), then reload VS Code and open or explicitly resume the original chat. The VS Code route is experimental. Call a Gent tool in that chat and verify delivery before leaving it unattended."
+            "Reload VS Code and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start custom socket servers separately. The VS Code route is experimental. Call a Gent tool in that chat and verify delivery before leaving it unattended."
         }
         Host::Codex => {
             "Run gent integration start codex, then open or resume the chat using codex --remote unix:// (custom sockets must be started and selected separately). For VS Code, install with --vscode and reload the editor. An embedded chat is not attached automatically. Check gent integration status codex --live, then verify delivery in the intended chat."

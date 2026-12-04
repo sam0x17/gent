@@ -85,23 +85,23 @@ fn command(
 }
 
 pub(crate) async fn execute(home: &Path, args: Args) -> Result<()> {
-    let verify = || {
+    let verify = || async {
         ensure!(
-            install::codex_ide_target(home, &args.config_dir, &args.installation_id)?
+            install::codex_ide_target(home, &args.config_dir, &args.installation_id).await?
                 == super::Target::ProviderSwitcher,
             "Codex transport mode changed; reload the editor"
         );
         Ok(())
     };
-    verify()?;
+    verify().await?;
     run(home, &args.config_dir, &args.invocation, verify).await
 }
 
-pub(super) async fn run(
+pub(super) async fn run<V: Future<Output = Result<()>>>(
     home: &Path,
     config_dir: &Path,
     invocation: &[OsString],
-    verify: impl Fn() -> Result<()>,
+    verify: impl Fn() -> V,
 ) -> Result<()> {
     // A short private path fits macOS's Unix socket limit, independent of the
     // user's long Library/Application Support or CODEX_HOME paths.
@@ -161,7 +161,7 @@ pub(super) async fn run(
                 Err(error) => return Err(error),
             }
         };
-        verify()?;
+        verify().await?;
         tokio::select! {
             result = transport(BufReader::new(tokio::io::stdin()), tokio::io::stdout(), host) => result,
             result = child.wait() => { result?; Ok(()) },

@@ -1,19 +1,18 @@
 //! Native runtime observations and owner-invoked startup. Hosts retain
 //! lifecycle ownership; inspecting Claude never starts or resumes a session.
 mod claude;
+mod codex;
 pub(in crate::integration) use claude::fresh as fresh_claude;
 pub(super) use claude::recovery as claude_recovery;
+pub(super) use codex::connect_or_start;
 mod process;
 use super::{Host, install};
 use anyhow::{Context, Result, ensure};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
-    io::ErrorKind,
     path::{Path, PathBuf},
     time::Duration,
 };
-use tokio::process::Command;
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -71,42 +70,6 @@ pub(crate) async fn status(
     Ok(status)
 }
 
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct NativeStart {
-    status: String,
-    socket_path: PathBuf,
-    app_server_version: Option<String>,
-}
-
-async fn launch(binary: &Path, directory: &Path) -> Result<NativeStart> {
-    let mut command = Command::new(binary);
-    command
-        .args(["app-server", "daemon", "start"])
-        .env("CODEX_HOME", directory);
-    let output = process::output(command, Duration::from_secs(60), 64 * 1024)
-        .await
-        .context(
-            "Codex startup failed; inspect gent integration status codex --live before retrying",
-        )?;
-    ensure!(
-        output.status.success(),
-        "Codex startup failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-            .chars()
-            .take(4096)
-            .collect::<String>()
-            .trim()
-    );
-    let value: NativeStart =
-        serde_json::from_slice(&output.stdout).context("invalid Codex startup result")?;
-    ensure!(
-        matches!(value.status.as_str(), "started" | "alreadyRunning"),
-        "unexpected Codex startup state"
-    );
-    Ok(value)
-}
-
 pub(crate) async fn start(home: &Path, args: Args) -> Result<Value> {
     if args.host == Host::ClaudeCode {
         return claude::start(home, args).await;
@@ -115,48 +78,33 @@ pub(crate) async fn start(home: &Path, args: Args) -> Result<Value> {
         args.session_id.is_none(),
         "Codex startup takes no session ID; use native Codex resume after startup"
     );
-    let binary = args
-        .host_binary
-        .as_deref()
-        .unwrap_or_else(|| Path::new("codex"));
     let (directory, socket) = install::codex_runtime_target(home, args.config_dir, true)?;
-    let (action, native, runtime) = match probe(&socket).await {
-        Ok(runtime) => ("already_running", None, runtime),
-        Err(error) => {
-            // A missing/refused endpoint can be started by Codex. A responsive
-            // but unsupported host, unsafe socket or timeout must not be replaced.
-            ensure!(
-                error
-                    .chain()
-                    .any(
-                        |e| e.downcast_ref::<std::io::Error>().is_some_and(|e| matches!(
-                            e.kind(),
-                            ErrorKind::NotFound | ErrorKind::ConnectionRefused
-                        ))
-                    ),
-                "existing Codex endpoint could not be verified: {error:#}"
-            );
-            let native = launch(binary, &directory).await?;
-            ensure!(
-                native.socket_path == socket,
-                "Codex started with an unexpected socket; inspect codex app-server daemon version"
-            );
-            let runtime = probe(&socket)
-                .await
-                .context("Codex started but its Gent endpoint could not be verified")?;
-            let action = if native.status == "alreadyRunning" {
-                "already_running"
-            } else {
-                "started"
-            };
-            (action, Some(native), runtime)
-        }
+    let verify = || {
+        let current = install::codex_runtime_target(home, Some(directory.clone()), true)?;
+        ensure!(
+            current.0 == directory && current.1 == socket,
+            "Codex integration changed during startup"
+        );
+        Ok(())
     };
-    let target = install::codex_runtime_target(home, Some(directory.clone()), true)?;
-    ensure!(
-        target == (directory.clone(), socket),
-        "Codex integration changed during startup"
-    );
+    let (runtime, started) = connect_or_start(
+        &directory,
+        &socket,
+        args.host_binary.as_deref(),
+        || std::future::ready(verify()),
+        || probe(&socket),
+    )
+    .await?;
+    verify()?;
+    let (binary, native) = match started {
+        Some((binary, native)) => (binary, Some(native)),
+        None => (args.host_binary.unwrap_or_else(|| "codex".into()), None),
+    };
+    let action = if native.as_ref().is_some_and(|n| n.status == "started") {
+        "started"
+    } else {
+        "already_running"
+    };
     let mut status = install::status(home, Some(Host::Codex), Some(directory.clone()))?;
     status["action"] = action.into();
     status["runtime"] = runtime;

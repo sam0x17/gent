@@ -10,6 +10,7 @@ pub(crate) const LIMIT: u64 = 16 * 1024 * 1024;
 
 mod locking;
 pub use locking::lock;
+pub(crate) use locking::lock_for;
 mod validation;
 pub use validation::{SnapshotChanged, retry_read};
 

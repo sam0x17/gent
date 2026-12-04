@@ -32,6 +32,10 @@ fn verify(file: &File, path: &Path) -> Result<()> {
 /// Locks are persistent files: deleting one can split concurrent writers
 /// between old and new inodes. The OS user is a trusted endpoint.
 pub fn lock(path: &Path) -> Result<File> {
+    lock_for(path, Duration::from_secs(3))
+}
+
+pub(crate) fn lock_for(path: &Path, wait: Duration) -> Result<File> {
     let file = OpenOptions::new()
         .read(true)
         .write(true)
@@ -41,7 +45,7 @@ pub fn lock(path: &Path) -> Result<File> {
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits() as i32)
         .open(path)?;
     verify(&file, path)?;
-    let until = Instant::now() + Duration::from_secs(3);
+    let until = Instant::now() + wait;
     loop {
         match file.try_lock_exclusive() {
             Ok(()) => {
