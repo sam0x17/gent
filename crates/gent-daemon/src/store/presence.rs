@@ -444,6 +444,7 @@ impl StoreSession<'_> {
                 "admin_granted":member.can_configure,"suspended":member.suspended,
                 "messaging_enabled":messaging_enabled,
                 "hosted_by":member.hosted_by,"transport":transport,
+                "transport_revision":member.transport_interval(),"signing_key":member.signing_key,
                 "is_owner":owner.as_ref().map(|owner| owner == id),
                 "wire_version":if host==self.identity.node.id() {crate::messages::wire::CURRENT_CAPABILITY} else {self.wire_version(host)?},
                 "data_link":paired,"status":status,"revision":self.state.checkpoint().revision,

@@ -51,6 +51,15 @@ impl Checkpoint {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Control {
     Inspect,
+    /// Read the outstanding handoff for this original carrier, including after a signed route change.
+    InspectCarrierHandoff {
+        carrier: String,
+    },
+    /// Request or poll a bounded, directed handoff before suspending the named carrier.
+    PrepareCarrierSuspension {
+        carrier: String,
+        request_id: String,
+    },
     /// Revoke a named connector under current cluster configuration authority.
     RevokeConnector,
     Acquire {
@@ -84,6 +93,25 @@ pub enum Control {
     },
     Disable {
         epoch: u64,
+    },
+}
+
+/// A ready observation is valid only for this connector, host and lease epoch.
+/// Recheck the signed hosting route before submitting the suspension edit.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Handoff {
+    Ready {
+        host: String,
+        epoch: u64,
+        generation: u64,
+        expires_at: u64,
+    },
+    Pending {
+        expires_at: u64,
+    },
+    Unavailable {
+        reason: String,
     },
 }
 

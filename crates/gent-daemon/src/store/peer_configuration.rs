@@ -98,6 +98,7 @@ fn header(
         operation: operation.into(),
         intent,
         previous: head,
+        review_expires_at: None,
         next_write_key: next.public_key(),
     }
 }

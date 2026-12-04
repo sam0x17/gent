@@ -17,11 +17,12 @@ pub const PUBLICATION_VERSION: u8 = 12;
 pub const CHAT_RENAME_VERSION: u8 = 13;
 pub const DASHBOARD_TIME_VERSION: u8 = 14;
 pub const NODE_SUSPENSION_CAPABILITY: u8 = 15;
+pub const WEB_SUSPENSION_REVIEW_CAPABILITY: u8 = 16;
 // Capability 14 supports dashboard times in hosted checkpoints.
 // Capability 13 advertises a separate QUIC ALPN. Ordered record versions
 // remain unchanged in both directions, including after either peer rolls back.
 pub const CURRENT: u8 = PUBLICATION_VERSION;
-pub const CURRENT_CAPABILITY: u8 = NODE_SUSPENSION_CAPABILITY;
+pub const CURRENT_CAPABILITY: u8 = WEB_SUSPENSION_REVIEW_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -37,6 +38,7 @@ pub const NEGOTIATED: &[u8] = &[
     CHAT_RENAME_VERSION,
     DASHBOARD_TIME_VERSION,
     NODE_SUSPENSION_CAPABILITY,
+    WEB_SUSPENSION_REVIEW_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

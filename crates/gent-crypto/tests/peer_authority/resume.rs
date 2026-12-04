@@ -8,6 +8,7 @@ fn delta_header(state: &VerifiedState, head: &Head, node: &NodeIdentity) -> Head
         origin: node.id().into(),
         operation: Uuid::new_v4().to_string(),
         intent: [7; 32],
+        review_expires_at: None,
         next_write_key: head.write_key,
     }
 }
@@ -150,7 +151,9 @@ fn changing_carrier_keeps_a_durable_floor_even_when_old_carrier_is_suspended() {
         .advance_history(&[state.host_node(&owner, child, old, NOW).unwrap()])
         .unwrap();
     state
-        .advance_history(&[state.set_node_suspended(&owner, old, true, NOW).unwrap()])
+        .advance_history(&[state
+            .suspend_reviewed_node(&owner, &recovery_edit(&state, old, child), NOW)
+            .unwrap()])
         .unwrap();
     assert_eq!(state.data_revision_floor(child), None);
     state
@@ -162,19 +165,8 @@ fn changing_carrier_keeps_a_durable_floor_even_when_old_carrier_is_suspended() {
     assert_eq!(policy.generation, after_move);
     assert_eq!(policy.members[child].revision, after_move);
     assert!(policy.active(child));
-    state
-        .advance_history(&[state.host_node(&owner, child, old, NOW).unwrap()])
-        .unwrap();
-    let into_suspension = state.checkpoint().revision;
-    let policy = peer::log::projection(state.state()).unwrap().unwrap();
-    assert_eq!(policy.generation, into_suspension);
-    assert_eq!(policy.members[child].revision, into_suspension);
-    assert!(!policy.active(child));
-    assert_eq!(state.data_revision_floor(child), None);
-    state
-        .advance_history(&[state.host_node(&owner, child, old, NOW).unwrap()])
-        .unwrap();
-    assert_eq!(state.state().suspension_generation, into_suspension);
+    assert!(state.host_node(&owner, child, old, NOW).is_err());
+    assert_eq!(state.data_revision_floor(child), Some(after_move));
     state
         .advance_history(&[state.set_node_suspended(&owner, old, false, NOW).unwrap()])
         .unwrap();
@@ -264,9 +256,22 @@ fn hosted_admin_loses_write_key_and_old_resume_pin_when_carrier_is_suspended() {
         header(&migrated.state, &migrated.head, writer, &next),
     )
     .unwrap();
+    let edit = recovery_edit(&migrated.state, carrier.id(), child.id());
+    let mut reviewed = header(&migrated.state, &migrated.head, writer, &next);
+    reviewed.review_expires_at = Some(NOW + 30);
+    let mut receipt = request.clone();
+    receipt.origin = writer.id().into();
+    receipt.fingerprint = format!(
+        "{:x}",
+        <sha2::Sha256 as sha2::Digest>::digest(serde_json::to_vec(&edit).unwrap())
+    );
+    let approved = NodeSigner::new(writer, reviewed)
+        .unwrap()
+        .with_request(receipt)
+        .unwrap();
     let update = migrated
         .state
-        .set_node_suspended(&signer, carrier.id(), true, NOW)
+        .suspend_reviewed_node(&approved, &edit, NOW)
         .unwrap();
     let delegated = signer.with_request(request.clone()).unwrap();
     assert!(

@@ -14,13 +14,16 @@ use std::{
     os::unix::fs::{FileTypeExt, MetadataExt},
     path::Path,
 };
-#[cfg(not(target_os = "macos"))]
-use tokio::{io::BufReader, process::Command};
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt, Lines},
+    io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, Lines},
     net::UnixDatagram,
     process::Child,
     sync::Mutex,
+};
+#[cfg(not(target_os = "macos"))]
+use tokio::{
+    io::{AsyncBufReadExt, BufReader},
+    process::Command,
 };
 
 mod about;
@@ -307,6 +310,7 @@ async fn serve_presenter(
     let watch = crate::auth::notifications::desktop_loop(home, &destination);
     tokio::pin!(watch);
     let mut jobs = tokio::task::JoinSet::new();
+    let suspension_review = admin::SuspensionReview::default();
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
     let mut trigger_jobs = tokio::task::JoinSet::new();
@@ -380,7 +384,8 @@ async fn serve_presenter(
                             admin::Request::Manage { action } => {
                                 if jobs.is_empty() {
                                     let home = home.to_owned();
-                                    jobs.spawn(async move { action.respond(&home).await });
+                                    let review = suspension_review.clone();
+                                    jobs.spawn(async move { action.respond(&home, &review).await });
                                     continue;
                                 }
                                 action.error("Another desktop operation is in progress")

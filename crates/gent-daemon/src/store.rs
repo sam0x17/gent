@@ -970,6 +970,9 @@ impl StoreSession<'_> {
                 Ok(json!({"cleared":cleared==1}))
             }
             OwnerOp::WebAdmission { node_id, body_hash } => self.web_admission(&node_id, body_hash),
+            OwnerOp::WebHandoffInspectionAdmission { node_id, carrier } => {
+                self.web_handoff_inspection_admission(&node_id, &carrier)
+            }
             OwnerOp::WebCheckpoint { node_id } => self.web_checkpoint(&node_id),
             OwnerOp::WebLease { node_id, seconds } => self.web_lease(&node_id, seconds),
             OwnerOp::WebGrant {

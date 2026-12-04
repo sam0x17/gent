@@ -1,12 +1,20 @@
 window.gentUI = (() => {
   const {byId,el,notice,readNotice,request,button} = window.gentUI;
   const dialog = byId("dialog"), body = byId("dialog-body"), footer = byId("dialog-buttons");
+  let declineReview = null;
+  function abandonReview() {
+    const decline = declineReview;
+    declineReview = null;
+    if (decline) decline();
+  }
   function closeDialog() {
+    abandonReview();
     if (dialog.open) dialog.close();
     delete dialog.dataset.page;
   }
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
+    abandonReview();
     body.replaceChildren();
     footer.replaceChildren();
     byId("dialog-form").onsubmit = null;
@@ -69,19 +77,20 @@ window.gentUI = (() => {
   function updateActions() {
     for (const control of document.querySelectorAll("button[data-manage]")) control.setAttribute("aria-disabled",String(!!managing));
   }
+  function sendAction(page, action) {
+    managing = page; updateActions();
+    notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
+    request("manage", {action}).catch(() => {
+      managing = null; updateActions(); notice(page + "-notice", "Request could not be sent.", true);
+    });
+  }
   function openAction(page, spec, row) {
     if (managing || (spec.row && !row?.actions.includes(spec.kind))) return;
     const action = {...spec.values, kind:spec.kind};
     if (row) action.id = row.id;
     if (spec.kind === "rename_chat") action.expected_generation = row.generation;
     if (spec.kind === "suspend_node" || spec.kind === "resume_node") action.at_revision = row.revision;
-    const run = values => {
-      managing = page; updateActions();
-      notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
-      request("manage", {action:{...action,...values}}).catch(() => {
-        managing = null; updateActions(); notice(page + "-notice", "Request could not be sent.", true);
-      });
-    };
+    const run = values => sendAction(page, {...action,...values});
     const fields = (spec.fields || []).map(field => ({
       ...field, value:field.key === "role" && row ? (row.role === "Admin" ? "admin" : "member") : row?.[field.key]
     }));
@@ -99,13 +108,32 @@ window.gentUI = (() => {
     byId(page + "-actions").replaceChildren(...specs.map(spec =>
       manageButton(spec.title, () => openAction(page,spec))));
   }
-  function completed(reply) {
+  function recoveryDialog(reply, visible) {
+    const decide = suspend => sendAction("nodes", {kind:"decide_suspension", review_id:reply.review_id, suspend});
+    if (!visible) { decide(false); return; }
+    closeDialog();
+    byId("dialog-title").textContent = "Suspend this node anyway?";
+    body.replaceChildren(el("p", "Node " + reply.review_target), el("p", reply.review_text, "lines"));
+    const no = button("No, keep node active", closeDialog);
+    const yes = button("Yes, suspend node", () => {
+      declineReview = null;
+      closeDialog();
+      decide(true);
+    });
+    footer.replaceChildren(no, yes);
+    byId("dialog-form").onsubmit = event => event.preventDefault();
+    declineReview = () => decide(false);
+    dialog.dataset.page = "nodes";
+    dialog.showModal(); no.focus();
+  }
+  function completed(reply, canReview) {
     if (reply.page === managing) managing = null;
     updateActions();
     notice(reply.page + "-notice", reply.error || reply.notice, !!reply.error);
     if (reply.queued_rename) byId(reply.page + "-notice").dataset.queuedRename = "true";
     if (reply.queued_unregister) byId(reply.page + "-notice").dataset.queuedUnregister = reply.queued_unregister;
     if (reply.private_code) privateCode(reply.notice || "Node invitation", reply.private_code);
+    if (reply.review_id) recoveryDialog(reply, canReview);
   }
   function external(label, url) {
     if (!url) return document.createTextNode(label);

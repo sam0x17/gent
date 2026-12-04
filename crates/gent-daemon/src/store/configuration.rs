@@ -32,7 +32,9 @@ fn validate(edit: &ConfigurationEdit) -> Result<()> {
         }
         ConfigurationEdit::RemoveNode { node_id }
         | ConfigurationEdit::DelegateNode { node_id, .. }
-        | ConfigurationEdit::SetNodeSuspended { node_id, .. } => {
+        | ConfigurationEdit::SetNodeSuspended { node_id, .. }
+        | ConfigurationEdit::SuspendNodeAfterMigration { node_id, .. }
+        | ConfigurationEdit::SuspendNodeWithRecovery { node_id, .. } => {
             ensure!(
                 gent_protocol::configuration_log::valid_id(node_id),
                 "invalid node identity"
@@ -455,6 +457,10 @@ impl StoreSession<'_> {
             } => self
                 .state
                 .set_node_suspended(owner, node_id, *suspended, timestamp),
+            ConfigurationEdit::SuspendNodeWithRecovery { .. }
+            | ConfigurationEdit::SuspendNodeAfterMigration { .. } => {
+                self.state.suspend_reviewed_node(owner, edit, timestamp)
+            }
             ConfigurationEdit::DelegateNode { node_id, allow } => self
                 .state
                 .delegate_configuration(owner, node_id, *allow, timestamp),

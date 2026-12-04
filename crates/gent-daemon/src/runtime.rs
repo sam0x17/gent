@@ -53,12 +53,13 @@ impl std::ops::Deref for SigningOwner<'_> {
 }
 
 impl gent_crypto::peer::ConfigurationSigner for SigningOwner<'_> {
-    fn sign_revision(
+    fn sign_reviewed_revision(
         &self,
         previous: &VerifiedState,
         state: gent_crypto::ClusterState,
+        review: Option<&gent_protocol::ConfigurationEdit>,
     ) -> Result<SignedState> {
-        (**self).sign_revision(previous, state)
+        (**self).sign_reviewed_revision(previous, state, review)
     }
 }
 

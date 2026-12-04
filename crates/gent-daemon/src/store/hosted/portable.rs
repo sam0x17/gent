@@ -166,9 +166,41 @@ impl StoreSession<'_> {
         )? == 1)
     }
     pub(in crate::store) fn web_admission(&self, node: &str, body_hash: [u8; 32]) -> Result<Value> {
+        super::check_carrier_candidate(&self.state, node, self.identity.node.id())?;
+        self.sign_web_admission(node, body_hash)
+    }
+
+    pub(in crate::store) fn web_handoff_inspection_admission(
+        &self,
+        node: &str,
+        carrier: &str,
+    ) -> Result<Value> {
+        ensure!(
+            self.state
+                .state()
+                .nodes
+                .get(carrier)
+                .is_some_and(|n| n.hosted_by.is_none()),
+            "handoff inspection requires an enrolled native carrier"
+        );
+        ensure!(
+            self.state
+                .state()
+                .nodes
+                .get(self.identity.node.id())
+                .is_some_and(|n| n.hosted_by.is_none())
+                && self.state.may_exchange_data(self.identity.node.id()),
+            "inspection requires an active native administrator"
+        );
+        let control = gent_protocol::web_failover::Control::InspectCarrierHandoff {
+            carrier: carrier.into(),
+        };
+        self.sign_web_admission(node, Sha256::digest(serde_json::to_vec(&control)?).into())
+    }
+
+    fn sign_web_admission(&self, node: &str, body_hash: [u8; 32]) -> Result<Value> {
         require_pro(self.home, &self.config, "Hosted node admission")?;
         self.state.require_fresh(self.timestamp as u64)?;
-        super::check_carrier_candidate(&self.state, node, self.identity.node.id())?;
         ensure!(
             self.identity.can_administer(&self.state),
             "web hosting requires configuration authority"

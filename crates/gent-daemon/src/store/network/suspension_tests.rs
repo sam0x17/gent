@@ -244,6 +244,30 @@ async fn hosted_suspension_blocks_web_and_relay_without_blocking_native_chats() 
     assert!(sent_admin(&p.stores[0])?);
     let pause = suspend(&mut p, child.id(), true)?;
     p.stores[1].accept_configuration_commit(&pause)?;
+    let inspection = p.owner(
+        0,
+        OwnerOp::WebHandoffInspectionAdmission {
+            node_id: child.id().into(),
+            carrier: remote.clone(),
+        },
+    )?;
+    let control = gent_protocol::web_failover::Control::InspectCarrierHandoff {
+        carrier: remote.clone(),
+    };
+    assert_eq!(
+        inspection["body_hash"],
+        json!(Sha256::digest(serde_json::to_vec(&control)?).to_vec())
+    );
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::WebAdmission {
+                node_id: child.id().into(),
+                body_hash: [1; 32]
+            }
+        )
+        .is_err()
+    );
     assert_eq!(web(&mut p, AgentOp::Identity)?["messaging_enabled"], false);
     assert!(web(&mut p, reply(turn)).is_err());
     assert!(p.agent(0, send(&chat, "local attempt")).is_err());
@@ -287,6 +311,290 @@ async fn hosted_suspension_blocks_web_and_relay_without_blocking_native_chats() 
     let fresh = p.agent(1, send(&chat, "new web message"))?;
     p.pump();
     assert_eq!(web(&mut p, AgentOp::Inbox)?[0]["id"], fresh["message_id"]);
+    Ok(())
+}
+
+#[tokio::test]
+async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_the_header()
+-> Result<()> {
+    let mut p = Pair::new().await;
+    let (_home, child, _, chat) = super::hosted_tests::host_web_chat(&mut p);
+    let target = gent_crypto::NodeIdentity::generate()?;
+    let state = p.stores[0].identity.state(&p.stores[0].db)?;
+    let request = target.request_enrollment(
+        state.anchor(),
+        state.checkpoint(),
+        "offline target",
+        now() as u64,
+    )?;
+    p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: Uuid::new_v4().to_string(),
+            edit: ConfigurationEdit::EnrollNode {
+                request: STANDARD.encode(request.encode()?),
+                can_configure: false,
+                invitation: None,
+            },
+        },
+    )?;
+    p.pump();
+    migrate(&mut p)?;
+    let other = p.stores[1].local_node_id().to_owned();
+    let host = p.stores[0].local_node_id().to_owned();
+    let version = |p: &Pair, v: u8| -> Result<()> {
+        assert_eq!(
+            p.stores[0].db.execute(
+                "UPDATE wire_peers SET version=?2 WHERE peer=?1",
+                params![other, v]
+            )?,
+            1
+        );
+        Ok(())
+    };
+    let head = p.stores[0].configuration_log_head()?.unwrap();
+    let expires_at = now() as u64 + 60;
+    let plain = ConfigurationEdit::SetNodeSuspended {
+        node_id: target.id().into(),
+        suspended: true,
+        at_revision: Some(head.sequence),
+    };
+    let migrated = ConfigurationEdit::SuspendNodeAfterMigration {
+        node_id: target.id().into(),
+        at_revision: head.sequence,
+        expires_at,
+        moved: vec![SuspensionMove {
+            web_node: child.id().into(),
+            carrier: host.clone(),
+            epoch: 2,
+            generation: 1,
+            expires_at,
+        }],
+    };
+    let recovery = ConfigurationEdit::SuspendNodeWithRecovery {
+        node_id: target.id().into(),
+        at_revision: head.sequence,
+        expires_at,
+        moved: vec![],
+        recovery: vec![SuspensionRecovery {
+            web_node: child.id().into(),
+            carrier: host,
+            chats: vec![SuspensionChat {
+                id: chat,
+                name: "walking-web".into(),
+            }],
+            reason: "route_unconfirmed".into(),
+        }],
+    };
+    version(&p, 15)?;
+    let plain_id = Uuid::new_v4().to_string();
+    p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: plain_id.clone(),
+            edit: plain,
+        },
+    )?;
+    assert_eq!(
+        p.stores[0]
+            .prepare_configuration_proposal(&plain_id)?
+            .header
+            .review_expires_at,
+        None
+    );
+    for edit in [migrated, recovery] {
+        let id = Uuid::new_v4().to_string();
+        let submit = OwnerOp::Configure {
+            request_id: id.clone(),
+            edit,
+        };
+        let err = p.owner(0, submit.clone()).unwrap_err().to_string();
+        assert!(err.contains(&other) && err.contains("protocol 16"), "{err}");
+        version(&p, 16)?;
+        p.owner(0, submit)?;
+        assert_eq!(
+            p.stores[0]
+                .prepare_configuration_proposal(&id)?
+                .header
+                .review_expires_at,
+            Some(expires_at)
+        );
+        version(&p, 15)?;
+        let err = p.stores[0]
+            .prepare_configuration_proposal(&id)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(&other) && err.contains("protocol 16"), "{err}");
+    }
+    assert_eq!(p.stores[0].configuration_log_head()?.unwrap(), head);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stale_host_assignment_cannot_rebase_onto_suspended_carrier() -> Result<()> {
+    let mut p = Pair::new().await;
+    let (_home, child, _, _) = super::hosted_tests::host_web_chat(&mut p);
+    migrate(&mut p)?;
+    let target = p.stores[1].local_node_id().to_owned();
+    let pending = Uuid::new_v4().to_string();
+    let edit = ConfigurationEdit::HostNode {
+        node_id: child.id().into(),
+        parent: target.clone(),
+    };
+    p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: pending.clone(),
+            edit: edit.clone(),
+        },
+    )?;
+    let old = p.stores[0].prepare_configuration_proposal(&pending)?;
+    suspend(&mut p, &target, true)?;
+    assert!(
+        p.stores[0]
+            .prepare_configuration_proposal(&pending)
+            .is_err()
+    );
+    assert!(p.stores[0].accept_configuration_commit(&old).is_err());
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::Configure {
+                request_id: Uuid::new_v4().to_string(),
+                edit
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn moved_connector_recovery_approval_expires_before_cached_signature_can_be_reused()
+-> Result<()> {
+    let mut p = Pair::new().await;
+    let (_home, child, _, chat) = super::hosted_tests::host_web_chat(&mut p);
+    migrate(&mut p)?;
+    let source = p.stores[1].local_node_id().to_owned();
+    let destination = p.stores[0].local_node_id().to_owned();
+    let head = p.stores[0].configuration_log_head()?.unwrap();
+    let expires_at = now() as u64 + 55;
+    let id = Uuid::new_v4().to_string();
+    let edit = ConfigurationEdit::SuspendNodeWithRecovery {
+        node_id: source.clone(),
+        at_revision: head.sequence,
+        expires_at,
+        moved: vec![],
+        recovery: vec![SuspensionRecovery {
+            web_node: child.id().into(),
+            carrier: destination.clone(),
+            chats: vec![SuspensionChat {
+                id: chat,
+                name: "walking-web".into(),
+            }],
+            reason: "replacement_unavailable".into(),
+        }],
+    };
+    // The record codec remains readable for ordinary traffic. The new edit is
+    // dispatched only after authenticated capability negotiation with its writer.
+    let sender = &p.stores[1];
+    let route_id = Uuid::new_v4();
+    let tx = sender.db.unchecked_transaction()?;
+    for version in [15, 16] {
+        tx.execute(
+            "UPDATE wire_peers SET version=?2,confirmed_at=?3 WHERE peer=?1",
+            params![destination, version, now()],
+        )?;
+        let session = sender.network_session(&tx, sender.identity.state(&tx)?);
+        let event = crate::messages::Event::ConfigurationRequest {
+            request_id: Uuid::parse_str(&id)?,
+            edit: Box::new(edit.clone()),
+        };
+        let result = session.queue(&destination, route_id, event, None);
+        if version == 15 {
+            assert!(result.is_err());
+        } else {
+            result?;
+            let wire: Vec<u8> = tx.query_row(
+                "SELECT body FROM network_events WHERE id=?1",
+                [route_id.to_string()],
+                |r| r.get(0),
+            )?;
+            let record: crate::messages::Record = serde_json::from_slice(&wire)?;
+            let crate::messages::Event::ConfigurationRequest { edit: received, .. } = record.event
+            else {
+                panic!("expected configuration request")
+            };
+            assert_eq!(
+                configuration::fingerprint(&edit)?,
+                configuration::fingerprint(&received)?
+            );
+        }
+    }
+    tx.rollback()?;
+    p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: id.clone(),
+            edit: edit.clone(),
+        },
+    )?;
+    let candidate = p.stores[0].prepare_configuration_proposal(&id)?;
+    assert_eq!(candidate.header.review_expires_at, Some(expires_at));
+    let ready = ConfigurationEdit::SuspendNodeAfterMigration {
+        node_id: source,
+        at_revision: head.sequence,
+        expires_at,
+        moved: vec![SuspensionMove {
+            web_node: child.id().into(),
+            carrier: destination,
+            epoch: 2,
+            generation: 1,
+            expires_at,
+        }],
+    };
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::Configure {
+                request_id: id.clone(),
+                edit: ready.clone()
+            }
+        )
+        .is_err()
+    );
+    let successful = Uuid::new_v4().to_string();
+    p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: successful.clone(),
+            edit: ready,
+        },
+    )?;
+    assert_eq!(
+        p.stores[0]
+            .prepare_configuration_proposal(&successful)?
+            .header
+            .review_expires_at,
+        Some(expires_at)
+    );
+    p.stores[0]
+        .db
+        .execute("UPDATE request_clock SET floor=?1", [expires_at])?;
+    for request in [id, successful] {
+        let q = p.stores[0]
+            .configuration_proposals()?
+            .into_iter()
+            .find(|q| q.id == request)
+            .unwrap();
+        assert!(
+            p.stores[0]
+                .prepare_configuration_proposal(&request)
+                .is_err()
+        );
+        assert!(!p.stores[0].validate_configuration_for(&q)?);
+    }
+    assert_eq!(p.stores[0].configuration_log_head()?.unwrap(), head);
     Ok(())
 }
 
@@ -478,11 +786,82 @@ async fn hosted_takeover_can_leave_a_suspended_carrier_without_reviving_queued_d
         },
     )?;
     let snapshot = crate::store::hosted::snapshot::export(p.homes[0].path(), child.id())?;
+    p.owner(
+        0,
+        OwnerOp::WebCommit {
+            node_id: child.id().into(),
+            epoch: None,
+            revision: snapshot.revision,
+        },
+    )?;
     let checkpoint = home.path().join("checkpoint.json");
     config::write_private(&checkpoint, &serde_json::to_vec(&snapshot)?)?;
     move_to(&mut p, &other)?;
     let stale = p.agent(0, send(&chat, "pending on previous route"))?;
-    let pause = suspend(&mut p, &other, true)?;
+    let head = p.stores[0].configuration_log_head()?.unwrap();
+    // A pre-upgrade client still sends this exact ordinary owner operation.
+    let old: ConfigurationEdit = serde_json::from_value(
+        json!({"op":"set_node_suspended","node_id":other,"suspended":true}),
+    )?;
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::Configure {
+                request_id: Uuid::new_v4().to_string(),
+                edit: old
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(p.stores[0].configuration_log_head()?.unwrap(), head);
+    let expires_at = now() as u64 + 60;
+    let review = ConfigurationEdit::SuspendNodeWithRecovery {
+        node_id: other.clone(),
+        at_revision: head.sequence,
+        expires_at,
+        moved: vec![],
+        recovery: vec![SuspensionRecovery {
+            web_node: child.id().into(),
+            carrier: other.clone(),
+            chats: vec![SuspensionChat {
+                id: chat.clone(),
+                name: "walking-web".into(),
+            }],
+            reason: "no_standby".into(),
+        }],
+    };
+    let mut changed = review.clone();
+    if let ConfigurationEdit::SuspendNodeWithRecovery { recovery, .. } = &mut changed {
+        recovery[0].chats[0].name = "a stale name".into();
+    }
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::Configure {
+                request_id: Uuid::new_v4().to_string(),
+                edit: changed
+            }
+        )
+        .is_err()
+    );
+    let id = Uuid::new_v4().to_string();
+    let status = p.owner(
+        0,
+        OwnerOp::Configure {
+            request_id: id.clone(),
+            edit: review,
+        },
+    )?;
+    assert_eq!(status["recovery"][0]["chats"][0]["id"], chat);
+    let queued = p.stores[0]
+        .configuration_proposals()?
+        .into_iter()
+        .find(|q| q.id == id)
+        .unwrap();
+    assert!(p.stores[0].validate_configuration_for(&queued)?);
+    let pause = p.stores[0].prepare_configuration_proposal(&id)?;
+    assert_eq!(pause.header.review_expires_at, Some(expires_at));
+    p.stores[0].accept_configuration_commit(&pause)?;
     p.stores[1].accept_configuration_commit(&pause)?;
     assert!(p.agent(0, send(&chat, "old carrier suspended")).is_err());
     p.owner(

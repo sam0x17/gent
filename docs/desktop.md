@@ -14,6 +14,8 @@ To rename a node, open **⋯** on its row and choose **Rename node…**. The dia
 
 On clusters with peer-ordered configuration, an active administrator can choose **Suspend node…** from another node’s row menu. The **Signed messaging** column shows **Suspended** on that node and **Host suspended** on connectors that it hosts. To restore access, choose **Resume node…** from the suspended node’s row on another active member. A messaging-only member can resume a peer. Both actions apply only to other members.
 
+Desktop tries to move hosted web connectors before suspending their host. If any still need recovery, a second dialog lists each affected connector and its visible chats by name and ID. Choose **Yes, suspend node** to accept that they will be unavailable until recovery. **No, keep node active** is the default. Closing the dialog also keeps the node active. Completed moves remain in place. Desktop rechecks the reviewed connectors before submitting the suspension.
+
 The **Role** column shows the member’s assigned role. A hosted **Admin** with **Host suspended** keeps its grant and regains configuration access when its host resumes or an active host takes over. On a service cluster, open or refresh **Status** to check this machine’s **Relay messaging** status. If the relay already blocks this machine, the node list becomes read-only, even while the local signed configuration is catching up.
 
 Closing the window hides it in the tray. **Quit Gent Desktop** exits the companion and leaves the daemon running.

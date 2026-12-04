@@ -163,6 +163,14 @@ impl StoreSession<'_> {
             self.request_presence(peer)?;
         }
         let negotiated = self.wire_version(peer)?;
+        if let Event::ConfigurationRequest { edit, .. } = &event
+            && edit.suspension_review().is_some()
+        {
+            ensure!(
+                negotiated >= messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY,
+                "configuration writer must confirm support for reviewed carrier suspension"
+            );
+        }
         // Only a published document needs V12. Ordinary records remain readable
         // by a V11 peer even if its daemon rolls back after enqueue.
         let compatible = negotiated.min(messages::wire::MESSAGE_DATES_VERSION);

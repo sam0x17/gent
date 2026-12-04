@@ -3,6 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 pub const MAX_SEQUENCE: u64 = (1 << 53) - 1;
+pub const MAX_REVIEW_SECONDS: u64 = 60;
 pub const MAX_CIPHERTEXT_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_COMMIT_BYTES: usize = MAX_CIPHERTEXT_BYTES * 4 / 3 + 320 * 1024;
 
@@ -28,6 +29,10 @@ pub struct Header {
     pub intent: [u8; 32],
     pub previous: Head,
     pub next_write_key: [u8; 32],
+    /// Last instant at which the ordering service may admit a reviewed web handoff.
+    /// Previous commits omit this field and retain their original signatures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_expires_at: Option<u64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -137,6 +142,12 @@ impl Head {
 }
 
 impl Header {
+    /// Checked on first admission. Recorded decisions remain readable after the deadline.
+    pub fn review_current(&self, now: u64) -> bool {
+        self.review_expires_at
+            .is_none_or(|at| now < at && at <= now.saturating_add(MAX_REVIEW_SECONDS))
+    }
+
     pub fn valid(&self) -> bool {
         matches!(self.version, 1 | 2)
             && valid_id(&self.cluster)
@@ -145,6 +156,9 @@ impl Header {
             && self.intent != [0; 32]
             && self.previous.valid()
             && self.previous.sequence < MAX_SEQUENCE
+            && self
+                .review_expires_at
+                .is_none_or(|at| self.version == 1 && (1..=MAX_SEQUENCE).contains(&at))
             && self.next_write_key != [0; 32]
             && (self.next_write_key == self.previous.write_key) == (self.version == 2)
     }

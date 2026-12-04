@@ -1,5 +1,7 @@
 use gent_crypto::configuration_log::{WriteCapability, intent, verify};
-use gent_protocol::configuration_log::{Head, Header, MAX_SEQUENCE};
+use gent_protocol::configuration_log::{
+    Head, Header, MAX_SEQUENCE, SuspensionPolicy, TransportMember,
+};
 use uuid::Uuid;
 
 fn header(writer: &WriteCapability, next: &WriteCapability) -> Header {
@@ -14,8 +16,49 @@ fn header(writer: &WriteCapability, next: &WriteCapability) -> Header {
             digest: [2; 32],
             write_key: writer.public_key(),
         },
+        review_expires_at: None,
         next_write_key: next.public_key(),
     }
+}
+
+#[test]
+fn ordering_uses_the_signed_review_deadline_only_for_first_admission() {
+    let writer = WriteCapability::generate().unwrap();
+    let next = WriteCapability::generate().unwrap();
+    let mut header = header(&writer, &next);
+    assert!(
+        serde_json::to_value(&header)
+            .unwrap()
+            .get("review_expires_at")
+            .is_none()
+    );
+    header.review_expires_at = Some(160);
+    let policy = SuspensionPolicy {
+        generation: 42,
+        members: [(
+            Uuid::new_v4().to_string(),
+            TransportMember {
+                key: [1; 32],
+                suspended: true,
+                host: None,
+                revision: 42,
+            },
+        )]
+        .into(),
+    };
+    let mut record = writer
+        .seal_projected(header, &[7; 128], Some(policy))
+        .unwrap();
+    assert!(!record.header.review_current(99));
+    assert!(record.header.review_current(100));
+    assert!(record.header.review_current(159));
+    assert!(!record.header.review_current(160));
+    let receipt = verify(&record).unwrap();
+    assert_eq!(receipt.head.sequence, 42);
+    record.header.review_expires_at = Some(161);
+    assert!(verify(&record).is_err());
+    record.header.review_expires_at = None;
+    assert!(verify(&record).is_err());
 }
 
 #[test]

@@ -79,11 +79,26 @@ impl Authority {
 /// Signing a candidate does not apply it. Only the committed encrypted log can
 /// advance a peer-authority checkpoint.
 pub trait ConfigurationSigner {
-    fn sign_revision(&self, previous: &VerifiedState, state: ClusterState) -> Result<SignedState>;
+    fn sign_revision(&self, previous: &VerifiedState, state: ClusterState) -> Result<SignedState> {
+        self.sign_reviewed_revision(previous, state, None)
+    }
+
+    fn sign_reviewed_revision(
+        &self,
+        previous: &VerifiedState,
+        state: ClusterState,
+        review: Option<&gent_protocol::ConfigurationEdit>,
+    ) -> Result<SignedState>;
 }
 
 impl ConfigurationSigner for OwnerKey {
-    fn sign_revision(&self, previous: &VerifiedState, state: ClusterState) -> Result<SignedState> {
+    fn sign_reviewed_revision(
+        &self,
+        previous: &VerifiedState,
+        state: ClusterState,
+        review: Option<&gent_protocol::ConfigurationEdit>,
+    ) -> Result<SignedState> {
+        previous.check_new_carrier_suspensions(&state, review)?;
         ensure!(
             previous.state().peer.is_none(),
             "legacy signing is fenced by peer authority"
@@ -123,11 +138,13 @@ impl<'a> NodeSigner<'a> {
 }
 
 impl ConfigurationSigner for NodeSigner<'_> {
-    fn sign_revision(
+    fn sign_reviewed_revision(
         &self,
         previous: &VerifiedState,
         mut state: ClusterState,
+        review: Option<&gent_protocol::ConfigurationEdit>,
     ) -> Result<SignedState> {
+        previous.check_new_carrier_suspensions(&state, review)?;
         ensure!(
             previous.state().peer.is_some(),
             "peer authority is not active"
@@ -147,6 +164,22 @@ impl ConfigurationSigner for NodeSigner<'_> {
             self.header.previous.sequence == previous.checkpoint().revision,
             "proposal requires current sequence"
         );
+        ensure!(
+            self.header.review_expires_at
+                == review
+                    .and_then(|edit| edit.suspension_review())
+                    .map(|r| r.expires_at),
+            "signed suspension review deadline mismatch"
+        );
+        if let Some(edit) = review {
+            let expected = format!("{:x}", Sha256::digest(serde_json::to_vec(edit)?));
+            ensure!(
+                self.request
+                    .as_ref()
+                    .is_some_and(|r| r.rejection.is_none() && r.fingerprint == expected),
+                "signed request does not match the prepared suspension review"
+            );
+        }
         state.version = 3;
         state.peer = Some(Authority {
             header: self.header.clone(),

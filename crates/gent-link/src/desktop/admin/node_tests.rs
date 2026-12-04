@@ -24,14 +24,26 @@ async fn cli(home: &Path, verb: &str, selector: &str, request: &str) -> Result<(
     .await
 }
 
-async fn manage(home: &Path, kind: &str, row: &Value) -> Result<Value> {
+async fn manage(home: &Path, review: &SuspensionReview, kind: &str, row: &Value) -> Result<Value> {
     let Request::Manage { action } = serde_json::from_value(json!({
         "op":"manage", "action":{"kind":kind,"id":row["id"],"at_revision":row["revision"]}
     }))?
     else {
         panic!("expected a node management action")
     };
-    Ok(action.respond(home).await)
+    Ok(Box::pin(action.respond(home, review)).await)
+}
+
+async fn decide(
+    home: &Path,
+    review: &SuspensionReview,
+    token: &Value,
+    suspend: bool,
+) -> Result<Value> {
+    let action: Action = serde_json::from_value(
+        json!({"kind":"decide_suspension","review_id":token,"suspend":suspend}),
+    )?;
+    Ok(Box::pin(action.respond(home, review)).await)
 }
 
 // Use the real store and operator RPC. The fixture stands in for the ordering
@@ -49,7 +61,6 @@ async fn serve(home: &Path, listener: UnixListener) -> Result<()> {
         }
         for id in store.pending_configuration_proposals()? {
             let candidate = store.prepare_configuration_proposal(&id)?;
-            assert!(candidate.suspension.is_some() || candidate.resume.is_some());
             store.accept_configuration_commit(&candidate)?;
             drop(store);
             store = gent_daemon::store::Store::open(home)?;
@@ -62,6 +73,15 @@ async fn serve(home: &Path, listener: UnixListener) -> Result<()> {
 
 #[tokio::test]
 async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog() -> Result<()> {
+    suspension_fixture(true).await
+}
+
+#[tokio::test]
+async fn native_node_without_web_connectors_suspends_without_a_decision() -> Result<()> {
+    suspension_fixture(false).await
+}
+
+async fn suspension_fixture(hosted_child: bool) -> Result<()> {
     let root = tempfile::tempdir_in("/tmp")?;
     let home = root.path().join("node");
     let cfg = config::initialize(&home, "suspension-test")?;
@@ -80,7 +100,11 @@ async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog
         };
         let peer = NodeIdentity::generate()?;
         let child = NodeIdentity::generate()?;
-        for (node, name) in [(&peer, "Test peer"), (&child, "Hosted admin")] {
+        let mut enrollments = vec![(&peer, "Test peer")];
+        if hosted_child {
+            enrollments.push((&child, "Hosted admin"));
+        }
+        for (node, name) in enrollments {
             let base: Snapshot = serde_json::from_value(pair(PairingOp::Snapshot).await?)?;
             let enrollment = node.request_enrollment(
                 &base.anchor,
@@ -93,15 +117,17 @@ async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog
             })
             .await?;
         }
-        crate::configure(
-            &home,
-            &Uuid::new_v4().to_string(),
-            ConfigurationEdit::HostNode {
-                node_id: child.id().into(),
-                parent: peer.id().into(),
-            },
-        )
-        .await?;
+        if hosted_child {
+            crate::configure(
+                &home,
+                &Uuid::new_v4().to_string(),
+                ConfigurationEdit::HostNode {
+                    node_id: child.id().into(),
+                    parent: peer.id().into(),
+                },
+            )
+            .await?;
+        }
         let legacy = cli(&home, "suspend", peer.id(), &Uuid::new_v4().to_string()).await;
         assert!(
             legacy
@@ -126,8 +152,64 @@ async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog
             let nodes = owner(&home, OwnerOp::Nodes).await?;
             Ok(node::find_member(&nodes, id)?.unwrap().clone())
         };
-        let request_id = Uuid::new_v4().to_string();
-        cli(&home, "suspend", "Test peer", &request_id).await?;
+        let review = SuspensionReview::default();
+        if !hosted_child {
+            cli(&home, "suspend", "Test peer", &Uuid::new_v4().to_string()).await?;
+            assert_eq!(row(peer.id()).await?["suspended"], true);
+            cli(&home, "resume", peer.id(), &Uuid::new_v4().to_string()).await?;
+            let changed = manage(&home, &review, "suspend_node", &row(peer.id()).await?).await?;
+            assert_eq!(
+                changed["notice"], "Configuration change: applied",
+                "{changed}"
+            );
+            return Ok(());
+        }
+        let active = row(peer.id()).await?;
+        let unattended =
+            node::suspension::begin(&home, &Uuid::new_v4().to_string(), "Test peer", None).await?;
+        assert!(matches!(unattended, node::suspension::Outcome::Review(_)));
+        let first = manage(&home, &review, "suspend_node", &active).await?;
+        assert!(
+            first["review_text"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("Hosted admin ({})", child.id()))
+        );
+        assert!(
+            first["review_text"]
+                .as_str()
+                .unwrap()
+                .contains("unavailable until recovery")
+        );
+        assert!(decide(&home, &review, &json!(Uuid::new_v4()), true).await?["error"].is_string());
+        assert!(decide(&home, &review, &first["review_id"], false).await?["notice"].is_string());
+        assert!(decide(&home, &review, &first["review_id"], true).await?["error"].is_string());
+        assert_eq!(row(peer.id()).await?["suspended"], false);
+        let outdated = manage(&home, &review, "suspend_node", &active).await?;
+        node::rename(
+            &home,
+            &Uuid::new_v4().to_string(),
+            child.id(),
+            "Renamed connector",
+        )
+        .await?;
+        let stale = decide(&home, &review, &outdated["review_id"], true).await?;
+        let warning = stale["error"].as_str().unwrap();
+        assert!(
+            warning.contains("review changed") && warning.contains("Renamed connector"),
+            "{stale}"
+        );
+        assert_eq!(row(peer.id()).await?["suspended"], false);
+        let first = manage(&home, &review, "suspend_node", &row(peer.id()).await?).await?;
+        let request_id = first["review_id"].as_str().unwrap();
+        let changed = decide(&home, &review, &first["review_id"], true).await?;
+        assert!(
+            changed["notice"]
+                .as_str()
+                .unwrap()
+                .contains("Suspension applied"),
+            "{changed}"
+        );
         let suspended = row(peer.id()).await?;
         assert_eq!(suspended["suspended"], true);
         assert_eq!(suspended["messaging_enabled"], false);
@@ -138,25 +220,29 @@ async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog
         assert_eq!(inherited["messaging_enabled"], false);
         assert_eq!(inherited["admin_granted"], true);
         assert_eq!(inherited["can_configure"], false);
-        let restored = manage(&home, "resume_node", &suspended).await?;
+        let restored = manage(&home, &review, "resume_node", &suspended).await?;
         assert_eq!(
             restored["notice"], "Configuration change: applied",
             "{restored}"
         );
 
-        cli(&home, "suspend", peer.id(), &request_id).await?;
+        cli(&home, "suspend", peer.id(), request_id).await?;
         let active = row(peer.id()).await?;
         assert_eq!(
             active["suspended"], false,
             "retry preserves the original result"
         );
         assert_eq!(active["can_configure"], true);
-        let changed = manage(&home, "suspend_node", &active).await?;
-        assert_eq!(
-            changed["notice"], "Configuration change: applied",
+        let fresh = manage(&home, &review, "suspend_node", &active).await?;
+        let changed = decide(&home, &review, &fresh["review_id"], true).await?;
+        assert!(
+            changed["notice"]
+                .as_str()
+                .unwrap()
+                .contains("Suspension applied"),
             "{changed}"
         );
-        let stale = manage(&home, "resume_node", &suspended).await?;
+        let stale = manage(&home, &review, "resume_node", &suspended).await?;
         assert!(
             stale["error"]
                 .as_str()
@@ -182,7 +268,7 @@ async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog
     };
     tokio::select! {
         result = serve(&home, listener) => result,
-        result = inspect => result,
+        result = Box::pin(inspect) => result,
     }
 }
 

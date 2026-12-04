@@ -8,7 +8,11 @@ use gent_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use uuid::Uuid;
+
+#[derive(Clone, Default)]
+pub(super) struct SuspensionReview(Arc<Mutex<Option<(Uuid, crate::web::suspension::Plan)>>>);
 
 #[cfg(test)]
 mod node_tests;
@@ -59,6 +63,10 @@ pub(super) enum Action {
         id: Uuid,
         at_revision: u64,
     },
+    DecideSuspension {
+        review_id: Uuid,
+        suspend: bool,
+    },
     ResumeNode {
         id: Uuid,
         at_revision: u64,
@@ -97,6 +105,7 @@ impl Action {
             | Self::RenameNode { .. }
             | Self::RemoveNode { .. }
             | Self::SuspendNode { .. }
+            | Self::DecideSuspension { .. }
             | Self::ResumeNode { .. }
             | Self::NodeRole { .. } => "nodes",
             Self::RenameChat { .. } | Self::Unregister { .. } => "chats",
@@ -107,9 +116,9 @@ impl Action {
     pub(super) fn error(&self, error: &str) -> Value {
         json!({"page":self.page(),"operation":true,"error":error})
     }
-    pub(super) async fn respond(self, home: &Path) -> Value {
+    pub(super) async fn respond(self, home: &Path, review: &SuspensionReview) -> Value {
         let page = self.page();
-        match self.run(home).await {
+        match self.run(home, review).await {
             Ok(mut value) => {
                 value["page"] = json!(page);
                 value["operation"] = json!(true);
@@ -118,7 +127,7 @@ impl Action {
             Err(error) => json!({"page":page,"operation":true,"error":format!("{error:#}")}),
         }
     }
-    async fn run(self, home: &Path) -> Result<Value> {
+    async fn run(self, home: &Path, review: &SuspensionReview) -> Result<Value> {
         let notice = match self {
             Self::CheckUpdate => {
                 let result = update::desktop_check(home).await?;
@@ -189,13 +198,53 @@ impl Action {
                     node::rename(home, &Uuid::new_v4().to_string(), &id.to_string(), &name).await?;
                 return change_result(&result);
             }
-            Self::SuspendNode { id, at_revision } | Self::ResumeNode { id, at_revision } => {
-                let suspended = matches!(self, Self::SuspendNode { .. });
-                let result = node::set_suspended(
+            Self::SuspendNode { id, at_revision } => {
+                *review.0.lock().expect("review lock poisoned") = None;
+                let request = Uuid::new_v4();
+                match node::suspension::begin(
+                    home,
+                    &request.to_string(),
+                    &id.to_string(),
+                    Some(at_revision),
+                )
+                .await?
+                {
+                    node::suspension::Outcome::Finished(result) => {
+                        return suspension_result(&result);
+                    }
+                    node::suspension::Outcome::Review(plan) => {
+                        let details = node::suspension::review_text(&plan);
+                        *review.0.lock().expect("review lock poisoned") = Some((request, *plan));
+                        return Ok(
+                            json!({"review_id":request,"review_target":id,"review_text":details,
+                            "notice":"Suspension is waiting for your decision. Completed moves are retained."}),
+                        );
+                    }
+                }
+            }
+            Self::DecideSuspension { review_id, suspend } => {
+                let (_, plan) = review
+                    .0
+                    .lock()
+                    .expect("review lock poisoned")
+                    .take_if(|(id, _)| *id == review_id)
+                    .context(
+                        "This suspension review has closed. Refresh Nodes and review again.",
+                    )?;
+                if !suspend {
+                    return Ok(
+                        json!({"notice":"Suspension cancelled. Completed moves are retained."}),
+                    );
+                }
+                return suspension_result(
+                    &node::suspension::submit(home, &review_id.to_string(), &plan).await?,
+                );
+            }
+            Self::ResumeNode { id, at_revision } => {
+                let result = node::resume(
                     home,
                     &Uuid::new_v4().to_string(),
                     &id.to_string(),
-                    suspended,
                     Some(at_revision),
                 )
                 .await?;
@@ -305,6 +354,13 @@ fn rename_result(result: &Value) -> Result<Value> {
     }
 }
 
+fn suspension_result(result: &Value) -> Result<Value> {
+    if let Some(notice) = result["web_handoff_notice"].as_str() {
+        return Ok(json!({"notice":notice}));
+    }
+    change_result(result)
+}
+
 fn change_result(result: &Value) -> Result<Value> {
     let state = result["state"]
         .as_str()
@@ -375,7 +431,7 @@ pub(super) fn node_actions(admin: bool, can_resume: bool) -> Value {
         {"kind":"rename_node","title":"Rename node…","row":true,"submit":"Rename",
         "fields":[{"key":"name","title":"New node name"}]},
         {"kind":"suspend_node","title":"Suspend node…","row":true,"submit":"Suspend node",
-        "confirm":"Suspend this node’s cluster access? Its hosted connectors will also lose messaging. Another active member can resume the node."},
+        "confirm":"Move any hosted web connectors and suspend this node? If a connector needs recovery, you will review its chats before deciding whether to suspend."},
         resume,
         {"kind":"node_role","title":"Change role…","row":true,"submit":"Change role","fields":[role_field()],
         "hint":"Admin nodes can change cluster configuration and permissions."},

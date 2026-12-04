@@ -1,15 +1,24 @@
 //! Pin suspension edits to the membership interval in which they were requested.
 use super::*;
+use std::collections::BTreeMap;
 
 pub(in crate::store) fn delegatable(edit: &ConfigurationEdit) -> bool {
     administration::edit_identity(edit).is_some()
 }
 
 pub(super) fn routing_capability(edit: &ConfigurationEdit) -> u8 {
-    if matches!(edit, ConfigurationEdit::SetNodeSuspended { .. }) {
-        crate::messages::wire::NODE_SUSPENSION_CAPABILITY
-    } else {
-        crate::messages::wire::configuration_version(edit)
+    match edit {
+        ConfigurationEdit::SetNodeSuspended {
+            suspended: true, ..
+        }
+        | ConfigurationEdit::SuspendNodeAfterMigration { .. }
+        | ConfigurationEdit::SuspendNodeWithRecovery { .. } => {
+            crate::messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY
+        }
+        ConfigurationEdit::SetNodeSuspended {
+            suspended: false, ..
+        } => crate::messages::wire::NODE_SUSPENSION_CAPABILITY,
+        _ => crate::messages::wire::configuration_version(edit),
     }
 }
 
@@ -43,60 +52,114 @@ impl StoreSession<'_> {
             .state
             .data_revision_floor(origin)
             .context("configuration origin is suspended or no longer enrolled")?;
-        if let ConfigurationEdit::HostNode { node_id, parent } = edit
-            && node_id == origin
-        {
+        if let ConfigurationEdit::HostNode { node_id, parent } = edit {
+            self.state
+                .state()
+                .check_carrier_assignment(node_id, parent)?;
             ensure!(
-                self.state.may_exchange_data(parent),
+                node_id != origin || self.state.may_exchange_data(parent),
                 "nodes cannot suspend themselves by changing carrier"
             );
         }
-        if let ConfigurationEdit::SetNodeSuspended {
-            node_id,
-            suspended,
-            at_revision,
-        } = edit
-        {
+        let (node_id, suspended, at_revision) = match edit {
+            ConfigurationEdit::SetNodeSuspended {
+                node_id,
+                suspended,
+                at_revision,
+            } => (node_id, *suspended, *at_revision),
+            ConfigurationEdit::SuspendNodeAfterMigration {
+                node_id,
+                at_revision,
+                ..
+            }
+            | ConfigurationEdit::SuspendNodeWithRecovery {
+                node_id,
+                at_revision,
+                ..
+            } => (node_id, true, Some(*at_revision)),
+            _ => return Ok(()),
+        };
+        ensure!(
+            self.state.state().peer.is_some(),
+            "suspension requires ordered peer configuration and a node-bound relay with suspension support; update Gent and run gent cluster upgrade"
+        );
+        let target = self
+            .state
+            .state()
+            .nodes
+            .get(node_id)
+            .context("unknown suspension target")?;
+        ensure!(
+            origin != node_id,
+            "nodes cannot suspend or resume themselves"
+        );
+        let observed =
+            at_revision.context("suspension edit requires its observed configuration revision")?;
+        if suspended {
             ensure!(
-                self.state.state().peer.is_some(),
-                "suspension requires ordered peer configuration and a node-bound relay with suspension support; update Gent and run gent cluster upgrade"
+                observed == self.state.checkpoint().revision,
+                "suspension review is stale; review the current cluster again"
             );
-            let target = self
-                .state
-                .state()
-                .nodes
-                .get(node_id)
-                .context("unknown suspension target")?;
-            ensure!(
-                origin != node_id,
-                "nodes cannot suspend or resume themselves"
-            );
-            let observed = at_revision
-                .context("suspension edit requires its observed configuration revision")?;
-            ensure!(
-                origin_floor.max(target.transport_interval()) <= observed
-                    && observed <= self.state.checkpoint().revision,
-                "suspension changed since this edit was requested"
-            );
-            ensure!(
-                target.suspended != *suspended,
-                "node already has the requested suspension state"
-            );
-            if *suspended && self.identity.can_administer(&self.state) {
-                for (id, peer) in &self.state.state().nodes {
-                    if id != node_id
-                        && id != self.identity.node.id()
-                        && !peer.suspended
-                        && peer.hosted_by.is_none()
-                    {
+            if let Some(review) = edit.suspension_review() {
+                self.state
+                    .check_suspension_review(edit, self.timestamp.try_into()?)?;
+                if !review.recovery.is_empty() {
+                    // Use the same published/retired directory view as the operator.
+                    let mut chats = BTreeMap::<String, Vec<SuspensionChat>>::new();
+                    for row in self.directory(None)?.into_iter().filter(|row| !row.retired) {
+                        let agent = row.agent;
+                        chats
+                            .entry(agent.node_id)
+                            .or_default()
+                            .push(SuspensionChat {
+                                id: agent.id,
+                                name: agent.name,
+                            });
+                    }
+                    for entry in review.recovery {
+                        let mut actual = chats.remove(&entry.web_node).unwrap_or_default();
+                        actual.sort_unstable_by(|a, b| a.id.cmp(&b.id));
                         ensure!(
-                            self.last_wire_version(id, &peer.signing_key)?.is_some_and(
-                                |v| v >= crate::messages::wire::NODE_SUSPENSION_CAPABILITY
-                            ),
-                            "update and reconnect {} ({id}), then refresh nodes so it can confirm suspension support",
-                            peer.name
+                            actual == entry.chats,
+                            "affected chat identity or name changed; review again"
                         );
                     }
+                }
+            } else {
+                self.state
+                    .state()
+                    .require_no_carrier_suspension_children(node_id)?;
+            }
+        }
+        ensure!(
+            origin_floor.max(target.transport_interval()) <= observed
+                && observed <= self.state.checkpoint().revision,
+            "suspension changed since this edit was requested"
+        );
+        ensure!(
+            target.suspended != suspended,
+            "node already has the requested suspension state"
+        );
+        if suspended && self.identity.can_administer(&self.state) {
+            // Every remaining active native replica must decode the ordered
+            // header. The suspended target can upgrade before catching up.
+            let required = if edit.suspension_review().is_some() {
+                crate::messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY
+            } else {
+                crate::messages::wire::NODE_SUSPENSION_CAPABILITY
+            };
+            for (id, peer) in &self.state.state().nodes {
+                if id != node_id
+                    && id != self.identity.node.id()
+                    && !peer.suspended
+                    && peer.hosted_by.is_none()
+                {
+                    ensure!(
+                        self.last_wire_version(id, &peer.signing_key)?
+                            .is_some_and(|v| v >= required),
+                        "update and reconnect {} ({id}), then refresh nodes so it can confirm suspension support at protocol {required}",
+                        peer.name
+                    );
                 }
             }
         }

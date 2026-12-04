@@ -44,13 +44,18 @@ impl Client {
             "control",
             serde_json::to_vec(&Control::Acquire { create })?,
             true,
+            None,
         )
         .await
     }
 
     pub async fn call(&self, operation: &Control) -> Result<(u16, Vec<u8>)> {
+        let inspection = match operation {
+            Control::InspectCarrierHandoff { carrier } => Some(carrier.as_str()),
+            _ => None,
+        };
         let (status, bytes, _) = self
-            .post("control", serde_json::to_vec(operation)?, false)
+            .post("control", serde_json::to_vec(operation)?, false, inspection)
             .await?;
         Ok((status, bytes))
     }
@@ -60,7 +65,7 @@ impl Client {
         action: &gent_protocol::hosted_mcp::ConnectorAction,
     ) -> Result<String> {
         let (status, bytes, _) = self
-            .post("manage", serde_json::to_vec(action)?, false)
+            .post("manage", serde_json::to_vec(action)?, false, None)
             .await?;
         match status {
             200 => Ok(serde_json::from_slice(&bytes)?),
@@ -80,21 +85,23 @@ impl Client {
         route: &str,
         bytes: Vec<u8>,
         offer_passive: bool,
+        inspection: Option<&str>,
     ) -> Result<(u16, Vec<u8>, bool)> {
         ensure!(
             bytes.len() <= MAX_CONTROL_BYTES,
             "web control exceeds limits"
         );
-        let proof: Admission = serde_json::from_value(
-            owner(
-                &self.parent,
-                OwnerOp::WebAdmission {
-                    node_id: self.node.clone(),
-                    body_hash: Sha256::digest(&bytes).into(),
-                },
-            )
-            .await?,
-        )?;
+        let action = match inspection {
+            Some(carrier) => OwnerOp::WebHandoffInspectionAdmission {
+                node_id: self.node.clone(),
+                carrier: carrier.into(),
+            },
+            None => OwnerOp::WebAdmission {
+                node_id: self.node.clone(),
+                body_hash: Sha256::digest(&bytes).into(),
+            },
+        };
+        let proof: Admission = serde_json::from_value(owner(&self.parent, action).await?)?;
         let mut request = self
             .http
             .post(

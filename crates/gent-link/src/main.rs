@@ -456,7 +456,7 @@ enum NodeCommand {
         node: String,
         new_name: String,
     },
-    /// Suspend another enrolled node by its exact ID or unique name.
+    /// Move hosted web connectors before suspension. Review any that need recovery.
     Suspend {
         #[arg(value_name = "NODE_NAME_OR_ID")]
         node: String,
@@ -1182,10 +1182,10 @@ async fn execute(mut cli: Cli) -> Result<()> {
         }
         Some(Command::Node {
             command: Some(NodeCommand::Suspend { node }),
-        }) => node::set_suspended_by_selector(&home, &request_id, &node, true).await?,
+        }) => node::suspension::cli(&home, &request_id, &node).await?,
         Some(Command::Node {
             command: Some(NodeCommand::Resume { node }),
-        }) => node::set_suspended_by_selector(&home, &request_id, &node, false).await?,
+        }) => node::resume(&home, &request_id, &node, None).await?,
         Some(Command::Node {
             command: Some(NodeCommand::Admin { command }),
         }) => {
@@ -1378,6 +1378,8 @@ async fn execute(mut cli: Cli) -> Result<()> {
     drop(progress);
     if output_format.raw() {
         output_format.print(&output)?;
+    } else if let Some(notice) = output["web_handoff_notice"].as_str() {
+        println!("{notice}");
     } else if output["web_node"] == true || output["web_nodes"].is_array() {
         web::print(&output);
     } else if output["chat_discovery"] == true {
@@ -1411,6 +1413,9 @@ async fn execute(mut cli: Cli) -> Result<()> {
     }
     if output["setup_complete"] == false {
         std::process::exit(3);
+    }
+    if output["web_handoff"].is_object() && output["suspended"] == false {
+        anyhow::bail!("Suspension was not submitted.");
     }
     Ok(())
 }

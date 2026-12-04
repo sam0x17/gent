@@ -27,6 +27,7 @@ fn header(
         operation: Uuid::new_v4().to_string(),
         intent: [3; 32],
         previous: head.clone(),
+        review_expires_at: None,
         next_write_key: next.public_key(),
     }
 }
@@ -64,6 +65,25 @@ fn fixture() -> (OwnerKey, Vec<NodeIdentity>, VerifiedState) {
         state.advance_history(&[next]).unwrap();
     }
     (owner, nodes, state)
+}
+
+fn recovery_edit(
+    state: &VerifiedState,
+    carrier: &str,
+    child: &str,
+) -> gent_protocol::ConfigurationEdit {
+    gent_protocol::ConfigurationEdit::SuspendNodeWithRecovery {
+        node_id: carrier.into(),
+        at_revision: state.checkpoint().revision,
+        expires_at: NOW + 30,
+        moved: vec![],
+        recovery: vec![gent_protocol::SuspensionRecovery {
+            web_node: child.into(),
+            carrier: carrier.into(),
+            chats: vec![],
+            reason: "no_standby".into(),
+        }],
+    }
 }
 
 #[test]
@@ -414,9 +434,13 @@ fn suspended_carrier_and_logical_member_have_independent_data_intervals() {
         (host, false, false, true),
         (child, false, true, true),
     ] {
-        let update = state
-            .set_node_suspended(&owner, node, suspend, NOW)
-            .unwrap();
+        let update = if node == host && suspend {
+            assert!(state.set_node_suspended(&owner, node, true, NOW).is_err());
+            state.suspend_reviewed_node(&owner, &recovery_edit(&state, host, child), NOW)
+        } else {
+            state.set_node_suspended(&owner, node, suspend, NOW)
+        }
+        .unwrap();
         state.advance_history(&[update]).unwrap();
         assert_eq!(state.may_exchange_data(child), child_active);
         assert_eq!(state.may_exchange_data(host), host_active);

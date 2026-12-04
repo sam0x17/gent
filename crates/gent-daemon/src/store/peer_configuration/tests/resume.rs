@@ -71,6 +71,7 @@ fn resume_with_an_already_decided_logical_id_preserves_the_original_result() {
         origin: f.store.identity.node.id().into(),
         operation: id.clone(),
         intent: [1; 32],
+        review_expires_at: None,
         next_write_key: head.write_key,
         previous: head,
     };

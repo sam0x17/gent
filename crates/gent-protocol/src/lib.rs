@@ -628,6 +628,78 @@ fn one_request_id() -> u32 {
     1
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionChat {
+    pub id: String,
+    pub name: String,
+}
+
+/// The operator reviewed this connector as requiring recovery. Its current
+/// carrier can differ from the suspension target if takeover is incomplete.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionRecovery {
+    pub web_node: String,
+    pub carrier: String,
+    pub chats: Vec<SuspensionChat>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionMove {
+    pub web_node: String,
+    pub carrier: String,
+    pub epoch: u64,
+    pub generation: u64,
+    pub expires_at: u64,
+}
+
+pub use configuration_log::MAX_REVIEW_SECONDS as SUSPENSION_REVIEW_SECONDS;
+
+/// Borrowed view of the exact evidence included in an operation's fingerprint.
+pub struct SuspensionReview<'a> {
+    pub node: &'a str,
+    pub at_revision: u64,
+    pub expires_at: u64,
+    pub moved: &'a [SuspensionMove],
+    pub recovery: &'a [SuspensionRecovery],
+}
+
+impl ConfigurationEdit {
+    pub fn suspension_review(&self) -> Option<SuspensionReview<'_>> {
+        match self {
+            Self::SuspendNodeAfterMigration {
+                node_id,
+                at_revision,
+                expires_at,
+                moved,
+            } => Some(SuspensionReview {
+                node: node_id,
+                at_revision: *at_revision,
+                expires_at: *expires_at,
+                moved,
+                recovery: &[],
+            }),
+            Self::SuspendNodeWithRecovery {
+                node_id,
+                at_revision,
+                expires_at,
+                moved,
+                recovery,
+            } => Some(SuspensionReview {
+                node: node_id,
+                at_revision: *at_revision,
+                expires_at: *expires_at,
+                moved,
+                recovery,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ConfigurationEdit {
@@ -649,6 +721,20 @@ pub enum ConfigurationEdit {
         /// The submitting daemon pins the observed revision before queuing the intent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         at_revision: Option<u64>,
+    },
+    /// Explicit operator approval for these exact recovery details at this head.
+    SuspendNodeWithRecovery {
+        node_id: String,
+        at_revision: u64,
+        expires_at: u64,
+        moved: Vec<SuspensionMove>,
+        recovery: Vec<SuspensionRecovery>,
+    },
+    SuspendNodeAfterMigration {
+        node_id: String,
+        at_revision: u64,
+        expires_at: u64,
+        moved: Vec<SuspensionMove>,
     },
     /// Administrator-approved chat transport delegation; does not grant configuration access.
     HostNode {
@@ -818,6 +904,10 @@ pub enum OwnerOp {
     WebAdmission {
         node_id: String,
         body_hash: [u8; 32],
+    },
+    WebHandoffInspectionAdmission {
+        node_id: String,
+        carrier: String,
     },
     WebCheckpoint {
         node_id: String,

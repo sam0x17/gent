@@ -112,6 +112,10 @@ fn ciphertext(commit: &Commit) -> Result<Vec<u8>> {
 }
 
 fn admission_input(commit: &Commit) -> Result<Vec<u8>> {
+    ensure!(
+        commit.header.review_expires_at.is_none() || commit.suspension.is_some(),
+        "review deadline requires a suspension policy"
+    );
     if let Some(delta) = &commit.resume {
         ensure!(
             commit.header.version == 2

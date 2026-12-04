@@ -49,7 +49,7 @@ impl Store {
         let state = self.identity.state(&tx)?;
         let edit = configuration::pending::load(&tx, self.identity.node.id(), id)?;
         let next = WriteCapability::generate()?;
-        let header = header(
+        let mut header = header(
             &state,
             self.configuration_log_head()?
                 .context("missing configuration checkpoint")?,
@@ -58,10 +58,17 @@ impl Store {
             [1; 32],
             &next,
         );
-        let signer = NodeSigner::new(&self.identity.node, header)?;
+        header.review_expires_at = edit.suspension_review().map(|r| r.expires_at);
+        let signer = NodeSigner::new(&self.identity.node, header)?.with_request(
+            gent_crypto::peer::Request {
+                id: id.into(),
+                origin: queued.origin.clone(),
+                fingerprint: configuration::fingerprint(&edit)?,
+                rejection: None,
+            },
+        )?;
         let mut session = self.network_session(&tx, state);
-        session.timestamp = session
-            .timestamp
+        session.timestamp = requests::diagnostic_clock(&tx, session.timestamp)?
             .max(session.state.state().issued_at.try_into()?);
         let revision = configuration::suspension::check_pending(&tx, self.identity.node.id(), id)
             .and_then(|()| match edit {

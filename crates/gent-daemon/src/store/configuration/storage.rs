@@ -41,6 +41,13 @@ enum Summary {
         suspended: bool,
         at_revision: Option<u64>,
     },
+    ReviewedSuspension {
+        node_id: String,
+        at_revision: u64,
+        expires_at: u64,
+        moved: Vec<gent_protocol::SuspensionMove>,
+        recovery: Vec<gent_protocol::SuspensionRecovery>,
+    },
     HostNode {
         node_id: String,
         parent: String,
@@ -124,6 +131,31 @@ impl From<&ConfigurationEdit> for Summary {
                 node_id: node_id.clone(),
                 suspended: *suspended,
                 at_revision: *at_revision,
+            },
+            ConfigurationEdit::SuspendNodeAfterMigration {
+                node_id,
+                at_revision,
+                expires_at,
+                moved,
+            } => Self::ReviewedSuspension {
+                node_id: node_id.clone(),
+                at_revision: *at_revision,
+                expires_at: *expires_at,
+                moved: moved.clone(),
+                recovery: Vec::new(),
+            },
+            ConfigurationEdit::SuspendNodeWithRecovery {
+                node_id,
+                at_revision,
+                expires_at,
+                moved,
+                recovery,
+            } => Self::ReviewedSuspension {
+                node_id: node_id.clone(),
+                at_revision: *at_revision,
+                expires_at: *expires_at,
+                moved: moved.clone(),
+                recovery: recovery.clone(),
             },
             ConfigurationEdit::HostNode { node_id, parent } => Self::HostNode {
                 node_id: node_id.clone(),
@@ -382,6 +414,20 @@ pub(super) fn describe(body: &[u8], compact: bool, status: &mut Value) -> Result
         Summary::RenameMember { node_id, name } => {
             status["node_id"] = node_id.into();
             status["name"] = name.into();
+        }
+        Summary::ReviewedSuspension {
+            node_id,
+            at_revision,
+            expires_at,
+            moved,
+            recovery,
+        } => {
+            status["expires_at"] = expires_at.into();
+            status["moved"] = json!(moved);
+            status["node_id"] = node_id.into();
+            status["suspended"] = true.into();
+            status["at_revision"] = at_revision.into();
+            status["recovery"] = json!(recovery);
         }
         Summary::RenameNode { name }
         | Summary::CreateGroup { name }

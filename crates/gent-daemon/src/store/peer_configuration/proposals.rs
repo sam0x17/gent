@@ -56,6 +56,7 @@ impl Store {
                 origin: origin.into(),
                 operation: queued.operation.clone(),
                 intent,
+                review_expires_at: None,
                 next_write_key: head.write_key,
                 previous: head,
             };
@@ -96,7 +97,14 @@ impl Store {
                         .peer
                         .as_ref()
                         .and_then(|p| p.request.as_ref());
-                if same_decision && opened.state.require_fresh(now() as u64).is_ok() {
+                if same_decision
+                    && valid
+                        .state
+                        .peer
+                        .as_ref()
+                        .is_some_and(|p| p.header == candidate.header)
+                    && opened.state.require_fresh(now() as u64).is_ok()
+                {
                     return Ok(candidate);
                 }
             }
@@ -110,8 +118,14 @@ impl Store {
             intent,
             &next,
         );
-        let candidate =
-            self.configuration_candidate(&tx, &state, header.clone(), origin, id, &edit)?;
+        let candidate = self.configuration_candidate(&tx, &state, header, origin, id, &edit)?;
+        let header = candidate
+            .state
+            .peer
+            .as_ref()
+            .context("missing signed configuration header")?
+            .header
+            .clone();
         let ciphertext = envelope::seal(&candidate, &next)?;
         let projection = gent_crypto::peer::log::projection(&candidate.state)?;
         let commit = if let Some(secret) = capability {
@@ -149,12 +163,13 @@ impl Store {
         &self,
         db: &Connection,
         state: &VerifiedState,
-        header: Header,
+        mut header: Header,
         origin: &str,
         id: &str,
         body: &[u8],
     ) -> Result<gent_crypto::SignedState> {
-        let edit = serde_json::from_slice(body)?;
+        let edit: ConfigurationEdit = serde_json::from_slice(body)?;
+        header.review_expires_at = edit.suspension_review().map(|r| r.expires_at);
         let mut request = gent_crypto::peer::Request {
             origin: origin.into(),
             id: id.into(),
@@ -164,7 +179,8 @@ impl Store {
         let signer =
             NodeSigner::new(&self.identity.node, header.clone())?.with_request(request.clone())?;
         let mut session = self.network_session(db, state.clone());
-        session.timestamp = session.timestamp.max(state.state().issued_at.try_into()?);
+        session.timestamp = requests::diagnostic_clock(db, session.timestamp)?
+            .max(state.state().issued_at.try_into()?);
         let revision = configuration::suspension::check_pending(db, origin, id)
             .and_then(|()| session.revision_for_edit_with(origin, &edit, &signer));
         match revision {
@@ -177,6 +193,7 @@ impl Store {
             {
                 request.rejection =
                     Some(configuration::storage::rejection_reason(error.to_string()));
+                header.review_expires_at = None;
                 let signer = NodeSigner::new(&self.identity.node, header)?.with_request(request)?;
                 state.renew(&signer, session.timestamp as u64)
             }

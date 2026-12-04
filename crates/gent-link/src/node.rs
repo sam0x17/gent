@@ -6,6 +6,8 @@ use gent_protocol::{ConfigurationEdit, OwnerOp};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
+pub(crate) mod suspension;
+
 pub(crate) fn find_member<'a>(directory: &'a Value, selector: &str) -> Result<Option<&'a Value>> {
     let nodes = directory
         .as_array()
@@ -61,29 +63,34 @@ pub(crate) async fn rename(
     .await
 }
 
-pub(crate) async fn set_suspended_by_selector(
+pub(crate) async fn resume(
     home: &Path,
     request_id: &str,
     selector: &str,
-    suspended: bool,
+    at_revision: Option<u64>,
 ) -> Result<Value> {
     let nodes = owner(home, OwnerOp::Nodes).await?;
-    let target = selected_member(&nodes, selector)?;
-    ensure!(
-        target["status"] != "local",
-        "cannot suspend or resume this node from itself; run the command on another active member"
-    );
+    let target = other_member(&nodes, selector)?;
     set_suspended(
         home,
         request_id,
         target["id"].as_str().context("missing node ID")?,
-        suspended,
-        None,
+        false,
+        at_revision,
     )
     .await
 }
 
-pub(crate) async fn set_suspended(
+fn other_member<'a>(nodes: &'a Value, selector: &str) -> Result<&'a Value> {
+    let target = selected_member(nodes, selector)?;
+    ensure!(
+        target["status"] != "local",
+        "cannot suspend or resume this node from itself; run the command on another active member"
+    );
+    Ok(target)
+}
+
+async fn set_suspended(
     home: &Path,
     request_id: &str,
     node_id: &str,

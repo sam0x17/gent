@@ -12,6 +12,7 @@ mod hosting;
 #[cfg(feature = "invitation")]
 mod noise;
 pub mod peer;
+mod suspension;
 pub use agents::*;
 pub use helper::verify_helper_channel;
 #[cfg(feature = "invitation")]
@@ -1308,6 +1309,16 @@ impl VerifiedState {
         now: u64,
         edit: impl FnOnce(&mut ClusterState) -> Result<()>,
     ) -> Result<SignedState> {
+        self.revise_with_review(owner, now, None, edit)
+    }
+
+    fn revise_with_review(
+        &self,
+        owner: &(impl peer::ConfigurationSigner + ?Sized),
+        now: u64,
+        review: Option<&gent_protocol::ConfigurationEdit>,
+        edit: impl FnOnce(&mut ClusterState) -> Result<()>,
+    ) -> Result<SignedState> {
         ensure!(
             now >= self.state().issued_at,
             "revision time moved backwards"
@@ -1347,7 +1358,7 @@ impl VerifiedState {
                 }
             }
         }
-        owner.sign_revision(self, state)
+        owner.sign_reviewed_revision(self, state, review)
     }
 
     /// Renewal may repair an expired configuration using endpoint-held owner authority.
@@ -1460,7 +1471,30 @@ impl VerifiedState {
         suspended: bool,
         now: u64,
     ) -> Result<SignedState> {
-        self.revise(signer, now, |state| {
+        self.change_suspension(signer, node, suspended, None, now)
+    }
+
+    pub fn suspend_reviewed_node(
+        &self,
+        signer: &(impl peer::ConfigurationSigner + ?Sized),
+        edit: &gent_protocol::ConfigurationEdit,
+        now: u64,
+    ) -> Result<SignedState> {
+        let review = edit
+            .suspension_review()
+            .context("missing prepared suspension review")?;
+        self.change_suspension(signer, review.node, true, Some(edit), now)
+    }
+
+    fn change_suspension(
+        &self,
+        signer: &(impl peer::ConfigurationSigner + ?Sized),
+        node: &str,
+        suspended: bool,
+        review: Option<&gent_protocol::ConfigurationEdit>,
+        now: u64,
+    ) -> Result<SignedState> {
+        self.revise_with_review(signer, now, review, |state| {
             let member = state.nodes.get_mut(node).context("unknown node")?;
             ensure!(
                 member.suspended != suspended,

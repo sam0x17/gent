@@ -4,6 +4,7 @@ pub(crate) mod failover;
 mod management;
 mod runtime;
 mod storage;
+pub(crate) mod suspension;
 use crate::{auth, gateway, managed_file, node_home, owner};
 use anyhow::{Context, Result, ensure};
 use gent_daemon::{

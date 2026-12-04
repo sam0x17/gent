@@ -205,7 +205,7 @@
     if (m.show || typeof m.visible==="boolean") { present(m); return; }
     if (!m.page) { if ("state" in m || m.error) snapshot(m); return; }
     if (m.operation) {
-      completed(m);
+      completed(m, visible && current==="status" && !blockedNode);
       if (!m.error) {
         if (m.page==="nodes" || m.page==="cluster") service();
         if (m.page==="nodes" && visible && current==="status") read("node_suspension_status",true);
