@@ -721,3 +721,37 @@ fn refuses_chat_configuration_retries_instead_of_losing_their_old_origin() {
     assert_eq!(before, application(&pair.parent.db));
     assert_eq!(saved, rows(&pair.child.db, "configuration_edits"));
 }
+
+#[test]
+fn duplicate_portable_messages_preserve_the_earliest_admission() -> Result<()> {
+    let parent = Connection::open_in_memory()?;
+    let source = Connection::open_in_memory()?;
+    for db in [&parent, &source] {
+        db.execute_batch(
+            "CREATE TABLE messages(id TEXT PRIMARY KEY);
+            CREATE TABLE message_admissions(message TEXT PRIMARY KEY,revision INTEGER);",
+        )?;
+    }
+    parent.execute_batch(
+        "INSERT INTO messages VALUES('legacy'),('older'),('newer');
+        INSERT INTO message_admissions VALUES('older',4),('newer',8);",
+    )?;
+    source.execute_batch(
+        "INSERT INTO messages VALUES('legacy'),('older'),('newer'),('fresh');
+        INSERT INTO message_admissions VALUES('legacy',8),('older',8),('fresh',8);",
+    )?;
+    assert!(validate_admissions(&source, 7).is_err());
+    validate_admissions(&source, 8)?;
+    copy(&parent, &source, "messages", "child")?;
+    let stored = || -> Result<Vec<(String, u64)>> {
+        Ok(parent
+            .prepare("SELECT * FROM message_admissions ORDER BY message")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    assert_eq!(stored()?, vec![("fresh".into(), 8), ("older".into(), 4)]);
+    source.execute("DROP TABLE message_admissions", [])?;
+    copy(&parent, &source, "messages", "child")?;
+    assert!(stored()?.is_empty());
+    Ok(())
+}

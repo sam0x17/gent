@@ -34,8 +34,12 @@ mod registration_tests;
 mod retention_tests;
 #[path = "retries.rs"]
 mod retries;
+#[path = "rpc_fixture.rs"]
+mod rpc_fixture;
 #[path = "secret_handoff_tests.rs"]
 mod secret_handoff_tests;
+#[path = "suspension_tests.rs"]
+mod suspension_tests;
 #[path = "wire_tests.rs"]
 mod wire_tests;
 

@@ -1,6 +1,9 @@
 //! A logical web node uses only its parent's existing encrypted native link.
 use super::*;
 
+#[path = "rpc_admission_tests.rs"]
+mod rpc_admission_tests;
+
 #[tokio::test]
 async fn dashboard_congestion_retries_after_drain_and_refreshes_a_replaced_key() -> Result<()> {
     let mut pair = Pair::new().await;
@@ -217,7 +220,7 @@ fn owner(store: &mut Store, home: &Path, action: OwnerOp) -> Value {
         .unwrap()
 }
 
-fn host_web_chat(
+pub(super) fn host_web_chat(
     pair: &mut Pair,
 ) -> (tempfile::TempDir, gent_crypto::NodeIdentity, String, String) {
     let parent = pair.stores[0].identity.node.id().to_owned();
@@ -785,14 +788,9 @@ async fn hosted_chat_uses_parent_directory_and_native_transport_with_original_id
     let new_gateway = config::secret();
     config::write_private(&new_home.path().join("owner.key"), new_gateway.as_bytes()).unwrap();
     {
-        let anchor = pair.stores[1]
-            .identity
-            .state(&pair.stores[1].db)
-            .unwrap()
-            .anchor()
-            .clone();
+        let state = pair.stores[1].identity.state(&pair.stores[1].db).unwrap();
         let tx = pair.stores[1].db.transaction().unwrap();
-        crate::store::hosted::snapshot::restore(&tx, &checkpoint, &anchor, child.id()).unwrap();
+        crate::store::hosted::snapshot::restore(&tx, &checkpoint, &state, child.id()).unwrap();
         tx.execute(
             "INSERT INTO hosted_nodes VALUES(?1,?2,?3)",
             params![

@@ -77,14 +77,15 @@ async fn probe(
     let bytes = serde_json::to_vec(&cursors)?;
     ensure!(bytes.len() <= MAX_BYTES, "mailbox sweep too large");
     health.sweep_request(bytes.len());
-    let response = relay
-        .client
-        .post(relay.origin.join(ROUTE)?)
+    let streams = incoming.to_vec();
+    let scope = local(store, move |s| s.sweep_scope(&streams)).await?;
+    let scoped = relay.with_scope(scope);
+    let request = scoped
+        .data_request(reqwest::Method::POST, relay.origin.join(ROUTE)?)?
         .timeout(Duration::from_secs(3))
         .header(header::CONTENT_TYPE, "application/json")
-        .body(bytes)
-        .send()
-        .await?;
+        .body(bytes);
+    let response = scoped.send_data(request).await?;
     ensure!(
         response.status() == StatusCode::OK,
         "mailbox sweep unavailable"

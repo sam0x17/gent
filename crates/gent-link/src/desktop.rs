@@ -310,6 +310,7 @@ async fn serve_presenter(
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
     let mut trigger_jobs = tokio::task::JoinSet::new();
+    let mut relay_status_jobs = tokio::task::JoinSet::new();
     loop {
         #[cfg(target_os = "macos")]
         let next_banner = deliveries.next();
@@ -322,6 +323,7 @@ async fn serve_presenter(
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
             Some(result) = trigger_jobs.join_next() => result?,
+            Some(result) = relay_status_jobs.join_next() => result?,
             Some(result) = about_jobs.join_next() => {
                 let (cache, page) = result?;
                 about = cache;
@@ -373,13 +375,24 @@ async fn serve_presenter(
                             about_jobs.spawn(std::mem::take(&mut about).load());
                         }
                         continue;
-                    } else if let Ok(admin::Request::Manage { action }) = serde_json::from_str(&line) {
-                        if jobs.is_empty() {
-                            let home = home.to_owned();
-                            jobs.spawn(async move { action.respond(&home).await });
-                            continue;
+                    } else if let Ok(admin_request) = serde_json::from_str(&line) {
+                        match admin_request {
+                            admin::Request::Manage { action } => {
+                                if jobs.is_empty() {
+                                    let home = home.to_owned();
+                                    jobs.spawn(async move { action.respond(&home).await });
+                                    continue;
+                                }
+                                action.error("Another desktop operation is in progress")
+                            }
+                            admin::Request::NodeSuspensionStatus => {
+                                if relay_status_jobs.is_empty() {
+                                    let home = home.to_owned();
+                                    relay_status_jobs.spawn(async move { admin::relay_status(&home).await });
+                                }
+                                continue;
+                            }
                         }
-                        action.error("Another desktop operation is in progress")
                     } else {
                         pages.respond(home, &line).await
                     }

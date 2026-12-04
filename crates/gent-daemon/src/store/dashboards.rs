@@ -324,7 +324,7 @@ impl StoreSession<'_> {
             .state()
             .nodes
             .keys()
-            .filter(|node| self.local_node(node))
+            .filter(|node| self.local_node(node) && self.state.may_exchange_data(node))
             .collect();
         let version = self.wire_version(peer)?;
         let send_publications = version >= crate::messages::wire::PUBLICATION_VERSION;
@@ -397,7 +397,13 @@ impl StoreSession<'_> {
     }
     pub(super) fn dashboards(&self, after: Option<&str>) -> Result<Value> {
         require_pro(self.home, &self.config, "Dashboard access")?;
-        let members = self.state.state().nodes.keys().collect::<Vec<_>>();
+        let members = self
+            .state
+            .state()
+            .nodes
+            .keys()
+            .filter(|node| self.state.may_exchange_data(node))
+            .collect::<Vec<_>>();
         let mut query = self.db.prepare(
             "SELECT a.id,a.name,d.revision,d.body,h.file,h.sha256,a.node_id,t.updated_at,
                     pending.agent IS NOT NULL FROM dashboards d

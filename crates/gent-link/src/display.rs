@@ -28,6 +28,9 @@ pub(crate) enum View {
 struct ClusterStatus {
     process_id: u32,
     node: NodeConfig,
+    node_suspended: Option<bool>,
+    messaging_enabled: Option<bool>,
+    relay_suspension: Option<Value>,
     cluster: ClusterConfig,
     remote_ready: bool,
     authority: Authority,
@@ -50,6 +53,8 @@ struct NodeStatus {
     id: String,
     name: String,
     status: String,
+    suspended: Option<bool>,
+    messaging_enabled: Option<bool>,
     data_link: bool,
     can_configure: bool,
     #[serde(default)]
@@ -119,6 +124,11 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
                 ("Node", value.node.name),
                 ("Node ID", value.node.id),
                 (
+                    "Signed messaging",
+                    crate::node::messaging_status(value.node_suspended, value.messaging_enabled)
+                        .into(),
+                ),
+                (
                     "Type",
                     if value.cluster.local_only {
                         "development"
@@ -167,6 +177,13 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
             ] {
                 row(&mut output, label, &text)?;
             }
+            if let Some(report) = &value.relay_suspension {
+                row(
+                    &mut output,
+                    "Relay messaging",
+                    &crate::node::relay_messaging(report),
+                )?;
+            }
             sync::summary(&mut output, &value.sync)?;
             writeln!(
                 output,
@@ -213,6 +230,8 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
                     vec![
                         node.name.clone(),
                         node.status.clone(),
+                        crate::node::messaging_status(node.suspended, node.messaging_enabled)
+                            .into(),
                         if node.status == "local" {
                             "local"
                         } else if node.data_link {
@@ -238,6 +257,7 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
                 &[
                     "NODE",
                     "STATUS",
+                    "SIGNED MESSAGING",
                     "ENCRYPTED LINK",
                     "LAST TRANSPORT",
                     "ADMIN",

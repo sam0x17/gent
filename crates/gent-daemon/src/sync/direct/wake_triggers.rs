@@ -79,8 +79,10 @@ pub(super) async fn serve(conn: &Connection, store: SharedStore) -> Result<()> {
                 s.check_trigger_peer(endpoint, &preflight)
             })
             .await?;
+            admission::direct(store.clone(), endpoint, vec![pin.node.clone()]).await?;
             send.write_all(&[1]).await?;
             let call: Call = serde_json::from_slice(&recv.read_to_end(FRAME).await?)?;
+            admission::direct(store.clone(), endpoint, vec![pin.node.clone()]).await?;
             let result = local(store.clone(), move |s| {
                 s.serve_trigger(endpoint, &pin, call)
             })
@@ -161,6 +163,7 @@ pub(crate) async fn route(
             .await
             .context("trigger host is offline, unreachable, or does not support remote triggers")?;
         let (mut send, mut recv) = conn.open_bi().await.context("trigger host unavailable")?;
+        admission::direct(store.clone(), endpoint, vec![pin.node.clone()]).await?;
         let header = serde_json::to_vec(&pin)?;
         ensure!(header.len() <= HEADER, "trigger header too large");
         quic::write_frame(&mut send, &header).await?;
@@ -170,6 +173,7 @@ pub(crate) async fn route(
             .context("trigger host unavailable or route authorization changed")?;
         ensure!(ready == [1], "trigger host declined the route");
         recheck().await?;
+        admission::direct(store.clone(), endpoint, vec![pin.node.clone()]).await?;
         let bytes = serde_json::to_vec(&call)?;
         ensure!(bytes.len() <= FRAME, "trigger request too large");
         send.write_all(&bytes).await?;

@@ -168,14 +168,35 @@ impl StoreSession<'_> {
         if let Some(after) = after {
             id(after)?;
         }
+        let local_floor = self
+            .state
+            .data_revision_floor(self.identity.node.id())
+            .context(UNAVAILABLE)?;
+        let floors = (self.state.state().suspension_generation > 0)
+            .then(|| {
+                let active: BTreeMap<_, _> = self
+                    .state
+                    .state()
+                    .nodes
+                    .keys()
+                    .filter_map(|id| self.state.data_revision_floor(id).map(|floor| (id, floor)))
+                    .collect();
+                serde_json::to_string(&active)
+            })
+            .transpose()?;
         let mut statement = self.db.prepare(
-            "SELECT a.id,a.credential_hash,
-                EXISTS(SELECT 1 FROM messages m WHERE m.recipient=a.id AND m.acknowledged=0
+            "WITH eligible AS NOT MATERIALIZED (
+                SELECT m.* FROM messages m WHERE ?5 IS NULL OR EXISTS(
+                    SELECT 1 FROM agents sender JOIN json_each(?5) f ON f.key=sender.node_id
+                    LEFT JOIN message_admissions stamp ON stamp.message=m.id
+                    WHERE sender.id=m.sender AND COALESCE(stamp.revision,0)>=MAX(?6,f.value)))
+             SELECT a.id,a.credential_hash,
+                EXISTS(SELECT 1 FROM eligible m WHERE m.recipient=a.id AND m.acknowledged=0
                     AND json_extract(m.payload,'$.expires_at')>?2
                     AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id)) AS fresh,
                 CASE WHEN ?4 THEN (
                     SELECT r.id FROM relay_turns r JOIN wake_dispatches w ON w.message_id=r.id
-                    JOIN messages m ON m.id=r.id WHERE r.target=a.id AND w.agent=a.id
+                    JOIN eligible m ON m.id=r.id WHERE r.target=a.id AND w.agent=a.id
                     AND r.final_message IS NULL AND r.closed_reason IS NULL
                     AND json_extract(m.payload,'$.expires_at')>?2
                     AND json_extract(w.payload,'$.target.host')='codex'
@@ -189,7 +210,9 @@ impl StoreSession<'_> {
             self.identity.node.id(),
             self.timestamp,
             after.unwrap_or(""),
-            include_submitted_replies
+            include_submitted_replies,
+            floors,
+            local_floor
         ])?;
         let mut agents = Vec::new();
         let mut binding_tags = BTreeMap::new();

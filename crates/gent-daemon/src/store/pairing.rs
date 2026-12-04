@@ -264,7 +264,7 @@ impl Store {
             },
             configuration: if state.state().peer.is_some() {
                 Some(
-                    self.configuration_record(state.checkpoint().revision)?
+                    self.configuration_record(state.resume_base_revision())?
                         .context("missing committed configuration")?,
                 )
             } else {

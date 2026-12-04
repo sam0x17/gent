@@ -10,10 +10,25 @@ use serde_json::{Value, json};
 use std::path::Path;
 use uuid::Uuid;
 
+#[cfg(test)]
+mod node_tests;
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
     Manage { action: Action },
+    NodeSuspensionStatus,
+}
+
+pub(super) async fn relay_status(home: &Path) -> Value {
+    let mut page = json!({"page":"node_suspension_status"});
+    if crate::node_home::inspect(home).is_ok_and(|cfg| !cfg.cluster.local_only) {
+        let report = node::relay_suspension(home).await;
+        page["detail"] = node::relay_messaging(&report).into();
+        page["node_id"] = report["node_id"].clone();
+        page["data_allowed"] = report["data_allowed"].clone();
+    }
+    page
 }
 
 #[derive(Deserialize)]
@@ -39,6 +54,14 @@ pub(super) enum Action {
     },
     RemoveNode {
         id: Uuid,
+    },
+    SuspendNode {
+        id: Uuid,
+        at_revision: u64,
+    },
+    ResumeNode {
+        id: Uuid,
+        at_revision: u64,
     },
     RenameChat {
         id: Uuid,
@@ -73,6 +96,8 @@ impl Action {
             Self::Invite { .. }
             | Self::RenameNode { .. }
             | Self::RemoveNode { .. }
+            | Self::SuspendNode { .. }
+            | Self::ResumeNode { .. }
             | Self::NodeRole { .. } => "nodes",
             Self::RenameChat { .. } | Self::Unregister { .. } => "chats",
             Self::SetRule { .. } => "permissions",
@@ -162,6 +187,18 @@ impl Action {
             Self::RenameNode { id, name } => {
                 let result =
                     node::rename(home, &Uuid::new_v4().to_string(), &id.to_string(), &name).await?;
+                return change_result(&result);
+            }
+            Self::SuspendNode { id, at_revision } | Self::ResumeNode { id, at_revision } => {
+                let suspended = matches!(self, Self::SuspendNode { .. });
+                let result = node::set_suspended(
+                    home,
+                    &Uuid::new_v4().to_string(),
+                    &id.to_string(),
+                    suspended,
+                    Some(at_revision),
+                )
+                .await?;
                 return change_result(&result);
             }
             Self::RemoveNode { id } => {
@@ -315,18 +352,31 @@ fn role_field() -> Value {
     json!({"key":"role","title":"Node permissions","choices":[["admin","Admin"],["member","Messaging only"]]})
 }
 
-pub(super) fn directory_actions(chats: bool) -> Value {
-    if chats {
-        return json!([{"kind":"rename_chat","title":"Rename chat…","row":true,"submit":"Rename",
+pub(super) fn chat_actions() -> Value {
+    json!([{"kind":"rename_chat","title":"Rename chat…","row":true,"submit":"Rename",
             "fields":[{"key":"name","title":"New chat name"}]},
             {"kind":"unregister","title":"Unregister chat…","row":true,"destructive":true,"submit":"Unregister chat",
-        "confirm":"Unregister this conversation? Its Gent binding will lose access. The conversation stays in its host app."}]);
+        "confirm":"Unregister this conversation? Its Gent binding will lose access. The conversation stays in its host app."}])
+}
+
+pub(super) fn node_actions(admin: bool, can_resume: bool) -> Value {
+    let resume = json!({"kind":"resume_node","title":"Resume node…","row":true,"submit":"Resume node",
+        "confirm":"Lift this node’s suspension? Its existing permissions will apply."});
+    if !admin {
+        return if can_resume {
+            json!([resume])
+        } else {
+            json!([])
+        };
     }
     json!([{"kind":"invite","title":"Add node…","submit":"Create invitation",
         "hint":"Adding a new node requires Gent Pro. Give the one-time code to that node within 15 minutes.",
         "fields":[{"key":"name","title":"New node name"},role_field()]},
         {"kind":"rename_node","title":"Rename node…","row":true,"submit":"Rename",
         "fields":[{"key":"name","title":"New node name"}]},
+        {"kind":"suspend_node","title":"Suspend node…","row":true,"submit":"Suspend node",
+        "confirm":"Suspend this node’s cluster access? Its hosted connectors will also lose messaging. Another active member can resume the node."},
+        resume,
         {"kind":"node_role","title":"Change role…","row":true,"submit":"Change role","fields":[role_field()],
         "hint":"Admin nodes can change cluster configuration and permissions."},
         {"kind":"remove_node","title":"Remove node…","row":true,"destructive":true,"submit":"Remove node",

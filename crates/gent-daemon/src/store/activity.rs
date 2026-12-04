@@ -26,10 +26,11 @@ pub(super) fn acknowledgement(challenge: Uuid) -> Uuid {
 
 impl StoreSession<'_> {
     pub(super) fn activity_supported(&self, peer: &str) -> Result<bool> {
-        if !self
-            .state
-            .transport_host(peer)
-            .is_ok_and(|host| host == peer)
+        if !self.state.may_exchange_data(peer)
+            || !self
+                .state
+                .transport_host(peer)
+                .is_ok_and(|host| host == peer)
         {
             return Ok(false);
         }
@@ -76,7 +77,9 @@ impl StoreSession<'_> {
     }
 
     fn announce_activity_to(&self, id: &str, peer: &str) -> Result<bool> {
-        if !self.activity_supported(peer)? {
+        if !self.state.may_exchange_data(&self.get_agent(id)?.node_id)
+            || !self.activity_supported(peer)?
+        {
             return Ok(true);
         }
         let timestamp = self.activity(id)?;

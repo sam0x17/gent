@@ -29,7 +29,9 @@ impl StoreSession<'_> {
     pub(super) fn board_html_file(&self, who: &Agent, id: &str) -> Result<(String, String)> {
         self.require_local_membership()?;
         ensure!(
-            !who.revoked && self.local_node(&who.node_id),
+            !who.revoked
+                && self.local_node(&who.node_id)
+                && self.state.may_exchange_data(&who.node_id),
             "board unavailable"
         );
         self.require_web_lease(&who.node_id)?;
@@ -49,7 +51,7 @@ impl StoreSession<'_> {
 impl StoreSession<'_> {
     fn visible_board_chat(&self, probe: &HtmlProbe) -> Result<Agent> {
         let who = self.get_agent(&probe.agent.to_string())?;
-        ensure!(!who.revoked && self.db.prepare_cached(
+        ensure!(!who.revoked && self.state.may_exchange_data(&who.node_id) && self.db.prepare_cached(
             "SELECT 1 FROM dashboards d WHERE agent=?1 AND revision=?2 AND body IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM hosted_dashboard_gates WHERE agent=d.agent)"
         )?.exists(params![who.id, probe.revision])?, "board unavailable");

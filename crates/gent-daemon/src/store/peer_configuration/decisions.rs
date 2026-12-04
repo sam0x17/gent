@@ -90,19 +90,27 @@ pub(super) fn accept(db: &Connection, state: &VerifiedState) -> Result<()> {
             checkpoint: state.checkpoint().clone(),
         }
     };
-    ensure!(
-        !db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM peer_configuration_decisions WHERE origin=?1 AND id=?2)",
+    let decided: Option<(String, Vec<u8>)> = db
+        .query_row(
+            "SELECT fingerprint,result FROM peer_configuration_decisions WHERE origin=?1 AND id=?2",
             params![request.origin, request.id],
-            |r| r.get::<_, bool>(0)
-        )?,
-        "configuration request committed twice"
-    );
-    let encoded = serde_json::to_vec(&result)?;
-    db.execute(
-        "INSERT INTO peer_configuration_decisions VALUES(?1,?2,?3,?4)",
-        params![request.origin, request.id, request.fingerprint, encoded],
-    )?;
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let resume = state.signed().resume_proof.is_some();
+    let (canonical_fingerprint, encoded) = if let Some(prior) = decided {
+        // A resume can reuse an ID previously decided through another writer.
+        // Retain that first result and finish any local request under the ID.
+        ensure!(resume, "configuration request committed twice");
+        prior
+    } else {
+        let encoded = serde_json::to_vec(&result)?;
+        db.execute(
+            "INSERT INTO peer_configuration_decisions VALUES(?1,?2,?3,?4)",
+            params![request.origin, request.id, request.fingerprint, encoded],
+        )?;
+        (request.fingerprint.clone(), encoded)
+    };
     let known: Option<(String, Option<Vec<u8>>)> = db
         .query_row(
             "SELECT fingerprint,result FROM configuration_edits WHERE origin=?1 AND id=?2",
@@ -111,10 +119,17 @@ pub(super) fn accept(db: &Connection, state: &VerifiedState) -> Result<()> {
         )
         .optional()?;
     if let Some((fingerprint, previous)) = known {
-        ensure!(
-            fingerprint == request.fingerprint && previous.as_ref().is_none_or(|p| p == &encoded),
-            "configuration decision conflicts with local request"
-        );
+        let matches =
+            fingerprint == canonical_fingerprint && previous.as_ref().is_none_or(|p| p == &encoded);
+        let encoded = if matches {
+            encoded
+        } else if resume {
+            previous.unwrap_or(serde_json::to_vec(&EditResult::Rejected {
+                reason: "request ID used by a different committed operation".into(),
+            })?)
+        } else {
+            anyhow::bail!("configuration decision conflicts with local request");
+        };
         db.execute(
             "UPDATE configuration_edits SET result=?1 WHERE origin=?2 AND id=?3",
             params![encoded, request.origin, request.id],

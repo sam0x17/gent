@@ -104,13 +104,15 @@ The current build guides missing login and cluster enrollment through `gent daem
 | `gent node name` | Print the current node's name. |
 | `gent node name set my-node` | Rename the current node through signed cluster configuration. |
 | `gent node rename NODE_NAME_OR_ID NEW_NAME` | Rename an enrolled native or hosted node from any node with configuration authority. Use an exact ID or a unique, case-sensitive name from `gent nodes`. |
+| `gent node suspend NODE_NAME_OR_ID` | From an active administrator, suspend another enrolled native or hosted node. Use its exact ID or unique, case-sensitive name. |
+| `gent node resume NODE_NAME_OR_ID` | Resume another suspended node by exact ID or unique, case-sensitive name. Any active member can run this command, including a messaging-only member. |
 | `gent node admin grant NODE_UUID` | On the active owner, authorize an enrolled node to submit configuration edits. |
 | `gent node admin revoke NODE_UUID` | On the active owner, revoke that delegated capability; pending edits are checked at acceptance. |
 | `gent nodes` | List all visible nodes in the active cluster with status and last-seen information. |
 | `gent node show <node>` | Inspect a node by stable ID or unambiguous name. |
 | `gent node revoke <node>` | Revoke a node's cluster membership through authorized enrollment and key-rotation procedures. |
 | `gent cluster` | Show overall status for the active cluster, including node availability and configuration synchronization. |
-| `gent cluster status` | Explicit alias for the same cluster status view. |
+| `gent cluster status` | Show cluster status and check this node’s current messaging status at the service relay. |
 | `gent cluster connect` | Resume service setup or replace an invalid relay credential on an owner or joined node, preserving local identity. Stop the daemon first. |
 | `gent cluster renew` | Renew the signed configuration lease locally on the owner, or request renewal from an authorized joined node. |
 | `gent cluster new [name]` | Create and select a cluster, establishing its initial owner keys and policy locally. |
@@ -129,7 +131,11 @@ Renaming preserves the node’s identity, keys and permissions. Human-readable c
 
 Each node belongs to one cluster in `~/.gent`, shared by CLI commands and all chats. A second cluster creation or join is refused. `gent node reset` stops managed services, archives old state, removes its managed host entries, and preserves the GitHub session for fresh enrollment. See [re-enrollment](service-setup.md#re-enroll-an-existing-machine).
 
-New nodes are admins by default. The `ADMIN` column in `gent nodes` shows `owner` for the cluster's signing owner, `yes` for other admins, and `no` for restricted nodes. Admins can submit cluster configuration edits; the owner signs those edits and controls enrollment and admin grants. Use `--no-configure` when inviting a restricted node, or `gent node admin revoke NODE_UUID` on the owner to restrict an existing node. Retrying enrollment preserves any explicit restriction. The JSON response keeps the signed `can_configure` delegation flag and adds `is_owner` (`null` if the owner cannot be determined); the owner has authority independently of that flag.
+New nodes are admins by default. The `ADMIN` column in `gent nodes` shows `owner` for the cluster's signing owner, `yes` for other active admins, and `no` for restricted or suspended nodes. In a cluster with a signing owner, admins submit edits to that owner for acceptance. Use `--no-configure` when inviting a restricted node, or `gent node admin revoke NODE_UUID` on the owner to restrict an existing node. Retrying enrollment preserves any explicit restriction. In the JSON response, `admin_granted` records the signed delegation and `can_configure` reports whether it is effective. The signing owner has independent authority. Its row has `is_owner: true`. Gent returns `null` when it cannot identify a signing owner.
+
+Suspension requires peer-ordered configuration and a service that supports suspension. Use `gent cluster upgrade` to migrate a legacy service cluster. Check the `SIGNED MESSAGING` column in `gent nodes` to see a node’s suspension state. `Host suspended` means the connector’s native host is suspended. A hosted admin keeps its grant but cannot configure the cluster while its host is suspended. The JSON fields `suspended` and `messaging_enabled` distinguish the member’s own signed flag from the effect of its carrier. Both commands require a different active member as the caller.
+
+On a service cluster, run `gent cluster status` to check this machine at the relay. **Signed messaging** comes from the local configuration. **Relay messaging** shows the relay’s decision and sequence, including a suspension the local daemon has yet to receive. The JSON response includes the relay’s `suspended` and `data_allowed` fields under `relay_suspension`, or an error if the check failed.
 
 `gent nodes` lists signed membership and reports `local`, `connected`, `degraded`, `disconnected`, or `unknown`, with the last verified round trip and its age. Remote connectivity requires a matching encrypted probe reply within 30 seconds; successful evidence remains recent for 90 seconds unless a newer probe times out. Its `data_link` field records pairing to the current signing key, independently of connectivity. A disconnected node can still have running local chats. Authorized owner CLI queries can list the cluster's nodes; chat-facing queries retain their enumeration permissions. See [node connectivity](node-presence.md) for status reasons, restart behavior and the requirement to upgrade both nodes from pre-presence builds.
 

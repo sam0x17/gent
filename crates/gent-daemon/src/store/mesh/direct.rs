@@ -10,6 +10,18 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
+fn current_outgoing_group(
+    state: &VerifiedState,
+    me: &str,
+    peer: &str,
+    group: &[u8],
+) -> Result<bool> {
+    let link = signal_link(state, me, peer)?;
+    Ok([b"offer".as_slice(), b"welcome"]
+        .into_iter()
+        .any(|step| signal_id(link, me, peer, step).as_bytes() == group))
+}
+
 impl StoreSession<'_> {
     pub(super) fn queue_direct_mesh(&self, envelope: MeshEnvelope) -> Result<()> {
         ensure!(
@@ -62,16 +74,47 @@ impl StoreSession<'_> {
 }
 
 impl Store {
+    pub(super) fn direct_mesh_offer_known(
+        &self,
+        state: &VerifiedState,
+        peer: &str,
+    ) -> Result<bool> {
+        let me = self.local_node_id();
+        let link = signal_link(state, me, peer)?;
+        let offer = signal_id(link, me, peer, b"offer");
+        let (current, earlier, linked): (bool, bool, bool) = self.db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM mesh_direct_outbox WHERE id=?1),
+                    EXISTS(SELECT 1 FROM mesh_direct_outbox WHERE peer=?2),
+                    EXISTS(SELECT 1 FROM network_links WHERE peer=?2)",
+            params![offer.as_bytes().as_slice(), peer],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        // Pre-migration pairing links have no direct handshake. A link installed
+        // on this side alone can still owe the other peer a fresh Welcome.
+        Ok(current || (linked && (!earlier || self.mesh_link_confirmed(peer)?)))
+    }
+
     pub(crate) fn direct_mesh_outgoing(&self) -> Result<Vec<Packet>> {
         let state = self.identity.state(&self.db)?;
-        if state.state().peer.is_none() || state.require_fresh(now() as u64).is_err() {
+        if state.state().peer.is_none()
+            || !state.may_exchange_data(self.local_node_id())
+            || state.require_fresh(now() as u64).is_err()
+        {
             return Ok(vec![]);
         }
         let rows = self.db.prepare("SELECT id,peer,packet FROM mesh_direct_outbox WHERE packet IS NOT NULL ORDER BY last_attempt,rowid LIMIT 8")?
             .query_map([], |r| Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let mut packets = Vec::new();
         for (id, peer, bytes) in rows {
+            if state.state().nodes.contains_key(&peer) && !state.may_exchange_data(&peer) {
+                self.db.execute(
+                    "UPDATE mesh_direct_outbox SET last_attempt=?1 WHERE id=?2",
+                    params![now(), id],
+                )?;
+                continue;
+            }
             if state.transport_host(&peer).is_ok_and(|host| host == peer)
+                && current_outgoing_group(&state, self.local_node_id(), &peer, &id)?
                 && !self.mesh_link_confirmed(&peer)?
             {
                 packets.push(Packet::decode(&bytes)?);
@@ -121,6 +164,10 @@ impl Store {
             .nodes
             .get(&peer)
             .context("mesh peer no longer enrolled")?;
+        ensure!(
+            current_outgoing_group(&state, self.local_node_id(), &peer, receipt.group())?,
+            "obsolete mesh receipt"
+        );
         receipt.verify(&member.signing_key)?;
         if let Some(bytes) = bytes {
             let packet = Packet::decode(&bytes)?;
@@ -143,25 +190,34 @@ impl Store {
 
     pub(crate) fn direct_mesh_incoming(&self) -> Result<Vec<(String, Vec<u8>)>> {
         let state = self.identity.state(&self.db)?;
-        if state.state().peer.is_none() || state.require_fresh(now() as u64).is_err() {
+        if state.state().peer.is_none()
+            || !state.may_exchange_data(self.local_node_id())
+            || state.require_fresh(now() as u64).is_err()
+        {
             return Ok(vec![]);
         }
         let mut groups = Vec::new();
         for origin in state.state().nodes.keys().filter(|p| {
             *p != self.identity.node.id()
+                && state.may_exchange_data(p)
                 && state.transport_host(p).is_ok_and(|host| host == p.as_str())
         }) {
-            let link = link_id(&state, origin, self.identity.node.id())?;
+            let me = self.local_node_id();
+            let link = signal_link(&state, origin, me)?;
+            let linked: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM network_links WHERE peer=?1)",
+                [origin],
+                |r| r.get(0),
+            )?;
+            let offer = signal_id(link, me, origin, b"offer");
+            let continuing = linked
+                && self
+                    .db
+                    .prepare_cached("SELECT 1 FROM mesh_direct_outbox WHERE id=?1")?
+                    .exists([offer.as_bytes().as_slice()])?
+                && !self.mesh_link_confirmed(origin)?;
             for step in [b"offer".as_slice(), b"welcome".as_slice()] {
-                let id = scoped_id(
-                    b"gent/mesh-signal/v1\0",
-                    &[
-                        link.as_bytes(),
-                        origin.as_bytes(),
-                        self.identity.node.id().as_bytes(),
-                        step,
-                    ],
-                );
+                let id = signal_id(link, origin, me, step);
                 let last: Option<i64> = self
                     .db
                     .query_row(
@@ -170,11 +226,6 @@ impl Store {
                         |r| r.get(0),
                     )
                     .optional()?;
-                let linked: bool = self.db.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM network_links WHERE peer=?1)",
-                    [origin],
-                    |r| r.get(0),
-                )?;
                 // Once both sides have links, retained receipts still answer any
                 // sender retry. Established pre-migration links need no probes.
                 let published: Option<bool> = self
@@ -185,7 +236,7 @@ impl Store {
                         |r| r.get(0),
                     )
                     .optional()?;
-                if published == Some(false) || (published.is_none() && !linked) {
+                if published == Some(false) || (published.is_none() && (!linked || continuing)) {
                     groups.push((last.unwrap_or(0), origin.clone(), id.as_bytes().to_vec()));
                 }
             }
@@ -228,6 +279,10 @@ impl Store {
             .get(peer)
             .context("mesh peer unavailable")?;
         state.authorize_node(peer, &member.signing_key, now() as u64)?;
+        ensure!(
+            state.may_exchange_data(peer) && state.may_exchange_data(self.local_node_id()),
+            "mesh participant is suspended"
+        );
         let body = crypto::open(&self.identity.node, &member.signing_key, packet)?;
         let envelope: MeshEnvelope = serde_json::from_slice(&body)?;
         envelope.validate_size()?;

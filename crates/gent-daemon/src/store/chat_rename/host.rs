@@ -123,7 +123,12 @@ impl StoreSession<'_> {
         peer: &str,
         command: &Command,
     ) -> Result<(Decision, Option<u64>, Option<u64>)> {
-        if self.authorize_registration_admin(peer).is_err() {
+        if self.authorize_registration_admin(peer).is_err()
+            || self
+                .state
+                .data_revision_floor(peer)
+                .is_none_or(|floor| command.authority.revision < floor)
+        {
             return Ok((Decision::Denied, None, None));
         }
         if !self.pinned(command)

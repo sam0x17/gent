@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_SEQUENCE: u64 = (1 << 53) - 1;
 pub const MAX_CIPHERTEXT_BYTES: usize = 4 * 1024 * 1024;
-pub const MAX_COMMIT_BYTES: usize = MAX_CIPHERTEXT_BYTES * 4 / 3 + 8192;
+pub const MAX_COMMIT_BYTES: usize = MAX_CIPHERTEXT_BYTES * 4 / 3 + 320 * 1024;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -34,8 +34,32 @@ pub struct Header {
 #[serde(deny_unknown_fields)]
 pub struct Commit {
     pub header: Header,
+    /// Omitted until the first suspension. Older ordering services reject this
+    /// field, so they cannot acknowledge a policy they do not enforce.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspension: Option<SuspensionPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume: Option<ResumeDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_certificate: Option<WriterCertificate>,
     /// Canonical standard base64, bounded before parsing at ingress.
     pub ciphertext: String,
+    pub signature: Vec<u8>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ResumeDelta {
+    pub target: String,
+    pub at_revision: u64,
+    pub signer: [u8; 32],
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WriterCertificate {
+    pub node: String,
+    pub key: [u8; 32],
     pub signature: Vec<u8>,
 }
 
@@ -47,6 +71,49 @@ pub struct Receipt {
     pub operation: String,
     pub intent: [u8; 32],
     pub head: Head,
+}
+
+/// Only opaque identities and their effective transport eligibility are public.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SuspensionPolicy {
+    pub generation: u64,
+    pub members: std::collections::BTreeMap<String, TransportMember>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct TransportMember {
+    pub key: [u8; 32],
+    pub suspended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub revision: u64,
+}
+
+impl SuspensionPolicy {
+    pub fn valid(&self, sequence: u64) -> bool {
+        (1..=sequence).contains(&self.generation)
+            && (1..=1024).contains(&self.members.len())
+            && self.members.iter().all(|(id, m)| {
+                valid_id(id)
+                    && m.key != [0; 32]
+                    && m.revision <= self.generation
+                    && (!m.suspended || m.revision > 0)
+                    && m.host.as_ref().is_none_or(|host| {
+                        host != id && self.members.get(host).is_some_and(|h| h.host.is_none())
+                    })
+            })
+    }
+
+    pub fn active(&self, node: &str) -> bool {
+        self.members.get(node).is_some_and(|m| {
+            !m.suspended
+                && m.host
+                    .as_ref()
+                    .is_none_or(|h| self.members.get(h).is_some_and(|host| !host.suspended))
+        })
+    }
 }
 
 /// Provisioned once through the account control plane. A service bootstrap is
@@ -71,7 +138,7 @@ impl Head {
 
 impl Header {
     pub fn valid(&self) -> bool {
-        self.version == 1
+        matches!(self.version, 1 | 2)
             && valid_id(&self.cluster)
             && valid_id(&self.origin)
             && valid_id(&self.operation)
@@ -79,6 +146,6 @@ impl Header {
             && self.previous.valid()
             && self.previous.sequence < MAX_SEQUENCE
             && self.next_write_key != [0; 32]
-            && self.next_write_key != self.previous.write_key
+            && (self.next_write_key == self.previous.write_key) == (self.version == 2)
     }
 }

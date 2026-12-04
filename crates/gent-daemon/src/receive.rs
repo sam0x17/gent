@@ -118,6 +118,10 @@ pub(super) async fn serve(
         format!("{:x}", Sha256::digest(&bytes)) == sha256,
         "file body digest mismatch"
     );
+    // A node or its host may have been suspended during the upload.
+    if let Err(error) = crate::rpc_admission::check(store.clone(), &completed).await {
+        return response(stream.get_mut(), &Response::Error(error.to_string())).await;
+    }
     let result = access::run(store, "file import", move |store| {
         // Keep capacity occupied if the socket times out while the transaction
         // is running. Authentication and all quotas are checked again at commit.

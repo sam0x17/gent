@@ -2,7 +2,7 @@
 use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 type Requests = Vec<(String, Vec<u8>)>;
-pub(super) async fn server(responses: Vec<(u16, Vec<u8>)>) -> (Relay, JoinHandle<Requests>) {
+pub(crate) async fn server(responses: Vec<(u16, Vec<u8>)>) -> (Relay, JoinHandle<Requests>) {
     server_with_headers(
         responses
             .into_iter()
@@ -14,6 +14,19 @@ pub(super) async fn server(responses: Vec<(u16, Vec<u8>)>) -> (Relay, JoinHandle
 pub(super) async fn server_with_headers(
     responses: Vec<(u16, Vec<u8>, &'static str)>,
 ) -> (Relay, JoinHandle<Requests>) {
+    fixture(responses, None).await
+}
+
+pub(crate) async fn service(
+    responses: Vec<(u16, Vec<u8>, &'static str)>,
+) -> (Relay, JoinHandle<Requests>) {
+    fixture(responses, Some("Bearer gent_t1.synthetic")).await
+}
+
+async fn fixture(
+    responses: Vec<(u16, Vec<u8>, &'static str)>,
+    credential: Option<&'static str>,
+) -> (Relay, JoinHandle<Requests>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let task = tokio::spawn(async move {
@@ -23,20 +36,30 @@ pub(super) async fn server_with_headers(
             let mut socket = BufReader::new(socket);
             let mut line = String::new();
             socket.read_line(&mut line).await.unwrap();
-            let request = line.clone();
+            let mut request = line.clone();
             let mut length = 0;
+            let mut authenticated = false;
             loop {
                 line.clear();
                 socket.read_line(&mut line).await.unwrap();
                 if line == "\r\n" {
                     break;
                 }
-                if let Some((name, value)) = line.split_once(':')
-                    && name.eq_ignore_ascii_case("content-length")
-                {
-                    length = value.trim().parse().unwrap();
+                if line.starts_with("x-gent-revision:") || line.starts_with("x-gent-peers:") {
+                    request.push_str(&line);
+                }
+                if let Some((name, value)) = line.split_once(':') {
+                    if name.eq_ignore_ascii_case("content-length") {
+                        length = value.trim().parse().unwrap();
+                    } else if name.eq_ignore_ascii_case("authorization") {
+                        authenticated = credential == Some(value.trim());
+                    }
                 }
             }
+            assert!(
+                credential.is_none() || authenticated,
+                "missing fixture credential"
+            );
             assert!(length <= gent_protocol::transport_exchange::MAX_BYTES);
             let mut body = vec![0; length];
             socket.read_exact(&mut body).await.unwrap();
@@ -59,17 +82,26 @@ pub(super) async fn server_with_headers(
         }
         requests
     });
+    let mut headers = header::HeaderMap::new();
+    if let Some(value) = credential {
+        headers.insert(
+            header::AUTHORIZATION,
+            header::HeaderValue::from_static(value),
+        );
+    }
     (
         Relay {
             client: Client::builder()
+                .default_headers(headers)
                 .timeout(Duration::from_secs(2))
                 .build()
                 .unwrap(),
             origin: format!("http://{address}/").parse().unwrap(),
-            authorization: header::HeaderValue::from_static("Bearer test"),
+            authorization: header::HeaderValue::from_static(credential.unwrap_or("Bearer test")),
             batches: Arc::default(),
             states: Arc::default(),
             exchange: None,
+            scope: None,
             cluster: None,
         },
         task,

@@ -125,6 +125,10 @@ impl StoreSession<'_> {
         } else {
             None
         };
+        let message = match message {
+            Some(id) if self.deliverable(&self.message(&id)?)? => Some(id),
+            _ => None,
+        };
         Ok(json!({"message_id":message}))
     }
 
@@ -164,6 +168,7 @@ impl StoreSession<'_> {
     pub(in crate::store) fn web_admission(&self, node: &str, body_hash: [u8; 32]) -> Result<Value> {
         require_pro(self.home, &self.config, "Hosted node admission")?;
         self.state.require_fresh(self.timestamp as u64)?;
+        super::check_carrier_candidate(&self.state, node, self.identity.node.id())?;
         ensure!(
             self.identity.can_administer(&self.state),
             "web hosting requires configuration authority"
@@ -219,6 +224,11 @@ impl StoreSession<'_> {
 
     pub(in crate::store) fn web_lease(&self, node: &str, seconds: u64) -> Result<Value> {
         if seconds > 0 {
+            ensure!(
+                self.state.may_exchange_data(node)
+                    && self.state.may_exchange_data(self.identity.node.id()),
+                "web node or carrier is suspended"
+            );
             require_pro(self.home, &self.config, "Hosting another node")?;
         }
         super::check_epoch(self.db, node, None)?;
@@ -237,6 +247,7 @@ impl StoreSession<'_> {
             "invalid web carrier epoch"
         );
         if expires_at > 0 {
+            super::check_carrier_candidate(&self.state, node, self.identity.node.id())?;
             require_pro(self.home, &self.config, "Hosting another node")?;
         }
         let deadline = i64::try_from(expires_at)?;
@@ -291,6 +302,11 @@ impl StoreSession<'_> {
         revision: u64,
         epoch: Option<u64>,
     ) -> Result<Value> {
+        ensure!(
+            self.state.may_exchange_data(node)
+                && self.state.may_exchange_data(self.identity.node.id()),
+            "web node or carrier is suspended"
+        );
         super::check_epoch(self.db, node, epoch)?;
         ensure!(
             epoch.is_none() || self.local_node(node),

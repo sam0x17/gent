@@ -175,6 +175,12 @@ impl AccessControl for Admission {
             && let Ok(mut allowed) = self.bindings(vec![id], true, &self.auth_slots).await
             && let Some((binding, expiry)) = allowed.remove(&id)
             && let Some(until) = lease::deadline(expiry)
+            && time::timeout(
+                ESTABLISH,
+                crate::sync::admission::direct(self.store.clone(), id, Vec::new()),
+            )
+            .await
+            .is_ok_and(|r| r.is_ok())
         {
             let mut state = self.registrations.lock().unwrap();
             if state.accepts(id) {

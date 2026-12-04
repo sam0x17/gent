@@ -78,7 +78,8 @@ impl StoreSession<'_> {
         self.state
             .authorize_node(origin, &node.signing_key, self.timestamp as u64)?;
         ensure!(
-            origin == self.invitation_writer()? || node.can_configure,
+            self.state.may_exchange_data(origin)
+                && (origin == self.invitation_writer()? || node.can_configure),
             "this node cannot add other nodes"
         );
         Ok(())

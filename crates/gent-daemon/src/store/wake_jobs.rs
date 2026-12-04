@@ -268,23 +268,128 @@ impl Store {
         )?;
         Ok(())
     }
+}
 
-    // Called under the daemon store mutex. Give other RPCs a turn between due jobs.
-    pub(crate) fn poll_wake_jobs(&self) -> Result<Option<Duration>> {
+pub(crate) fn invalidate_occurrences(
+    db: &Connection,
+    local_node: &str,
+    updates: &[gent_crypto::SignedState],
+) -> Result<()> {
+    if !updates.iter().any(|update| {
+        update.state.nodes.get(local_node).is_some_and(|n| {
+            n.suspension_revision > 0 && n.suspension_revision == update.state.revision
+        })
+    }) {
+        return Ok(());
+    }
+    // This is the signed authority transaction. Include work accumulated while
+    // the daemon was offline, even when pause and resume arrive together.
+    let now = requests::diagnostic_clock(db, now())?;
+    db.execute("DELETE FROM wake_job_runs WHERE state='pending'", [])?;
+    db.execute(
+        "UPDATE wake_jobs SET last_message_id=NULL WHERE last_message_id IS NOT NULL",
+        [],
+    )?;
+    let mut due =
+        db.prepare("SELECT agent,name,schedule,next_run_at FROM wake_jobs WHERE next_run_at<=?1")?;
+    let jobs = due
+        .query_map([now], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (agent, name, schedule, at) in jobs {
+        let next = timing::following(&serde_json::from_str(&schedule)?, at, now)?;
+        db.execute(
+            "UPDATE wake_jobs SET next_run_at=?3,retry_at=NULL WHERE agent=?1 AND name=?2",
+            params![agent, name, next],
+        )?;
+    }
+    Ok(())
+}
+
+enum Next {
+    Wait(Option<Duration>),
+    Due {
+        agent: String,
+        name: String,
+        scheduled_at: i64,
+        revision: u64,
+    },
+}
+
+// Never contact the service for an idle schedule or hold the store lock over HTTP.
+pub(crate) async fn poll(store: Arc<std::sync::Mutex<Store>>) -> Result<Option<Duration>> {
+    let next = crate::access::run(store.clone(), "scheduled wake", |s| s.next_wake()).await?;
+    match next {
+        Next::Wait(delay) => Ok(delay),
+        Next::Due {
+            agent,
+            name,
+            scheduled_at,
+            revision,
+        } => {
+            crate::sync::admission::local_data(store.clone(), vec![]).await?;
+            crate::access::run(store, "scheduled wake", move |s| {
+                s.process_due_wake(&agent, &name, scheduled_at, revision)
+            })
+            .await?;
+            Ok(Some(Duration::ZERO))
+        }
+    }
+}
+
+impl Store {
+    fn next_wake(&self) -> Result<Next> {
         let now = requests::diagnostic_clock(&self.db, now())?;
-        let first: Option<(String,String,i64)> = self.db.query_row(
-            "SELECT agent,name,COALESCE(retry_at,next_run_at) FROM wake_jobs WHERE next_run_at IS NOT NULL
-            ORDER BY COALESCE(retry_at,next_run_at) LIMIT 1",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
-        let Some((agent, name, ready)) = first else {
-            return Ok(None);
+        let first: Option<(String,String,i64,i64)> = self.db.query_row(
+            "SELECT agent,name,next_run_at,COALESCE(retry_at,next_run_at) FROM wake_jobs WHERE next_run_at IS NOT NULL
+            ORDER BY COALESCE(retry_at,next_run_at) LIMIT 1",[],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+        let Some((agent, name, scheduled_at, ready)) = first else {
+            return Ok(Next::Wait(None));
         };
         if ready > now {
-            // Recheck wall time after sleep, including changes to the system clock.
-            return Ok(Some(Duration::from_secs((ready - now).min(60) as u64)));
+            return Ok(Next::Wait(Some(Duration::from_secs(
+                (ready - now).min(60) as u64
+            ))));
         }
+        Ok(Next::Due {
+            agent,
+            name,
+            scheduled_at,
+            revision: self.identity.state(&self.db)?.checkpoint().revision,
+        })
+    }
+
+    fn process_due_wake(
+        &self,
+        agent: &str,
+        name: &str,
+        scheduled_at: i64,
+        revision: u64,
+    ) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
+        let now = requests::diagnostic_clock(&tx, now())?;
+        let state = self.identity.state(&tx)?;
+        if state.checkpoint().revision != revision
+            || !tx
+                .prepare_cached(
+                    "SELECT 1 FROM wake_jobs WHERE agent=?1 AND name=?2 AND next_run_at=?3
+                  AND COALESCE(retry_at,next_run_at)<=?4",
+                )?
+                .exists(params![agent, name, scheduled_at, now])?
+        {
+            return Ok(());
+        }
+        ensure!(
+            state.may_exchange_data(self.local_node_id()),
+            "node messaging is suspended"
+        );
         let result = (|| {
-            let state = self.identity.state(&tx)?;
             state.authorize_node(
                 self.identity.node.id(),
                 &self.identity.node.public_key(),
@@ -292,7 +397,7 @@ impl Store {
             )?;
             let mut session = self.network_session(&tx, state);
             session.timestamp = requests::clock(&tx, now)?;
-            session.enqueue_wake_job(&agent, &name)
+            session.enqueue_wake_job(agent, name)
         })();
         match result {
             Err(error) => {
@@ -312,6 +417,6 @@ impl Store {
                 }
             }
         }
-        Ok(Some(Duration::ZERO))
+        Ok(())
     }
 }

@@ -16,6 +16,7 @@ mod receive;
 pub mod recovery;
 pub mod release_channel;
 pub mod replica;
+mod rpc_admission;
 mod runtime;
 pub mod shutdown;
 mod storage;
@@ -215,8 +216,7 @@ pub async fn run_locked_until(
 
 async fn run_wake_scheduler(store: Arc<Mutex<store::Store>>, changed: Arc<tokio::sync::Notify>) {
     loop {
-        let delay = match access::run(store.clone(), "scheduled wake", |s| s.poll_wake_jobs()).await
-        {
+        let delay = match store::wake_jobs::poll(store.clone()).await {
             Ok(delay) => delay,
             Err(error) => {
                 eprintln!("Gent wake scheduler: {error}");
@@ -278,7 +278,51 @@ async fn serve(
         } else {
             Duration::from_secs(10)
         };
-    let mut response = match decoded {
+    let admitted = match decoded {
+        Ok(request) => {
+            match tokio::time::timeout_at(deadline, rpc_admission::check(store.clone(), &request))
+                .await
+            {
+                Ok(Ok(())) => Ok(request),
+                Ok(Err(error)) => Err(Response::Error(error.to_string())),
+                Err(_) => Err(Response::Error("cluster data admission timed out".into())),
+            }
+        }
+        Err(_) => Err(Response::Error("invalid request".into())),
+    };
+    let mut response = match admitted {
+        Ok(
+            request @ (Request::Agent {
+                action: gent_protocol::AgentOp::Identity,
+                ..
+            }
+            | Request::HostedAgent {
+                action: gent_protocol::AgentOp::Identity,
+                ..
+            }),
+        ) => {
+            match tokio::time::timeout_at(
+                deadline,
+                rpc_admission::identity(store, request, deadline),
+            )
+            .await
+            {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => Response::Error(error.to_string()),
+                Err(_) => Response::Error("identity lookup timed out".into()),
+            }
+        }
+        Ok(Request::Owner {
+            credential,
+            action: gent_protocol::OwnerOp::NodeSuspensionStatus,
+        }) => {
+            let read = configuration_log::service_own_status(store, credential);
+            match tokio::time::timeout_at(deadline, read).await {
+                Ok(Ok(value)) => Response::Ok(value),
+                Ok(Err(error)) => Response::Error(error.to_string()),
+                Err(_) => Response::Error("relay suspension status timed out".into()),
+            }
+        }
         Ok(Request::Owner {
             credential,
             action:
@@ -392,7 +436,7 @@ async fn serve(
                 Err(_) => Response::Error("daemon operation timed out; local storage is busy or the operation is still finishing; retry with the same request ID".into()),
             }
         }
-        Err(_) => Response::Error("invalid request".into()),
+        Err(error) => error,
     };
     if report_build
         && !build_info.is_null()

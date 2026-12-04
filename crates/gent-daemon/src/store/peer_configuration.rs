@@ -13,6 +13,7 @@ mod decisions;
 mod maintenance;
 mod migration;
 mod proposals;
+mod resume;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,8 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS peer_configuration_decisions (
         origin TEXT NOT NULL,id TEXT NOT NULL,fingerprint TEXT NOT NULL,result BLOB NOT NULL,
         PRIMARY KEY(origin,id));
+        CREATE TABLE IF NOT EXISTS peer_writer_certificate (
+        singleton INTEGER PRIMARY KEY CHECK(singleton=1),certificate BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS peer_configuration_routes (
         origin TEXT NOT NULL,id TEXT NOT NULL,writer TEXT NOT NULL,event TEXT NOT NULL,PRIMARY KEY(origin,id,writer));",
     )?;
@@ -109,7 +112,8 @@ impl Store {
         for (origin, id, body) in rows {
             if !administrator
                 && (origin != self.identity.node.id()
-                    || administration::edit_identity(&serde_json::from_slice(&body)?).is_some())
+                    || (configuration::suspension::delegatable(&serde_json::from_slice(&body)?)
+                        && !configuration::suspension::invalidated(&self.db, &origin, &id)?))
             {
                 continue;
             }
@@ -212,9 +216,10 @@ impl Store {
             proposal.clone(),
             (now() as u64).max(state.state().issued_at),
         )?;
-        let commit = admission.seal(
+        let commit = admission.seal_projected(
             proposal,
             &envelope::seal_migration(&candidate, &next, salt, &archive)?,
+            gent_crypto::peer::log::projection(&candidate.state)?,
         )?;
         drop(key);
         self.identity.fence_peer_authority()?;
@@ -285,6 +290,9 @@ impl Store {
                 "configuration history fork"
             );
             return Ok(receipt);
+        }
+        if commit.resume.is_some() {
+            return self.accept_resume(commit, receipt);
         }
         let original = self.identity.state(&self.db)?;
         let decrypted = envelope::decrypt(&self.identity.node, commit)?;
@@ -366,6 +374,7 @@ impl Store {
             }
         }
         let capability = decrypted.capability.as_ref().map(WriteCapability::secret);
+        resume::replace_certificate(&tx, decrypted.writer_certificate.as_ref())?;
         let bootstrap = Bootstrap {
             cluster: state.anchor().cluster_id.clone(),
             head,

@@ -83,11 +83,19 @@ pub(super) fn import(
         &snapshot,
         crate::store::now() as u64,
     )?;
+    let source_state = identity.state(&snapshot)?;
     ensure!(
         identity.node.public_key() == member.signing_key
-            && identity.state(&snapshot)?.anchor() == parent_state.anchor(),
+            && source_state.anchor() == parent_state.anchor(),
         "hosted source key does not match enrolled child"
     );
+    validate_admissions(
+        &snapshot,
+        source_state
+            .checkpoint()
+            .revision
+            .min(parent_state.checkpoint().revision),
+    )?;
     for db in [&snapshot as &Connection, parent_tx] {
         metadata(db, "work_journal_version", "1")?;
         metadata(db, "wake_journal_version", "1")?;
@@ -471,6 +479,17 @@ pub(super) fn dashboards(parent: &Connection, source: &Connection, child: &str) 
 
 // Only primary-key matches can merge. Other UNIQUE/CHECK/FK failures propagate;
 // INSERT OR IGNORE/REPLACE would silently discard retries or unrelated records.
+pub(super) fn validate_admissions(source: &Connection, revision: u64) -> Result<()> {
+    ensure!(
+        !source.table_exists(None, "message_admissions")?
+            || !source
+                .prepare("SELECT 1 FROM message_admissions WHERE revision>?1")?
+                .exists([revision])?,
+        "hosted message admission exceeds signed authority"
+    );
+    Ok(())
+}
+
 pub(super) fn copy(
     parent: &Connection,
     source: &Connection,
@@ -519,15 +538,22 @@ pub(super) fn copy(
         values.join(",")
     ))?;
     let mut update = parent.prepare(&format!("UPDATE {table} SET {assignments} WHERE {keys}"))?;
+    let mut admissions =
+        if table == "messages" && source.table_exists(None, "message_admissions")? {
+            Some(source.prepare("SELECT revision FROM message_admissions WHERE message=?1")?)
+        } else {
+            None
+        };
     let scope = (table == "chat_message_dates").then_some(child);
     for incoming in query.query_map(params_from_iter(scope), row)? {
         let mut incoming = incoming?;
         // Numbered placeholders reserve slots through the highest key position.
         let key_count = columns.iter().rposition(|(_, key)| *key).unwrap() + 1;
-        if let Some(previous) = find
+        let previous = find
             .query_row(params_from_iter(&incoming[..key_count]), row)
-            .optional()?
-        {
+            .optional()?;
+        let known = previous.is_some();
+        if let Some(previous) = previous {
             for (i, (name, _)) in columns.iter().enumerate() {
                 if incoming[i] == previous[i] {
                     continue;
@@ -601,6 +627,32 @@ pub(super) fn copy(
             }
         } else {
             insert.execute(params_from_iter(&incoming))?;
+        }
+        if table == "messages" {
+            let id = &incoming[0];
+            let revision: Option<u64> = match &mut admissions {
+                Some(statement) => statement.query_row([id], |r| r.get(0)).optional()?,
+                None => None,
+            };
+            // A duplicate retains its earliest known admission. A missing
+            // stamp in either copy is interval zero, including legacy imports.
+            match (known, revision) {
+                (true, Some(revision)) => {
+                    parent.prepare_cached("UPDATE message_admissions SET revision=?2 WHERE message=?1 AND revision>?2")?
+                        .execute(params![id, revision])?;
+                }
+                (true, None) => {
+                    parent
+                        .prepare_cached("DELETE FROM message_admissions WHERE message=?1")?
+                        .execute([id])?;
+                }
+                (false, Some(revision)) => {
+                    parent
+                        .prepare_cached("INSERT INTO message_admissions VALUES(?1,?2)")?
+                        .execute(params![id, revision])?;
+                }
+                (false, None) => {}
+            }
         }
     }
     Ok(())

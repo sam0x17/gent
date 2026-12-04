@@ -195,7 +195,9 @@ impl StoreSession<'_> {
                     .execute("DELETE FROM directory_push WHERE peer=?1", [peer])?;
                 continue;
             }
-            changed |= self.try_directory_page(&peer)?;
+            if self.state.may_exchange_data(&peer) {
+                changed |= self.try_directory_page(&peer)?;
+            }
         }
         Ok(changed)
     }
@@ -254,7 +256,12 @@ impl StoreSession<'_> {
         for chat in chats {
             // A queued page can outlive node removal. It cannot restore an
             // unenrolled identity, nor overwrite this machine's native bindings.
-            if !self.state.state().nodes.contains_key(&chat.node) {
+            let Some(floor) = self.state.data_revision_floor(&chat.node) else {
+                continue;
+            };
+            // Third-party repair has no originating checkpoint. After a
+            // suspension accept that node's registrations only from its carrier.
+            if floor > 0 && self.state.transport_host(&chat.node)? != peer {
                 continue;
             }
             chat.verify(&self.state, &chat.node)?;

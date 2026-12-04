@@ -418,6 +418,34 @@ async fn a_new_node_drains_directory_backlog_and_reports_transport_progress() {
 }
 
 #[tokio::test]
+async fn legacy_cluster_cannot_report_a_node_suspension_as_effective() {
+    let relay = relay::RelayServer::start().await;
+    let nodes = cluster(&relay).await;
+    let target = config::load(nodes[1].home.path()).unwrap().node.id;
+    let request = Request::Owner {
+        credential: nodes[0].owner.clone(),
+        action: OwnerOp::Configure {
+            request_id: Uuid::new_v4().to_string(),
+            edit: gent_protocol::ConfigurationEdit::SetNodeSuspended {
+                node_id: target.clone(),
+                suspended: true,
+                at_revision: None,
+            },
+        },
+    };
+    let reply = nodes[0].store.lock().unwrap().handle(request);
+    assert!(matches!(reply, Response::Error(_)));
+    assert!(
+        nodes[0]
+            .owner(OwnerOp::Nodes)
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["id"] == target && row["suspended"] == false)
+    );
+}
+
+#[tokio::test]
 async fn release_channel_edit_reaches_connected_and_returning_nodes() {
     use gent_daemon::release_channel::{ReleaseChannel, current};
     use gent_protocol::ConfigurationEdit;

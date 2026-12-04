@@ -3,7 +3,7 @@
 use super::*;
 
 pub const MAX_CHALLENGE_BYTES: usize = 4096;
-pub const MAX_OBSERVATION_BYTES: usize = MAX_STATE_BYTES + 8192;
+pub const MAX_OBSERVATION_BYTES: usize = MAX_SIGNED_STATE_BYTES + 8192;
 pub const OBSERVATION_LIFETIME: u64 = 15 * 60;
 const DOMAIN: &[u8] = b"gent/recovery-observation/v1\0";
 
@@ -131,11 +131,7 @@ impl NodeIdentity {
             "observed state is from the future"
         );
         ensure!(
-            state
-                .state()
-                .nodes
-                .get(self.id())
-                .is_some_and(|n| n.signing_key == self.public_key()),
+            state.state().active_member_key(self.id()) == Some(self.public_key()),
             "observer is not a member of its reported state"
         );
         let observation = RecoveryObservationBody {
@@ -190,11 +186,7 @@ impl SignedRecoveryObservation {
             "observed genesis does not match the pinned cluster"
         );
         ensure!(
-            body.state
-                .state
-                .nodes
-                .get(&body.observer)
-                .is_some_and(|n| n.signing_key == body.observer_key),
+            body.state.state.active_member_key(&body.observer) == Some(body.observer_key),
             "observer is not a member of its reported state"
         );
         verify(
@@ -267,12 +259,7 @@ impl RecoveryReviewer {
         let checkpoint = report.verify(&self.baseline.challenge, now)?;
         let body = &report.observation;
         ensure!(
-            self.baseline
-                .state
-                .state
-                .nodes
-                .get(&body.observer)
-                .is_some_and(|n| n.signing_key == body.observer_key),
+            self.baseline.state.state.active_member_key(&body.observer) == Some(body.observer_key),
             "observer is not the node key pinned by the baseline; obtain a current trusted baseline"
         );
         ensure!(

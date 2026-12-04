@@ -202,9 +202,11 @@ pub(super) async fn serve(conn: &Connection, store: SharedStore) -> Result<()> {
                 s.check_board_grant_peer(endpoint, &preflight)
             })
             .await?;
+            admission::direct(store.clone(), endpoint, vec![board.publisher.clone()]).await?;
             send.write_all(&[1]).await?;
             let call: Call = serde_json::from_slice(&recv.read_to_end(FRAME).await?)?;
             call.validate()?;
+            admission::direct(store.clone(), endpoint, vec![board.publisher.clone()]).await?;
             let receipt = local(store.clone(), move |s| {
                 s.serve_board_grant(endpoint, board, call)
             })
@@ -287,6 +289,7 @@ pub(crate) async fn route(store: SharedStore, req: Request) -> Result<Value> {
         let (mut send, mut recv) = conn.open_bi().await?;
         // Do not send a bearer until the authenticated peer agrees it still
         // carries this publisher at this checkpoint. Recheck our view after that round trip.
+        admission::direct(store.clone(), endpoint, vec![wire.board.publisher.clone()]).await?;
         let header = serde_json::to_vec(&wire.board)?;
         ensure!(header.len() <= HEADER, "board grant header too large");
         send.write_all(&(header.len() as u16).to_be_bytes()).await?;
@@ -297,6 +300,7 @@ pub(crate) async fn route(store: SharedStore, req: Request) -> Result<Value> {
             .context("board carrier did not confirm its route")?;
         ensure!(ready == [1], "board carrier did not confirm its route");
         recheck().await?;
+        admission::direct(store.clone(), endpoint, vec![wire.board.publisher.clone()]).await?;
         let bytes = serde_json::to_vec(&wire.call)?;
         ensure!(bytes.len() <= FRAME, "board grant request too large");
         send.write_all(&bytes).await?;

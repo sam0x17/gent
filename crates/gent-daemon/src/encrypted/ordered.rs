@@ -96,6 +96,7 @@ impl<'a> OrderedEndpoint<'a> {
 
     pub fn create(&mut self, request: Uuid, peers: &[(&str, &[u8])], now: u64) -> Result<Packet> {
         self.inner.transact(now, |session| {
+            session.check_data_nodes(peers.iter().map(|(id, _)| *id))?;
             // A low-level proof group cannot be converted after it has emitted
             // unsequenced traffic. A genuine ordered retry already has its packet.
             let raw_exists: bool = session.db.query_row(
@@ -150,6 +151,7 @@ impl<'a> OrderedEndpoint<'a> {
         ensure!(packet.sequence() == 0, "expected stream origin");
         let roster = roster_hash(expected)?;
         self.inner.transact(now, |session| {
+            session.check_data_nodes(expected.iter().copied())?;
             ensure!(
                 writer != session.signer.id() && expected.contains(&writer),
                 "invalid stream writer"
@@ -399,6 +401,8 @@ fn checked_stream(session: &Session<'_>, group: &[u8], purpose: Purpose) -> Resu
     if purpose == Purpose::Configuration {
         configuration::authorize(session, group, &stream)?;
     } else {
+        // Includes cached ciphertext and receipts fetched before the next new send.
+        session.check_data_group(group)?;
         session
             .state
             .authorize_node(&stream.writer, &stream.key, session.now)?;

@@ -37,6 +37,10 @@ impl HelperPeer {
         self.channel.live()
     }
 
+    pub(crate) fn helper_node(&self) -> &str {
+        &self.channel.offer.helper_node
+    }
+
     pub(crate) fn endpoint(&self) -> EndpointId {
         self.channel.peer
     }

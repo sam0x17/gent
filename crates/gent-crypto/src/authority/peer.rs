@@ -5,6 +5,8 @@ use gent_protocol::configuration_log::{Commit, Head, Header};
 pub mod direct;
 #[cfg(feature = "invitation")]
 pub mod envelope;
+pub mod log;
+pub mod resume;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -67,7 +69,7 @@ impl Authority {
             state
                 .nodes
                 .values()
-                .any(|n| n.can_configure && n.hosted_by.is_none()),
+                .any(|n| n.may_configure() && n.hosted_by.is_none()),
             "cluster requires a native configuration administrator"
         );
         Ok(())
@@ -103,7 +105,7 @@ pub struct NodeSigner<'a> {
 impl<'a> NodeSigner<'a> {
     pub fn new(node: &'a NodeIdentity, header: Header) -> Result<Self> {
         ensure!(
-            header.valid() && header.origin == node.id(),
+            header.version == 1 && header.valid() && header.origin == node.id(),
             "wrong proposal identity"
         );
         Ok(Self {
@@ -136,7 +138,9 @@ impl ConfigurationSigner for NodeSigner<'_> {
             .get(self.node.id())
             .context("node unavailable")?;
         ensure!(
-            member.signing_key == self.node.public_key() && member.can_configure,
+            member.signing_key == self.node.public_key()
+                && member.can_configure
+                && previous.may_exchange_data(self.node.id()),
             "node cannot administer configuration"
         );
         ensure!(
@@ -157,7 +161,11 @@ impl ConfigurationSigner for NodeSigner<'_> {
             .sign(&signing_input(STATE_DOMAIN, &state, MAX_STATE_BYTES)?)
             .to_bytes()
             .to_vec();
-        let signed = SignedState { state, signature };
+        let signed = SignedState {
+            state,
+            signature,
+            resume_proof: None,
+        };
         // Check retirement continuity before any network publication.
         previous.verify_chain(std::slice::from_ref(&signed))?;
         Ok(signed)
@@ -190,7 +198,7 @@ impl VerifiedState {
             .get(node.id())
             .context("migration node unavailable")?;
         ensure!(
-            member.signing_key == node.public_key(),
+            self.may_exchange_data(node.id()) && member.signing_key == node.public_key(),
             "migration node key mismatch"
         );
         let mut state = self.renew(owner, now)?.state;
@@ -210,7 +218,11 @@ impl VerifiedState {
             .sign(&signing_input(STATE_DOMAIN, &state, MAX_STATE_BYTES)?)
             .to_bytes()
             .to_vec();
-        let signed = SignedState { state, signature };
+        let signed = SignedState {
+            state,
+            signature,
+            resume_proof: None,
+        };
         self.verify_chain(std::slice::from_ref(&signed))?;
         Ok(signed)
     }
@@ -228,6 +240,21 @@ impl VerifiedState {
             &commit.header.previous == head && head.sequence == self.checkpoint().revision,
             "configuration log rollback, gap, or fork"
         );
+        ensure!(
+            log::projection(&update.state)? == commit.suspension,
+            "transport projection differs from signed membership"
+        );
+        ensure!(commit.resume.is_none(), "resume requires its ordered delta");
+        if let Some(cert) = &commit.writer_certificate {
+            ensure!(
+                self.state()
+                    .nodes
+                    .get(&commit.header.origin)
+                    .is_some_and(|n| n.can_configure && n.signing_key == cert.key)
+                    && self.may_exchange_data(&commit.header.origin),
+                "certified writer is not active"
+            );
+        }
         let receipt = crate::configuration_log::verify(commit)?;
         let peer = update
             .state
@@ -264,9 +291,34 @@ pub(super) fn verify_step(previous: &VerifiedState, update: &SignedState) -> Res
                 .get(&peer.header.origin)
                 .context("peer signer is not enrolled")?;
             ensure!(
-                member.signing_key == peer.signer && (peer.migration || member.can_configure),
+                member.signing_key == peer.signer
+                    && previous.may_exchange_data(&peer.header.origin)
+                    && (peer.migration || member.can_configure),
                 "peer signer is not authorized by prior state"
             );
+            for id in
+                std::iter::once(&peer.header.origin).chain(peer.request.as_ref().map(|r| &r.origin))
+            {
+                if let (Some(before), Some(after)) =
+                    (previous.state().nodes.get(id), update.state.nodes.get(id))
+                {
+                    ensure!(
+                        before.suspended == after.suspended
+                            && (before.hosted_by == after.hosted_by
+                                || update.state.data_revision_floor(id).is_some()),
+                        "nodes cannot suspend or resume themselves"
+                    );
+                }
+            }
+            if let Some(request) = &peer.request
+                && request.rejection.is_none()
+            {
+                ensure!(
+                    !previous.state().nodes.contains_key(&request.origin)
+                        || previous.may_exchange_data(&request.origin),
+                    "suspended configuration request origin"
+                );
+            }
             if peer.migration {
                 let mut expected = previous.state().clone();
                 expected.version = 3;

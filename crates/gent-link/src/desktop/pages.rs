@@ -259,7 +259,7 @@ impl Pages {
                 let nodes = owner(home, OwnerOp::Nodes).await?;
                 let members = nodes.as_array().context("invalid cluster node directory")?;
                 Ok(
-                    json!({"rows":chats(owner(home, OwnerOp::Agents).await?, members)?, "actions":super::admin::directory_actions(true)}),
+                    json!({"rows":chats(owner(home, OwnerOp::Agents).await?, members)?, "actions":super::admin::chat_actions()}),
                 )
             }
             Request::Settings => Ok(json!({"values":settings(home)?})),

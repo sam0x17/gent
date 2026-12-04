@@ -50,10 +50,11 @@ impl StoreSession<'_> {
     fn directory_tree(&self, carrier: &str) -> Result<tree::Tree> {
         let mut chats = Vec::new();
         for chat in self.all_agents()? {
-            if !self
-                .state
-                .transport_host(&chat.node_id)
-                .is_ok_and(|host| host == carrier)
+            if !self.state.may_exchange_data(&chat.node_id)
+                || !self
+                    .state
+                    .transport_host(&chat.node_id)
+                    .is_ok_and(|host| host == carrier)
             {
                 continue;
             }
@@ -291,7 +292,8 @@ impl StoreSession<'_> {
         }
         let mut queued = 0;
         for (peer, key) in peers {
-            if self.wire_version(&peer)? != 3
+            if !self.state.may_exchange_data(&peer)
+                || self.wire_version(&peer)? != 3
                 || !self
                     .state
                     .transport_host(&peer)
@@ -369,13 +371,14 @@ impl Store {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let state = self.identity.state(&tx)?;
         let timestamp = now();
-        if state
-            .authorize_node(
-                self.identity.node.id(),
-                &self.identity.node.public_key(),
-                timestamp as u64,
-            )
-            .is_err()
+        if !state.may_exchange_data(self.identity.node.id())
+            || state
+                .authorize_node(
+                    self.identity.node.id(),
+                    &self.identity.node.public_key(),
+                    timestamp as u64,
+                )
+                .is_err()
         {
             tx.commit()?;
             return Ok(false);

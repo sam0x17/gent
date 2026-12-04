@@ -5,8 +5,15 @@
   const tabs = new Map(), reads = new Set(), reread = new Set();
   let current = "dashboard", visible = false, lastStatus, enrolled, statusOp = null, queuedAction = null;
   let lastStatusRead = null, statusQueued = false, statsOp = null, liveQueued = false;
-  const nodes = directory("nodes", [["name","Node"],["state","Status"],["role","Role"],["directory","Directory"],["route","Last transport"],["host","Hosted by"],["id","Node ID"]]);
+  const nodes = directory("nodes", [["name","Node"],["state","Status"],["messaging","Signed messaging"],["role","Role"],["directory","Directory"],["route","Last transport"],["host","Hosted by"],["id","Node ID"]]);
   const chats = directory("chats", [["name","Chat"],["node","Node"],["provider","Provider"],["state","Registration"],["id","Chat ID"]]);
+  let blockedNode, inventory;
+  function showNodes(reply) {
+    inventory=reply;
+    const blocked=blockedNode && reply.rows?.some(row => row.state==="local" && row.id===blockedNode);
+    if (blocked && byId("dialog").dataset.page==="nodes") closeDialog();
+    nodes(blocked ? {...reply,actions:[]} : reply);
+  }
 
   for (const [i,title] of names.entries()) {
     const id=title.toLowerCase(), tab=button(title,() => select(id));
@@ -43,6 +50,7 @@
       reads.delete(page);
       reread.delete(page);
       if (page==="permissions") permissions({error:"Could not load cluster permissions."});
+      if (page==="node_suspension_status") notice("relay-messaging","Relay messaging unavailable.",true);
     });
   }
   function service(action="refresh") {
@@ -75,7 +83,7 @@
     if (!visible) return;
     switch (current) {
       case "dashboard": if (live) dashboards?.refresh?.(); break;
-      case "status": service(); read("cluster"); break;
+      case "status": service(); read("cluster"); read("node_suspension_status"); break;
       case "triggers": window.gentTriggers.load(); break;
       case "settings": settings.load(); break;
       case "stats": loadStats(live); break;
@@ -114,7 +122,7 @@
       byId("daemon-state").dataset.running=String(!!m.running);
       for (const [element,key] of [["sync","sync"],["queue","queue"],["chat-count","chats"]]) byId(element).textContent=m[key] ?? "—";
       byId("connection").textContent=m.connection || ""; byId("connection").hidden=!m.connection;
-      if (m.nodes || m.error) nodes(m.nodes || {rows:[],actions:[]});
+      if (m.nodes || m.error) showNodes(m.nodes || {rows:[],actions:[]});
     }
     daemonButtons();
     if (action && visible && current==="status" && (action==="start" ? m.can_start : m.can_stop)) {
@@ -200,6 +208,7 @@
       completed(m);
       if (!m.error) {
         if (m.page==="nodes" || m.page==="cluster") service();
+        if (m.page==="nodes" && visible && current==="status") read("node_suspension_status",true);
         if (m.page!=="nodes") read(m.page, true);
       }
       return;
@@ -212,7 +221,14 @@
         byId("account-detail").textContent=m.detail || ""; setActions("cluster",m.actions);
         readNotice("cluster-notice", m.error);
         break;
-      case "nodes": nodes(m); break;
+      case "nodes": showNodes(m); break;
+      case "node_suspension_status":
+        notice("relay-messaging",m.detail ? "This node’s relay messaging · "+m.detail : "");
+        if (typeof m.data_allowed==="boolean" && m.node_id) {
+          blockedNode=m.data_allowed ? undefined : m.node_id;
+          if (inventory) showNodes(inventory);
+        }
+        break;
       case "chats": chats(m); break;
       case "triggers": window.gentTriggers.receive(m); break;
       case "settings": settings.receive(m); break;

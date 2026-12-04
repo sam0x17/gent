@@ -34,10 +34,13 @@ pub(crate) fn find_member<'a>(directory: &'a Value, selector: &str) -> Result<Op
 }
 
 pub(crate) fn resolve_id<'a>(directory: &'a Value, selector: &str) -> Result<&'a str> {
-    find_member(directory, selector)?
-        .context("unknown node; run gent nodes to see enrolled nodes")?["id"]
+    selected_member(directory, selector)?["id"]
         .as_str()
         .context("missing node ID")
+}
+
+fn selected_member<'a>(directory: &'a Value, selector: &str) -> Result<&'a Value> {
+    find_member(directory, selector)?.context("unknown node; run gent nodes to see enrolled nodes")
 }
 
 /// Submit a rename by signed member ID. An identical retry uses the same request UUID.
@@ -56,6 +59,95 @@ pub(crate) async fn rename(
         },
     )
     .await
+}
+
+pub(crate) async fn set_suspended_by_selector(
+    home: &Path,
+    request_id: &str,
+    selector: &str,
+    suspended: bool,
+) -> Result<Value> {
+    let nodes = owner(home, OwnerOp::Nodes).await?;
+    let target = selected_member(&nodes, selector)?;
+    ensure!(
+        target["status"] != "local",
+        "cannot suspend or resume this node from itself; run the command on another active member"
+    );
+    set_suspended(
+        home,
+        request_id,
+        target["id"].as_str().context("missing node ID")?,
+        suspended,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn set_suspended(
+    home: &Path,
+    request_id: &str,
+    node_id: &str,
+    suspended: bool,
+    at_revision: Option<u64>,
+) -> Result<Value> {
+    crate::configure(
+        home,
+        request_id,
+        ConfigurationEdit::SetNodeSuspended {
+            node_id: node_id.into(),
+            suspended,
+            at_revision,
+        },
+    )
+    .await
+}
+
+/// Older daemons do not report suspension. A hosted node can also lose
+/// messaging through its carrier while its own suspension flag is clear.
+pub(crate) fn messaging_status(suspended: Option<bool>, enabled: Option<bool>) -> &'static str {
+    match (suspended, enabled) {
+        (Some(true), _) => "Suspended",
+        (Some(false), Some(false)) => "Host suspended",
+        (Some(false), _) => "Enabled",
+        (None, _) => "Unknown",
+    }
+}
+
+pub(crate) async fn relay_suspension(home: &Path) -> Value {
+    match owner(home, OwnerOp::NodeSuspensionStatus).await {
+        Ok(value) => value,
+        Err(error) if error.to_string() == "invalid request" => {
+            json!({"error":"update the local daemon to check relay messaging"})
+        }
+        Err(error) => json!({"error":error.to_string()}),
+    }
+}
+
+pub(crate) fn relay_messaging(report: &Value) -> String {
+    match (
+        report["suspended"].as_bool(),
+        report["data_allowed"].as_bool(),
+        report["sequence"].as_u64(),
+    ) {
+        (Some(suspended), Some(allowed), Some(sequence)) => {
+            format!(
+                "{} at sequence {sequence}",
+                messaging_status(Some(suspended), Some(allowed))
+            )
+        }
+        _ => format!(
+            "Unavailable ({})",
+            report["error"].as_str().unwrap_or("invalid relay status")
+        ),
+    }
+}
+
+pub(crate) async fn cluster_status(home: &Path) -> Result<Value> {
+    let mut status = owner(home, OwnerOp::Status).await?;
+    if status["cluster"]["local_only"] == false {
+        status["relay_suspension"] = relay_suspension(home).await;
+    }
+    Ok(status)
 }
 
 /// Give newly requested probes time to return. Cached inventory reads used by

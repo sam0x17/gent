@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub(super) mod pending;
 pub(super) mod routing;
 pub(super) mod storage;
+pub(in crate::store) mod suspension;
 #[cfg(test)]
 mod tests;
 
@@ -30,7 +31,8 @@ fn validate(edit: &ConfigurationEdit) -> Result<()> {
             );
         }
         ConfigurationEdit::RemoveNode { node_id }
-        | ConfigurationEdit::DelegateNode { node_id, .. } => {
+        | ConfigurationEdit::DelegateNode { node_id, .. }
+        | ConfigurationEdit::SetNodeSuspended { node_id, .. } => {
             ensure!(
                 gent_protocol::configuration_log::valid_id(node_id),
                 "invalid node identity"
@@ -224,7 +226,7 @@ impl StoreSession<'_> {
                 .state()
                 .nodes
                 .iter()
-                .find(|(_, n)| n.can_configure && n.hosted_by.is_none())
+                .find(|(_, n)| n.may_configure() && n.hosted_by.is_none())
                 .map(|(id, _)| id.clone())
                 .context("no configuration administrator");
         }
@@ -279,7 +281,7 @@ impl StoreSession<'_> {
     pub(super) fn submit_configuration(
         &mut self,
         id: &str,
-        edit: ConfigurationEdit,
+        mut edit: ConfigurationEdit,
     ) -> Result<Value> {
         let request = Uuid::parse_str(id).context("configuration request_id must be a UUID")?;
         ensure!(
@@ -287,6 +289,7 @@ impl StoreSession<'_> {
             "invalid configuration request_id"
         );
         let origin = self.identity.node.id().to_owned();
+        suspension::pin(self.db, &self.state, &origin, id, &mut edit)?;
         let previous: Option<String> = self
             .db
             .query_row(
@@ -303,6 +306,7 @@ impl StoreSession<'_> {
             pending::retain(self.db, &origin, id, &edit)?;
             return self.configuration_status(id);
         }
+        self.authorize_suspension(&origin, &edit)?;
         self.require_edit_plan(&edit)?;
         validate(&edit)?;
         if let Some((administrator, request_id)) = administration::edit_identity(&edit) {
@@ -320,15 +324,16 @@ impl StoreSession<'_> {
                 "cannot change active identities while daemon runs"
             );
         }
-        if self.state.state().peer.is_some() && self.identity.can_administer(&self.state) {
-            ensure!(
-                self.state
-                    .state()
-                    .nodes
-                    .get(&origin)
-                    .is_some_and(|n| n.can_configure),
-                "this node cannot administer configuration"
-            );
+        if self.state.state().peer.is_some()
+            && (self.identity.can_administer(&self.state)
+                || matches!(
+                    &edit,
+                    ConfigurationEdit::SetNodeSuspended {
+                        suspended: false,
+                        ..
+                    }
+                ))
+        {
             storage::insert(
                 self.db,
                 &origin,
@@ -360,7 +365,7 @@ impl StoreSession<'_> {
             }
         } else {
             ensure!(
-                administration::edit_identity(&edit).is_some()
+                suspension::delegatable(&edit)
                     || self.identity.has_configuration_grant(&self.state),
                 "node lacks configuration-management grant; grant it on the owner node"
             );
@@ -399,14 +404,11 @@ impl StoreSession<'_> {
         owner: &dyn gent_crypto::peer::ConfigurationSigner,
     ) -> Result<SignedState> {
         validate(edit)?;
-        if origin != self.identity.node.id() && administration::edit_identity(edit).is_none() {
+        self.authorize_suspension(origin, edit)?;
+        if origin != self.identity.node.id() {
             self.state.require_fresh(self.timestamp as u64)?;
             ensure!(
-                self.state
-                    .state()
-                    .nodes
-                    .get(origin)
-                    .is_some_and(|n| n.can_configure),
+                suspension::delegatable(edit) || self.state.state().nodes[origin].may_configure(),
                 "configuration-management grant is absent or revoked"
             );
         }
@@ -448,6 +450,11 @@ impl StoreSession<'_> {
                 );
                 self.state.revoke_node(owner, node_id, timestamp)
             }
+            ConfigurationEdit::SetNodeSuspended {
+                node_id, suspended, ..
+            } => self
+                .state
+                .set_node_suspended(owner, node_id, *suspended, timestamp),
             ConfigurationEdit::DelegateNode { node_id, allow } => self
                 .state
                 .delegate_configuration(owner, node_id, *allow, timestamp),
@@ -715,7 +722,9 @@ impl StoreSession<'_> {
             // recording a terminal rejection; the same request must survive it.
             // Already committed decisions can still return their exact result.
             self.identity.signing_owner(self.db)?;
-            let result = match self.revision_for_edit(origin, &edit) {
+            let revision = suspension::check_pending(self.db, origin, &id)
+                .and_then(|()| self.revision_for_edit(origin, &edit));
+            let result = match revision {
                 Ok(update) => {
                     // Storage failures propagate and roll back the entire import,
                     // including authority, result, and outgoing response.
@@ -924,6 +933,9 @@ impl StoreSession<'_> {
             }
         }
         storage::describe(&edit, compact, &mut status)?;
+        if status["state"] == "queued" && status["suspended"] == false && origin != writer {
+            status["waiting_for"] = "An active configuration administrator must be online to submit this resume request to the ordering service. No further approval is required.".into();
+        }
         Ok(status)
     }
     pub(super) fn configuration_requests(&self) -> Result<Value> {

@@ -266,14 +266,20 @@ impl Direct {
         let pin = link.pin.clone();
         let g = group.to_vec();
         let direct = selected_ip(&link.conn);
-        tokio::time::timeout_at(
+        let endpoint = link.conn.remote_id();
+        let peer = tokio::time::timeout_at(
             deadline,
             local(store.clone(), move |s| {
                 let peer = s.session_peer(&g, true)?;
                 if let Some(pin) = pin {
                     authorize_session_path(s, &pin, &peer, direct)?;
+                } else {
+                    ensure!(
+                        s.direct_binding(endpoint, false)?.0 == peer,
+                        "direct peer changed"
+                    );
                 }
-                Ok(())
+                Ok(peer)
             }),
         )
         .await
@@ -282,6 +288,10 @@ impl Direct {
         let lane = link.reserve()?;
         let before = path::Frames::read(&link.conn);
         let operation = async {
+            let participants = std::iter::once(peer)
+                .chain(link.helper_id.iter().cloned())
+                .collect();
+            admission::direct(store.clone(), endpoint, participants).await?;
             if link.conn.alpn() == legacy::ALPN {
                 let receipt = legacy::request(&link.conn, group, &pending.batch).await?;
                 let sent = pending.batch.packets().iter().map(Vec::len).sum::<usize>();

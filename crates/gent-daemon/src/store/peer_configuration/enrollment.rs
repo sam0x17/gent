@@ -11,13 +11,38 @@ pub(crate) fn install_checkpoint(
     let receipt = crypto::verify(commit)?;
     let opened = envelope::decrypt(node, commit)?;
     ensure!(
-        opened.state.encode()? == state.signed().encode()?
-            && receipt.head.sequence == state.checkpoint().revision,
-        "pairing configuration checkpoint mismatch"
+        receipt.head.sequence == state.resume_base_revision(),
+        "pairing configuration envelope revision mismatch"
     );
+    let baseline = opened.state.verified_checkpoint(state.anchor())?;
+    let mut verified = VerifiedState::restore(state.anchor().clone(), baseline, opened.state)?;
     schema(db)?;
     let tx = db.unchecked_transaction()?;
     let capability = opened.capability.as_ref().map(WriteCapability::secret);
+    resume::replace_certificate(&tx, opened.writer_certificate.as_ref())?;
+    let mut head = receipt.head.clone();
+    for delta in state.resume_records() {
+        head = verified.apply_resume_commit(delta, &head)?;
+        let receipt = crypto::verify(delta)?;
+        ensure!(
+            receipt.head == head,
+            "configuration resume receipt mismatch"
+        );
+        tx.execute(
+            "INSERT INTO peer_configuration_history VALUES(?1,?2,?3)",
+            params![
+                head.sequence,
+                serde_json::to_vec(&receipt)?,
+                serde_json::to_vec(delta)?
+            ],
+        )?;
+    }
+    ensure!(
+        head.sequence == state.checkpoint().revision
+            && verified.checkpoint() == state.checkpoint()
+            && verified.signed().encode()? == state.signed().encode()?,
+        "pairing configuration checkpoint mismatch"
+    );
     let bootstrap = Bootstrap {
         cluster: receipt.cluster.clone(),
         head: commit.header.previous.clone(),
@@ -26,7 +51,7 @@ pub(crate) fn install_checkpoint(
         "INSERT INTO peer_configuration VALUES(1,?1,?2,?3,NULL,1)",
         params![
             serde_json::to_vec(&bootstrap)?,
-            serde_json::to_vec(&receipt.head)?,
+            serde_json::to_vec(&head)?,
             capability.as_ref().map(|k| k.as_slice())
         ],
     )?;

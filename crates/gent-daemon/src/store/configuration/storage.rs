@@ -36,6 +36,11 @@ enum Summary {
         node_id: String,
         allow: bool,
     },
+    SetNodeSuspended {
+        node_id: String,
+        suspended: bool,
+        at_revision: Option<u64>,
+    },
     HostNode {
         node_id: String,
         parent: String,
@@ -110,6 +115,15 @@ impl From<&ConfigurationEdit> for Summary {
             ConfigurationEdit::DelegateNode { node_id, allow } => Self::DelegateNode {
                 node_id: node_id.clone(),
                 allow: *allow,
+            },
+            ConfigurationEdit::SetNodeSuspended {
+                node_id,
+                suspended,
+                at_revision,
+            } => Self::SetNodeSuspended {
+                node_id: node_id.clone(),
+                suspended: *suspended,
+                at_revision: *at_revision,
             },
             ConfigurationEdit::HostNode { node_id, parent } => Self::HostNode {
                 node_id: node_id.clone(),
@@ -201,6 +215,11 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     }
     tx.execute_batch(
         "CREATE INDEX IF NOT EXISTS configuration_edits_format ON configuration_edits(compact)",
+    )?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS suspended_configuration_requests(
+        origin TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(origin,id),
+        FOREIGN KEY(origin,id) REFERENCES configuration_edits(origin,id) ON DELETE CASCADE)",
     )?;
     pending::schema(&tx, 0)?;
     super::routing::schema(&tx, 0)?;
@@ -351,6 +370,15 @@ pub(super) fn describe(body: &[u8], compact: bool, status: &mut Value) -> Result
     };
     match summary {
         Summary::SetReleaseChannel { channel } => status["channel"] = json!(channel),
+        Summary::SetNodeSuspended {
+            node_id,
+            suspended,
+            at_revision,
+        } => {
+            status["node_id"] = node_id.into();
+            status["suspended"] = suspended.into();
+            status["at_revision"] = at_revision.into();
+        }
         Summary::RenameMember { node_id, name } => {
             status["node_id"] = node_id.into();
             status["name"] = name.into();

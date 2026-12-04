@@ -1,10 +1,9 @@
-use super::*;
+use super::{rpc_fixture::call as socket_call, *};
 use crate::sync::direct::{
     Direct,
     session::{self, Prepared},
 };
 use std::sync::Mutex;
-use tokio::{net::UnixListener, sync::Semaphore};
 
 #[tokio::test]
 async fn direct_file_download_resumes_missing_chunks_and_obeys_current_access() {
@@ -666,28 +665,6 @@ async fn remote_dashboard_html_requires_current_owner_peer_revision_and_file() -
     Ok(())
 }
 
-async fn socket_call(home: &Path, store: Arc<Mutex<Store>>, request: Request) -> Result<Value> {
-    let listener = UnixListener::bind(home.join("daemon.sock"))?;
-    let serve = async {
-        let (stream, _) = listener.accept().await?;
-        let slots = Arc::new(Semaphore::new(1));
-        let permit = slots.clone().acquire_owned().await?;
-        crate::serve(
-            stream,
-            store,
-            slots.clone(),
-            permit,
-            Arc::new(Value::Null),
-            slots,
-        )
-        .await
-    };
-    let (served, reply) = tokio::join!(serve, crate::request(home, request));
-    std::fs::remove_file(home.join("daemon.sock"))?;
-    served?;
-    reply
-}
-
 async fn connect(stores: &[Arc<Mutex<Store>>; 2]) -> Result<[Arc<Direct>; 2]> {
     let health = stores
         .each_ref()
@@ -709,3 +686,121 @@ mod board_grant_tests;
 
 #[path = "direct_trigger_tests.rs"]
 mod direct_trigger_tests;
+
+#[tokio::test]
+async fn stale_direct_receiver_rechecks_authority_for_the_same_authenticated_endpoint() -> Result<()>
+{
+    let mut pair = Pair::new().await;
+    super::directory_push_tests::negotiate(&mut pair);
+    let endpoint = iroh::SecretKey::generate().public();
+    pair.stores[0].advertise_direct(
+        iroh::EndpointAddr::new(endpoint).with_ip_addr("127.0.0.1:49152".parse()?),
+    )?;
+    pair.pump();
+    pair.stores[1].direct_allowed(endpoint)?;
+    let group = pair.group();
+    let base = pair.stores[1].transport_receipt(&group, false)?;
+    pair.stores[0].transport_confirm(&group, false, Some(&base))?;
+    pair.send(vec![])?;
+    let sender_id = pair.stores[0].local_node_id().to_owned();
+    let [sender, mut receiver] = pair.stores;
+    let revision = receiver.watch_revision()?;
+    let (authority, requests) = crate::sync::test_http::service(vec![
+        (403, vec![], ""),
+        (409, vec![], ""),
+        (204, vec![], ""),
+        (0, vec![], ""),
+    ])
+    .await;
+    receiver.transport_relay = Some(authority);
+    let next = receiver.data_next(&group)?;
+    let receiver = Arc::new(Mutex::new(receiver));
+    let wake = sender.sync_wakeup.clone();
+    let target_group = group.clone();
+    let result = session::push(
+        Arc::new(Mutex::new(sender)),
+        &group,
+        &mut Prepared::new(wake),
+        |batch| async move {
+            for _ in 0..4 {
+                let peer = session::Peer::ObservedEndpoint(
+                    endpoint,
+                    crate::sync::health::TransportPath::DirectQuic,
+                );
+                assert!(
+                    session::accept(receiver.clone(), peer, &batch)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(receiver.lock().unwrap().data_next(&target_group)?, next);
+            }
+            anyhow::bail!("no receiver receipt")
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    let calls = tokio::time::timeout(std::time::Duration::from_secs(3), requests).await??;
+    assert_eq!(calls.len(), 4);
+    for (head, bytes) in calls {
+        assert!(head.starts_with("GET /v1/configuration/admission "));
+        assert!(head.contains(&format!("x-gent-revision: {revision}\r\n")));
+        assert!(head.contains(&format!("x-gent-peers: {sender_id}\r\n")));
+        assert!(bytes.is_empty());
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn legacy_configuration_streams_recover_while_signed_data_is_suspended() -> Result<()> {
+    let pair = Pair::new().await;
+    let [owner, replica] = pair.stores;
+    let suspended = owner.identity.state(&owner.db)?.set_node_suspended(
+        &*owner.identity.signing_owner(&owner.db)?,
+        replica.local_node_id(),
+        true,
+        now() as u64,
+    )?;
+    owner.identity.apply(&owner.db, suspended.clone())?;
+    replica.identity.apply(&replica.db, suspended)?;
+    for s in [&owner, &replica] {
+        let streams = s.sync_streams()?;
+        assert!(!streams.is_empty());
+        for stream in streams {
+            assert!(stream.configuration);
+            s.stream_scope(&stream)?;
+        }
+    }
+    assert!(
+        owner
+            .transport_scope(&[replica.local_node_id().to_owned()])
+            .is_err()
+    );
+    assert!(replica.watch_revision().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn migration_requires_a_bound_relay_for_every_data_scope() -> Result<()> {
+    let pair = Pair::new().await;
+    let owner = config::read_private(&pair.homes[0].path().join("owner.key"))?;
+    let [mut carrier, replica] = pair.stores;
+    let peers = [replica.local_node_id().to_string()];
+    assert!(carrier.transport_relay.is_none());
+    carrier.transport_scope(&[])?;
+    carrier.transport_scope(&peers)?;
+
+    carrier.prepare_configuration_log(&owner)?;
+    let migration = carrier.configuration_log_migration()?.unwrap();
+    carrier.accept_configuration_commit(&migration)?;
+    let (shared, _) = crate::sync::test_http::server(vec![]).await;
+    for relay in [None, Some(shared)] {
+        carrier.transport_relay = relay;
+        for participants in [&[][..], &peers[..]] {
+            let error = carrier.transport_scope(participants).err().unwrap();
+            assert!(error.to_string().contains("node-bound service relay"));
+        }
+        assert!(carrier.sync_streams()?.iter().all(|s| !s.configuration));
+        assert!(carrier.configuration_log_head()?.is_some());
+    }
+    Ok(())
+}

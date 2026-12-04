@@ -363,6 +363,48 @@ fn ordering_storage_failures_roll_back_mls_and_stream_checkpoints() {
 }
 
 #[test]
+fn suspended_participant_cannot_exchange_packets_on_an_existing_stream() {
+    let w = World::new();
+    let origin = w.stream(0, &[1]);
+    let unaffected = w.stream(0, &[2]);
+    let group = origin.group();
+    let queued = w
+        .endpoint(0)
+        .send(group, Uuid::new_v4(), b"before", w.now)
+        .unwrap();
+    let suspended = w
+        .state
+        .set_node_suspended(&w.owner, w.nodes[1].id(), true, w.now)
+        .unwrap();
+    for index in 0..3 {
+        w.endpoint(index)
+            .apply_authority(std::slice::from_ref(&suspended))
+            .unwrap();
+    }
+    assert!(w.endpoint(0).outbox(group, Some(0), 1, w.now).is_err());
+    assert!(
+        w.endpoint(0)
+            .send(group, Uuid::new_v4(), b"blocked", w.now)
+            .is_err()
+    );
+    assert!(w.endpoint(1).stage(&queued, w.now).is_err());
+    assert!(w.endpoint(1).receipt(group, w.now).is_err());
+    assert!(w.endpoint(1).inbox(group, 0, 1).unwrap().is_empty());
+    let packet = w
+        .endpoint(0)
+        .send(unaffected.group(), Uuid::new_v4(), b"still active", w.now)
+        .unwrap();
+    w.endpoint(2).stage(&packet, w.now).unwrap();
+    assert_eq!(
+        w.endpoint(2)
+            .drain(unaffected.group(), 1, w.now)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn backlog_can_reach_a_removal_commit_without_reviving_revoked_nodes() {
     let w = World::new();
     let origin = w.stream(0, &[1, 2]);

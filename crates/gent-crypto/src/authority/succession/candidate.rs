@@ -63,12 +63,10 @@ impl SignedOwnerCandidate {
             proposal.issued_at >= state.state().issued_at,
             "candidate predates its state"
         );
+        let member = state.authorize_node(&proposal.node.id, &proposal.node.signing_key, now)?;
         ensure!(
-            state
-                .authorize_node(&proposal.node.id, &proposal.node.signing_key, now)?
-                .hosted_by
-                .is_none(),
-            "owner candidate must be a native node"
+            member.hosted_by.is_none() && !member.suspended,
+            "owner candidate must be an active native node"
         );
         public_key(&proposal.owner_key)?;
         ensure!(

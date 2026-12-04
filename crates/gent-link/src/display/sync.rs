@@ -198,8 +198,12 @@ mod tests {
             "sequence":7,"observed_at":20
         }});
         nodes[1]["transport"] = transfer.clone();
+        nodes[1]["suspended"] = true.into();
         let list = super::super::render(View::Nodes, &nodes).unwrap();
         assert!(list.contains("QUIC via helper helper-id signed receipt (via carrier)"));
+        assert!(list.contains("MESSAGING"));
+        assert!(list.contains("Suspended"));
+        assert!(list.contains("Unknown"));
         let mut text = String::new();
         render(&mut text, &json!({"peer_transports":[transfer]})).unwrap();
         assert!(text.contains("QUIC via helper helper-id signed receipt"));

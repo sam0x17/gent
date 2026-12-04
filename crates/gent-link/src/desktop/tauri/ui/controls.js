@@ -1,7 +1,10 @@
 window.gentUI = (() => {
   const {byId,el,notice,readNotice,request,button} = window.gentUI;
   const dialog = byId("dialog"), body = byId("dialog-body"), footer = byId("dialog-buttons");
-  function closeDialog() { if (dialog.open) dialog.close(); }
+  function closeDialog() {
+    if (dialog.open) dialog.close();
+    delete dialog.dataset.page;
+  }
   dialog.addEventListener("close", () => {
     if (dialog.open) return;
     body.replaceChildren();
@@ -71,6 +74,7 @@ window.gentUI = (() => {
     const action = {...spec.values, kind:spec.kind};
     if (row) action.id = row.id;
     if (spec.kind === "rename_chat") action.expected_generation = row.generation;
+    if (spec.kind === "suspend_node" || spec.kind === "resume_node") action.at_revision = row.revision;
     const run = values => {
       managing = page; updateActions();
       notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
@@ -85,6 +89,7 @@ window.gentUI = (() => {
     const title = spec.title.replace(/…$/, "");
     present(title, fields, spec.submit || title, run,
       [row && [row.name, row.node, row.id].filter(Boolean).join("\n"), spec.confirm || spec.hint], !!spec.confirm);
+    dialog.dataset.page = page;
   }
   const bars = new Map();
   function setActions(page, specs = []) {

@@ -310,6 +310,7 @@ pub(crate) struct Transfer {
     pub id: String,
     pub manifest: Manifest,
     pub upload: bool,
+    pub participants: [String; 2],
     pub missing: Vec<u32>,
     pub peer: String,
 }
@@ -350,6 +351,7 @@ impl StoreSession<'_> {
                     &sender.node_id
                 })?
                 .to_owned(),
+            participants: [sender.node_id, recipient.node_id],
             manifest: self.file_manifest(id)?,
             upload,
             missing: if upload {

@@ -327,3 +327,116 @@ async fn owner_stream_credentials_and_failed_commits_cannot_leave_partial_approv
         1
     );
 }
+
+#[tokio::test]
+async fn restricted_operator_resumes_independently_without_the_peer_writer() {
+    let mut pair = Pair::new().await;
+    let origin = pair.stores[1].identity.node.id().to_owned();
+    let target = gent_crypto::NodeIdentity::generate().unwrap();
+    let writer = pair.stores[0].identity.node.id().to_owned();
+    let state = pair.stores[0].identity.state(&pair.stores[0].db).unwrap();
+    let request = target
+        .request_enrollment(state.anchor(), state.checkpoint(), "third", now() as u64)
+        .unwrap();
+    let id = || Uuid::new_v4().to_string();
+    let edit = |node: &str, suspended| ConfigurationEdit::SetNodeSuspended {
+        node_id: node.into(),
+        suspended,
+        at_revision: None,
+    };
+    configure(
+        &mut pair,
+        0,
+        &id(),
+        ConfigurationEdit::EnrollNode {
+            request: STANDARD.encode(request.encode().unwrap()),
+            can_configure: false,
+            invitation: None,
+        },
+    )
+    .unwrap();
+    configure(
+        &mut pair,
+        0,
+        &id(),
+        ConfigurationEdit::DelegateNode {
+            node_id: origin.clone(),
+            allow: false,
+        },
+    )
+    .unwrap();
+    assert!(
+        configure(&mut pair, 0, &id(), edit(&writer, true))
+            .unwrap_err()
+            .to_string()
+            .contains("gent cluster upgrade")
+    );
+    pair.pump();
+    let credential = credential(&pair, 0);
+    pair.stores[0]
+        .prepare_configuration_log(&credential)
+        .unwrap();
+    let record = pair.stores[0]
+        .configuration_log_migration()
+        .unwrap()
+        .unwrap();
+    for store in &mut pair.stores {
+        store.accept_configuration_commit(&record).unwrap();
+    }
+    let self_edit = id();
+    let checkpoint = pair.stores[0].configuration_log_head().unwrap();
+    assert!(configure(&mut pair, 0, &self_edit, edit(&writer, true)).is_err());
+    assert_eq!(pair.stores[0].configuration_log_head().unwrap(), checkpoint);
+    assert!(
+        !pair.stores[0]
+            .db
+            .prepare("SELECT 1 FROM configuration_edits WHERE id=?1")
+            .unwrap()
+            .exists([&self_edit])
+            .unwrap()
+    );
+    // The target has never connected and supplies no protocol proof.
+    assert!(
+        configure(&mut pair, 0, &id(), edit(target.id(), true))
+            .unwrap_err()
+            .to_string()
+            .contains("confirm suspension support")
+    );
+    super::super::directory_push_tests::negotiate(&mut pair);
+    let pause = id();
+    configure(&mut pair, 0, &pause, edit(target.id(), true)).unwrap();
+    {
+        let record = pair.stores[0]
+            .prepare_configuration_proposal(&pause)
+            .unwrap();
+        for store in &mut pair.stores {
+            store.accept_configuration_commit(&record).unwrap();
+        }
+    }
+    pair.pump();
+    assert!(configure(&mut pair, 1, &id(), ConfigurationEdit::Renew).is_err());
+    assert!(configure(&mut pair, 1, &id(), edit(&writer, true)).is_err());
+    let resume = id();
+    let queued = configure(&mut pair, 1, &resume, edit(target.id(), false)).unwrap();
+    assert_eq!(queued["state"], "queued");
+    pair.reopen(1);
+    assert_eq!(
+        configure(&mut pair, 1, &resume, edit(target.id(), false)).unwrap(),
+        queued
+    );
+    // The restricted node submits its own signed delta without a data route
+    // to any administrator. Only the ordering service finalizes this request.
+    let record = pair.stores[1]
+        .prepare_configuration_proposal(&resume)
+        .unwrap();
+    assert_eq!(record.header.origin, origin);
+    assert_eq!(record.resume.as_ref().unwrap().target, target.id());
+    pair.stores[1].accept_configuration_commit(&record).unwrap();
+    pair.reopen(1);
+    let retry = configure(&mut pair, 1, &resume, edit(target.id(), false)).unwrap();
+    assert_eq!(retry["state"], "applied");
+    let state = pair.stores[1].identity.state(&pair.stores[1].db).unwrap();
+    assert!(!state.state().nodes[target.id()].suspended);
+    assert!(!state.state().nodes[target.id()].may_configure());
+    assert!(!state.state().nodes[&origin].may_configure());
+}

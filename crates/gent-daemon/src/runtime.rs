@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 const MAGIC: &[u8; 8] = b"GENTKEY1";
 const PEER_MAGIC: &[u8; 8] = b"GENTKEY3";
-const MAX_KEY_FILE: usize = gent_crypto::MAX_STATE_BYTES + 4096;
+const MAX_KEY_FILE: usize = gent_crypto::MAX_SIGNED_STATE_BYTES + 4096;
 pub(crate) const KEY_FILE: &str = "identity.key";
 
 #[derive(Serialize, Deserialize)]
@@ -200,7 +200,10 @@ impl Identity {
     }
 
     pub fn is_current_owner(&self, state: &VerifiedState) -> bool {
-        if state.state().peer.is_some() {
+        if state.state().peer.is_some()
+            || (state.state().nodes.contains_key(self.node.id())
+                && !state.may_exchange_data(self.node.id()))
+        {
             return false;
         }
         if let Some(successor) = state
@@ -252,6 +255,7 @@ impl Identity {
             .nodes
             .get(self.node.id())
             .is_some_and(|n| n.can_configure && n.signing_key == self.node.public_key())
+            && state.may_exchange_data(self.node.id())
     }
 
     pub(crate) fn can_administer(&self, state: &VerifiedState) -> bool {

@@ -1,0 +1,149 @@
+//! Pin suspension edits to the membership interval in which they were requested.
+use super::*;
+
+pub(in crate::store) fn delegatable(edit: &ConfigurationEdit) -> bool {
+    administration::edit_identity(edit).is_some()
+}
+
+pub(super) fn routing_capability(edit: &ConfigurationEdit) -> u8 {
+    if matches!(edit, ConfigurationEdit::SetNodeSuspended { .. }) {
+        crate::messages::wire::NODE_SUSPENSION_CAPABILITY
+    } else {
+        crate::messages::wire::configuration_version(edit)
+    }
+}
+
+pub(super) fn pin(
+    db: &Connection,
+    state: &VerifiedState,
+    origin: &str,
+    id: &str,
+    edit: &mut ConfigurationEdit,
+) -> Result<()> {
+    if let ConfigurationEdit::SetNodeSuspended { at_revision, .. } = edit
+        && at_revision.is_none()
+    {
+        // On retry use the original pin even if the node has changed state.
+        let previous: Option<u64> = db.query_row(
+            "SELECT json_extract(edit,'$.at_revision') FROM configuration_edits WHERE origin=?1 AND id=?2",
+            params![origin,id], |row| row.get(0)
+        ).optional()?.flatten();
+        *at_revision = Some(previous.unwrap_or(state.checkpoint().revision));
+    }
+    Ok(())
+}
+
+impl StoreSession<'_> {
+    pub(in crate::store) fn authorize_suspension(
+        &self,
+        origin: &str,
+        edit: &ConfigurationEdit,
+    ) -> Result<()> {
+        let origin_floor = self
+            .state
+            .data_revision_floor(origin)
+            .context("configuration origin is suspended or no longer enrolled")?;
+        if let ConfigurationEdit::HostNode { node_id, parent } = edit
+            && node_id == origin
+        {
+            ensure!(
+                self.state.may_exchange_data(parent),
+                "nodes cannot suspend themselves by changing carrier"
+            );
+        }
+        if let ConfigurationEdit::SetNodeSuspended {
+            node_id,
+            suspended,
+            at_revision,
+        } = edit
+        {
+            ensure!(
+                self.state.state().peer.is_some(),
+                "suspension requires ordered peer configuration and a node-bound relay with suspension support; update Gent and run gent cluster upgrade"
+            );
+            let target = self
+                .state
+                .state()
+                .nodes
+                .get(node_id)
+                .context("unknown suspension target")?;
+            ensure!(
+                origin != node_id,
+                "nodes cannot suspend or resume themselves"
+            );
+            let observed = at_revision
+                .context("suspension edit requires its observed configuration revision")?;
+            ensure!(
+                origin_floor.max(target.transport_interval()) <= observed
+                    && observed <= self.state.checkpoint().revision,
+                "suspension changed since this edit was requested"
+            );
+            ensure!(
+                target.suspended != *suspended,
+                "node already has the requested suspension state"
+            );
+            if *suspended && self.identity.can_administer(&self.state) {
+                for (id, peer) in &self.state.state().nodes {
+                    if id != node_id
+                        && id != self.identity.node.id()
+                        && !peer.suspended
+                        && peer.hosted_by.is_none()
+                    {
+                        ensure!(
+                            self.last_wire_version(id, &peer.signing_key)?.is_some_and(
+                                |v| v >= crate::messages::wire::NODE_SUSPENSION_CAPABILITY
+                            ),
+                            "update and reconnect {} ({id}), then refresh nodes so it can confirm suspension support",
+                            peer.name
+                        );
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn invalidate_requests(db: &Connection, updates: &[SignedState]) -> Result<()> {
+    for update in updates {
+        for (id, member) in &update.state.nodes {
+            let revision = update.state.revision;
+            let carrier_suspended = member.hosted_by.as_ref().is_some_and(|host| {
+                let carrier = &update.state.nodes[host];
+                carrier.suspended
+                    && (carrier.suspension_revision == revision
+                        || member.transport_revision == revision)
+            });
+            if carrier_suspended || (member.suspended && member.suspension_revision == revision) {
+                db.execute(
+                    "UPDATE node_invite_requests
+                        SET response=json_object('error','node invitation invalidated by suspension'),sent=1
+                      WHERE origin=?1 OR json_extract(request,'$.target')=?1",
+                    [id],
+                )?;
+                db.execute(
+                    "INSERT OR IGNORE INTO suspended_configuration_requests(origin,id)
+                    SELECT e.origin,e.id FROM configuration_edits e WHERE e.result IS NULL AND
+                        (e.origin=?1 OR json_extract(CAST(e.edit AS TEXT),'$.administrator')
+                         IN (SELECT id FROM agents WHERE node_id=?1))",
+                    [id],
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(in crate::store) fn invalidated(db: &Connection, origin: &str, id: &str) -> Result<bool> {
+    Ok(db
+        .prepare_cached("SELECT 1 FROM suspended_configuration_requests WHERE origin=?1 AND id=?2")?
+        .exists(params![origin, id])?)
+}
+
+pub(in crate::store) fn check_pending(db: &Connection, origin: &str, id: &str) -> Result<()> {
+    ensure!(
+        !invalidated(db, origin, id)?,
+        "configuration origin was suspended after this request"
+    );
+    Ok(())
+}

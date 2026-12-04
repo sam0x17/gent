@@ -29,7 +29,10 @@ impl StoreSession<'_> {
         self.require_local_membership()?;
         require_pro(self.home, &self.config, "Dashboard access")?;
         let who = self.get_agent(&agent.to_string())?;
-        ensure!(!who.revoked, "board unavailable");
+        ensure!(
+            !who.revoked && self.state.may_exchange_data(&who.node_id),
+            "board unavailable"
+        );
         let member = self
             .state
             .state()

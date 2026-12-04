@@ -1,5 +1,6 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
+mod resume;
 
 struct Fixture {
     home: tempfile::TempDir,
@@ -668,4 +669,103 @@ fn release_channel_peer_log_replays_decisions_in_order() {
         f.store.configuration_log_head().unwrap(),
         peer.configuration_log_head().unwrap()
     );
+}
+
+#[test]
+fn suspended_creator_recovers_without_its_cached_edit_or_self_resume() {
+    let mut f = Fixture::new();
+    f.activate();
+    let state = f.store.identity.state(&f.store.db).unwrap();
+    let migration = f
+        .store
+        .configuration_record(state.checkpoint().revision)
+        .unwrap()
+        .unwrap();
+    let (_home, mut peer) = connected_home(&f.peer, &state, Some(&migration));
+    let creator = f.store.identity.node.id().to_owned();
+    let pause = |suspended, at_revision| ConfigurationEdit::SetNodeSuspended {
+        node_id: creator.clone(),
+        suspended,
+        at_revision,
+    };
+    let pending = f.queue("never applied");
+    let cached = f.store.prepare_configuration_proposal(&pending).unwrap();
+    let invite = OwnerOp::NodeInvite {
+        request_id: uuid::Uuid::now_v7().to_string(),
+        name: "pending invitation".into(),
+        can_configure: false,
+        activate: false,
+    };
+    let invite_status = |f: &mut Fixture| {
+        f.store
+            .execute(Request::Owner {
+                credential: f.credential.clone(),
+                action: invite.clone(),
+            })
+            .unwrap()
+    };
+    assert_eq!(invite_status(&mut f)["state"], "pending");
+    let suspend = configure(&mut peer, pause(true, None));
+    f.store.accept_configuration_commit(&suspend).unwrap();
+    assert!(f.store.accept_configuration_commit(&cached).is_err());
+    let self_resume = |f: &mut Fixture| {
+        f.store.execute(Request::Owner {
+            credential: f.credential.clone(),
+            action: OwnerOp::Configure {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                edit: pause(false, None),
+            },
+        })
+    };
+    assert!(self_resume(&mut f).is_err());
+    let paused = peer.identity.state(&peer.db).unwrap().checkpoint().revision;
+    let resume = configure(&mut peer, pause(false, None));
+    f = f.restart();
+    f.store.accept_configuration_commit(&resume).unwrap();
+    assert!(f.store.prepare_configuration_proposal(&pending).is_err());
+    f.store.process_node_invites().unwrap();
+    assert_eq!(
+        invite_status(&mut f)["error"],
+        "node invitation invalidated by suspension"
+    );
+    assert!(
+        !f.store
+            .db
+            .prepare("SELECT 1 FROM invitations")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    // A restored configurator automatically rekeys even on a fresh lease.
+    f.store.queue_configuration_renewal().unwrap();
+    let renew = f
+        .store
+        .configuration_proposals()
+        .unwrap()
+        .into_iter()
+        .find(|q| q.id != pending)
+        .unwrap();
+    let active = f.store.prepare_configuration_for(&renew).unwrap();
+    assert!(active.writer_certificate.is_some());
+    f.store.accept_configuration_commit(&active).unwrap();
+    assert!(
+        f.store
+            .db
+            .prepare("SELECT 1 FROM peer_configuration WHERE capability IS NOT NULL")
+            .unwrap()
+            .exists([])
+            .unwrap()
+    );
+    peer.accept_configuration_commit(&active).unwrap();
+    configure(&mut peer, pause(true, None));
+    let error = peer
+        .execute(Request::Owner {
+            credential: config::read_private(&peer.home.join("owner.key")).unwrap(),
+            action: OwnerOp::Configure {
+                request_id: uuid::Uuid::new_v4().to_string(),
+                edit: pause(false, Some(paused)),
+            },
+        })
+        .unwrap_err();
+    assert!(error.to_string().contains("suspension changed"));
 }

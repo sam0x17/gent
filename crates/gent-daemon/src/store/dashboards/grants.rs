@@ -35,7 +35,11 @@ impl StoreSession<'_> {
         self.state
             .authorize_node(peer, &member.signing_key, self.timestamp as u64)?;
         ensure!(
-            member.can_configure
+            self.state.may_exchange_data(peer),
+            "requesting node is suspended"
+        );
+        ensure!(
+            member.may_configure()
                 || if peer == self.identity.node.id() {
                     self.identity.signing_owner(self.db).is_ok()
                 } else {
@@ -69,7 +73,9 @@ impl StoreSession<'_> {
         self.require_local_membership()?;
         let who = self.get_agent(id)?;
         ensure!(
-            !who.revoked && self.local_node(&who.node_id),
+            !who.revoked
+                && self.local_node(&who.node_id)
+                && self.state.may_exchange_data(&who.node_id),
             "dashboard publisher unavailable"
         );
         let member = self

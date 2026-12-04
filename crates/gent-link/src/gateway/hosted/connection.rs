@@ -42,6 +42,13 @@ pub(super) async fn run(
     })
     .map_err(|_| anyhow::anyhow!("invalid hosted scheme"))?;
     let mut request = url.as_str().into_client_request()?;
+    let home = session
+        .as_ref()
+        .map_or(endpoint.home.as_path(), |s| s.authority_home());
+    let revision = crate::web::authority_revision(home).await?;
+    request
+        .headers_mut()
+        .insert("x-gent-revision", revision.to_string().parse()?);
     request
         .headers_mut()
         .insert("authorization", format!("Bearer {token}").parse()?);

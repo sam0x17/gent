@@ -14,7 +14,7 @@ pub(crate) struct Prepared {
 
 pub(in crate::sync) struct Pending {
     group: Vec<u8>,
-    first: u64,
+    pub(in crate::sync) first: u64,
     pub(in crate::sync) batch: Batch,
 }
 
@@ -189,7 +189,8 @@ pub(super) async fn run(
     }
     // A peer attempt may have prepared this batch before a downgrade.
     if !configuration {
-        local(store.clone(), |s| s.require_node_delivery()).await?;
+        let g = group.to_vec();
+        local(store.clone(), move |s| s.check_data_outgoing(&g)).await?;
     }
     let count = relay
         .put_batch(group, first, &batch, (!configuration).then_some(health))

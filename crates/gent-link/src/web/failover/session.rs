@@ -76,6 +76,10 @@ impl Session {
         Ok(result)
     }
 
+    pub(crate) fn authority_home(&self) -> &Path {
+        &self.client.parent
+    }
+
     pub(crate) fn credential(&self) -> Result<String> {
         self.client.credential()
     }

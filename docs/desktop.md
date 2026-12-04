@@ -12,6 +12,10 @@ Choose **Add node…** to create a private invitation. On the new machine, open 
 
 To rename a node, open **⋯** on its row and choose **Rename node…**. The dialog identifies the member by name and ID, including when you select a hosted connector. An administrator can change a member’s role from its row menu or use **×** on the row to remove it. If a change is queued, refresh after it is applied to see the result.
 
+On clusters with peer-ordered configuration, an active administrator can choose **Suspend node…** from another node’s row menu. The **Signed messaging** column shows **Suspended** on that node and **Host suspended** on connectors that it hosts. To restore access, choose **Resume node…** from the suspended node’s row on another active member. A messaging-only member can resume a peer. Both actions apply only to other members.
+
+The **Role** column shows the member’s assigned role. A hosted **Admin** with **Host suspended** keeps its grant and regains configuration access when its host resumes or an active host takes over. On a service cluster, open or refresh **Status** to check this machine’s **Relay messaging** status. If the relay already blocks this machine, the node list becomes read-only, even while the local signed configuration is catching up.
+
 Closing the window hides it in the tray. **Quit Gent Desktop** exits the companion and leaves the daemon running.
 
 ## Dashboard, Chats and Settings

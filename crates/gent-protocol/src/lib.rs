@@ -615,6 +615,13 @@ pub enum ConfigurationEdit {
         node_id: String,
         allow: bool,
     },
+    SetNodeSuspended {
+        node_id: String,
+        suspended: bool,
+        /// The submitting daemon pins the observed revision before queuing the intent.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at_revision: Option<u64>,
+    },
     /// Administrator-approved chat transport delegation; does not grant configuration access.
     HostNode {
         node_id: String,
@@ -844,6 +851,8 @@ pub enum OwnerOp {
         revision: u64,
     },
     Status,
+    /// Fetch the authenticated relay's current suspension status for this node.
+    NodeSuspensionStatus,
     /// Move a stopped, locally owned web node's retained state into this daemon.
     PrepareHostedNode {
         node_id: String,

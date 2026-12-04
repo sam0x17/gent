@@ -10,6 +10,43 @@ committed stream head, and the sender verifies that receipt before retiring
 history. A lost reply can cause a replay. The receiver deduplicates packets
 before chat delivery.
 
+## Admission during node suspension
+
+On a node-bound service relay, each mailbox operation, file-object operation and
+sweep carries the daemon's verified configuration revision and the IDs of its
+intended peers. A mailbox exchange batches calls with the same revision and
+peers. A failed sweep falls back to individual streams. The watch supplies its
+revision when it connects, and the relay checks the authenticated endpoints
+when it routes peer frames.
+
+Direct QUIC checks the service before sending or accepting each application
+batch, file chunk or management call. On a cluster helper route the check
+includes the helper's node ID. Reusing a QUIC connection or a helper registration
+requires a new decision for the next operation. An operation admitted before
+the service commits suspension can finish. A subsequent operation must satisfy
+the current policy.
+
+After the first suspension, the service requires a revision between the latest
+suspension generation and the current configuration head, inclusive. Stale
+nodes can still exchange signed configuration with the service and check their
+own status. A partition from the service stops new data admission even when the
+two machines can still reach each other directly. Connected active peers can
+continue after catching up. Resume advances the generation again.
+
+Service data uses versioned routes that older relays reject. Every mailbox
+fallback retains the versioned route and peer scope. The client requires a
+feature acknowledgment for successful operations and missing items. An older
+service that returns 404 prompts a relay upgrade. A migrated daemon also
+requires a node-bound relay for local payload RPCs. Each hosted caller's
+logical identity accompanies its native carrier's signed revision.
+
+A shared-token cluster with legacy signing
+has endpoint-only authorization. Enabling cluster-wide suspension requires a
+node-bound service, peer-ordered configuration and compatible native clients.
+The writer uses the last authenticated capability of each required native
+member. That evidence assumes the member keeps running compatible software.
+Two legacy binaries connected directly have no service admission check.
+
 ## Cluster helpers
 
 Each native daemon can advertise its helper's IPv4 addresses and TLS certificate

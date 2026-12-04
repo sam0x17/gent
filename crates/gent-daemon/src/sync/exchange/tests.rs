@@ -200,3 +200,57 @@ async fn lost_binary_response_retries_identical_signed_packet_without_downgrade(
     recovered.verify(&signer.public_key()).unwrap();
     assert_eq!(recovered.encode().unwrap(), packet.encode().unwrap());
 }
+
+#[tokio::test]
+async fn scoped_exchange_keeps_denial_separate_and_fallback_scoped() {
+    let mark = "X-Gent-Suspension: 1\r\n";
+    let (mut relay, task) = super::test_http::service(vec![
+        (403, vec![], mark),
+        (404, vec![], mark),
+        (200, vec![], mark),
+    ])
+    .await;
+    relay.exchange = Some(Exchange::start(relay.client.clone(), relay.origin.clone()));
+    let a = uuid::Uuid::new_v4().to_string();
+    let b = uuid::Uuid::new_v4().to_string();
+    let for_peer = |peer: &str| {
+        relay.with_scope(admission::Scope::new(3, BTreeSet::from([peer.to_owned()])).unwrap())
+    };
+    let (first, second) = (for_peer(&a), for_peer(&b));
+    let one = first.route(b"a", Some(0)).unwrap();
+    let two = second.route(b"b", Some(1)).unwrap();
+    let (denied, active) = tokio::join!(
+        first.mailbox("PUT", one, vec![1]),
+        second.mailbox("PUT", two, vec![2])
+    );
+    assert!(denied.is_err());
+    assert_eq!(active.unwrap().status(), StatusCode::OK);
+    let received = task.await.unwrap();
+    assert_eq!(received.len(), 3);
+    for (index, (head, _)) in received.iter().enumerate() {
+        let peer = if index == 0 { &a } else { &b };
+        assert!(head.contains(&format!("x-gent-peers: {peer}\r\n")));
+        assert!(head.contains("x-gent-revision: 3\r\n"));
+        assert!(head.starts_with(if index == 2 {
+            "PUT /v3/v1/mailboxes/"
+        } else {
+            "POST /v3/v2/exchange "
+        }));
+    }
+}
+
+#[tokio::test]
+async fn old_service_exchange_reports_upgrade_without_retrying_individual_calls() -> Result<()> {
+    let (mut relay, requests) = super::test_http::service(vec![(404, vec![], "")]).await;
+    relay.exchange = Some(Exchange::start(relay.client.clone(), relay.origin.clone()));
+    let relay = relay.with_scope(admission::Scope::new(
+        4,
+        BTreeSet::from([uuid::Uuid::new_v4().to_string()]),
+    )?);
+    let result = relay
+        .mailbox("GET", relay.route(b"a", Some(0))?, vec![])
+        .await;
+    assert!(result.err().unwrap().to_string().contains("relay upgrade"));
+    assert_eq!(requests.await?.len(), 1);
+    Ok(())
+}

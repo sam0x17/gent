@@ -89,6 +89,9 @@ impl Listener {
 }
 
 fn safe_reason(error: &anyhow::Error) -> &'static str {
+    if error.is::<handshake::UpgradeRequired>() {
+        return "relay_upgrade_required";
+    }
     if error
         .downcast_ref::<tokio::time::error::Elapsed>()
         .is_some()
@@ -110,6 +113,17 @@ fn safe_reason(error: &anyhow::Error) -> &'static str {
     }
 }
 
+// Established sockets can span a local config change. Bind each data frame
+// (including statistics) to the current signed membership at dispatch/accept.
+async fn admitted_frame(store: &SharedStore, bytes: &[u8]) -> Result<bool> {
+    let peer = wire::Frame::decode(bytes)?.peer.to_string();
+    Ok(
+        super::local(store.clone(), move |s| s.transport_scope(&[peer]))
+            .await
+            .is_ok(),
+    )
+}
+
 async fn listen(
     relay: &Relay,
     wakeup: &Notify,
@@ -119,7 +133,13 @@ async fn listen(
     store: &SharedStore,
     take_over: bool,
 ) -> Result<()> {
-    let mut url = relay.origin.join("v1/watch")?;
+    let revision = super::local(store.clone(), |s| s.watch_revision()).await?;
+    let revision = relay.service().then_some(revision);
+    let mut url = relay.origin.join(if revision.is_some() {
+        "v3/v1/watch"
+    } else {
+        "v1/watch"
+    })?;
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid push origin"))?;
@@ -133,7 +153,7 @@ async fn listen(
         .await
         .unwrap_or(false);
     let (mut socket, negotiated, passive) =
-        handshake::connect(relay, url.as_str(), offered, take_over).await?;
+        handshake::connect(relay, url.as_str(), offered, take_over, revision).await?;
     let mut peer: Option<wss::Connection> = None;
     let mut ready = false;
     let mut verifying = false;
@@ -147,6 +167,7 @@ async fn listen(
         tokio::select! {
             frame = async { peer.as_mut().expect("peer watch ready").next_send().await }, if peer.is_some() => {
                 let frame = frame?;
+                if !admitted_frame(store, &frame).await? { continue }
                 let bytes = frame.len();
                 tokio::time::timeout(Duration::from_secs(3), socket.send(Message::Binary(frame.into()))).await??;
                 peer.as_ref().expect("peer watch ready").sent(bytes);
@@ -176,7 +197,8 @@ async fn listen(
                 match frame.context("push channel closed")?? {
                     Message::Text(text) if ready && text == "gent-pong-v1" => verifying = false,
                     Message::Binary(bytes) => {
-                        peer.as_mut().context("unnegotiated peer frame")?.received(&bytes, store)?;
+                        let peer = peer.as_mut().context("unnegotiated peer frame")?;
+                        if admitted_frame(store, &bytes).await? { peer.received(&bytes, store)?; }
                     }
                     Message::Text(text) => {
                         ensure!(text.len() <= MAX_BYTES, "oversized notification");

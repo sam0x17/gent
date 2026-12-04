@@ -109,6 +109,9 @@ async fn transfer_file(
     let Some(job) = local(store.clone(), move |s| s.file_transfer(&object)).await? else {
         return Ok(false);
     };
+    let participants = job.participants.clone();
+    let scope = local(store.clone(), move |s| s.transport_scope(&participants)).await?;
+    let relay = relay.with_scope(scope);
     if job.upload {
         let mut snapshot = relay.reserve(id, &job.manifest).await?;
         // One reservation reports all chunks the relay has. A lost PUT reply

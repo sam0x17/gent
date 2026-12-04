@@ -23,6 +23,7 @@ use succession::{MAX_OWNER_CHAIN_BYTES, SignedOwnerTransition, verify_lineage};
 pub type Digest = [u8; 32];
 pub type PublicKey = [u8; 32];
 pub const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_SIGNED_STATE_BYTES: usize = MAX_STATE_BYTES + peer::resume::MAX_PROOF_BYTES;
 pub const MAX_REQUEST_BYTES: usize = 4096;
 pub const MAX_STATE_LIFETIME: u64 = 24 * 60 * 60;
 pub const REQUEST_LIFETIME: u64 = 15 * 60;
@@ -66,9 +67,34 @@ pub struct NodeMember {
     /// Owner-approved configuration editing, independent of node membership.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub can_configure: bool,
+    /// Suspension keeps enrollment and the administrator's underlying delegation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub suspended: bool,
+    /// Last suspend or resume revision. Records from an older interval cannot
+    /// regain authority after the node resumes.
+    #[serde(default, skip_serializing_if = "is_zero_revision")]
+    pub suspension_revision: u64,
+    /// Data admission boundary inherited when changing a carrier after suspension.
+    #[serde(default, skip_serializing_if = "is_zero_revision")]
+    pub transport_revision: u64,
     /// Signed delegation of chat transport only; configuration authority is unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hosted_by: Option<String>,
+}
+
+fn is_zero_revision(revision: &u64) -> bool {
+    *revision == 0
+}
+
+impl NodeMember {
+    /// Most recent change of this member's own suspension or carrier interval.
+    pub fn transport_interval(&self) -> u64 {
+        self.suspension_revision.max(self.transport_revision)
+    }
+
+    pub fn may_configure(&self) -> bool {
+        self.can_configure && !self.suspended
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,6 +113,10 @@ pub struct ClusterState {
     pub issued_at: u64,
     pub expires_at: u64,
     pub nodes: BTreeMap<String, NodeMember>,
+    /// Latest suspension transition or carrier move affecting a suspension interval.
+    /// Retained even after the affected member retires.
+    #[serde(default, skip_serializing_if = "is_zero_revision")]
+    pub suspension_generation: u64,
     pub retired_nodes: BTreeSet<String>,
     pub retired_keys: BTreeSet<PublicKey>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -105,6 +135,8 @@ pub struct ClusterState {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignedState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_proof: Option<peer::resume::Proof>,
     pub state: ClusterState,
     pub signature: Vec<u8>,
 }
@@ -505,7 +537,9 @@ impl ClusterState {
         {
             ensure!(
                 self.nodes.get(&successor.node.id).is_some_and(|n| {
-                    n.signing_key == successor.node.signing_key && n.hosted_by.is_none()
+                    n.signing_key == successor.node.signing_key
+                        && n.hosted_by.is_none()
+                        && !n.suspended
                 }),
                 "active owner node must remain enrolled and native until another handoff"
             );
@@ -526,6 +560,10 @@ impl ClusterState {
                 && self.retired_admin_grants.len() <= 8192,
             "retirement history exceeds limits"
         );
+        ensure!(
+            self.suspension_generation <= self.revision,
+            "invalid cluster suspension generation"
+        );
         let mut keys = BTreeSet::new();
         let owner_keys = succession::owner_keys(&self.owner_transitions, self.owner_key);
         ensure!(
@@ -535,6 +573,11 @@ impl ClusterState {
         for (node_id, member) in &self.nodes {
             id(node_id)?;
             self.transport_host(node_id)?;
+            ensure!(
+                member.transport_interval() <= self.suspension_generation
+                    && (!member.suspended || member.suspension_revision > 0),
+                "invalid node suspension revision"
+            );
             label(&member.name)?;
             public_key(&member.signing_key)?;
             ensure!(
@@ -733,6 +776,7 @@ impl OwnerKey {
                 .checked_add(MAX_STATE_LIFETIME)
                 .context("timestamp overflow")?,
             nodes: BTreeMap::from([(first.id.clone(), first.member(node_name)?)]),
+            suspension_generation: 0,
             retired_nodes: BTreeSet::new(),
             retired_keys: BTreeSet::new(),
             retired_relay_grants: BTreeSet::new(),
@@ -763,7 +807,11 @@ impl OwnerKey {
             .sign(&signing_input(STATE_DOMAIN, &state, MAX_STATE_BYTES)?)
             .to_bytes()
             .to_vec();
-        let signed = SignedState { state, signature };
+        let signed = SignedState {
+            state,
+            signature,
+            resume_proof: None,
+        };
         signed.encode()?;
         Ok(signed)
     }
@@ -808,6 +856,10 @@ impl NodeIdentity {
         })
     }
 
+    pub(crate) fn sign_configuration_record(&self, bytes: &[u8]) -> Vec<u8> {
+        self.key.sign(bytes).to_bytes().to_vec()
+    }
+
     /// Generate replacement signing material while retaining the stable node ID.
     pub fn replacement(&self) -> Result<Self> {
         Ok(Self {
@@ -835,6 +887,9 @@ impl NodeIdentity {
             name: name.into(),
             signing_key: self.public_key(),
             can_configure: false,
+            suspended: false,
+            suspension_revision: 0,
+            transport_revision: 0,
             hosted_by: None,
         })
     }
@@ -909,6 +964,12 @@ impl EnrollmentRequest {
             self.member.hosted_by.is_none(),
             "hosting requires a separate configuration edit"
         );
+        ensure!(
+            !self.member.suspended
+                && self.member.suspension_revision == 0
+                && self.member.transport_revision == 0,
+            "suspension requires a configuration edit"
+        );
         public_key(&self.anchor.owner_key)?;
         public_key(&self.member.signing_key)?;
         if let Some(replaces) = &self.replaces {
@@ -961,10 +1022,20 @@ impl SignedState {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>> {
-        encode(self, MAX_STATE_BYTES)
+        let limit = if self.resume_proof.is_some() {
+            MAX_SIGNED_STATE_BYTES
+        } else {
+            MAX_STATE_BYTES
+        };
+        encode(self, limit)
     }
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        decode(bytes, MAX_STATE_BYTES)
+        let state: Self = decode(bytes, MAX_SIGNED_STATE_BYTES)?;
+        ensure!(
+            state.resume_proof.is_some() || bytes.len() <= MAX_STATE_BYTES,
+            "signed state exceeds limit"
+        );
+        Ok(state)
     }
 
     fn digest(&self) -> Result<Digest> {
@@ -972,6 +1043,16 @@ impl SignedState {
     }
 
     fn verify(&self, anchor: &TrustAnchor) -> Result<Checkpoint> {
+        if let Some(proof) = &self.resume_proof {
+            return proof.verify(self, anchor);
+        }
+        ensure!(
+            self.state
+                .peer
+                .as_ref()
+                .is_none_or(|p| p.header.version == 1),
+            "resume state requires its proof"
+        );
         self.state.validate()?;
         let owner = verify_lineage(anchor, &self.state.owner_transitions)?;
         ensure!(
@@ -1113,6 +1194,10 @@ impl VerifiedState {
         let mut next = self.clone();
         let mut total_bytes = 0;
         for update in updates {
+            ensure!(
+                update.resume_proof.is_none(),
+                "resume requires the ordered delta"
+            );
             total_bytes += update.encode()?.len();
             ensure!(
                 total_bytes <= MAX_CHAIN_BYTES,
@@ -1145,6 +1230,7 @@ impl VerifiedState {
                         .is_subset(&update.state.retired_admin_grants),
                 "retirement history cannot be removed"
             );
+            let mut suspension_generation = previous.suspension_generation;
             for (node_id, member) in &previous.nodes {
                 match update.state.nodes.get(node_id) {
                     None => ensure!(
@@ -1158,7 +1244,26 @@ impl VerifiedState {
                     ),
                     _ => {}
                 }
+                if let Some(current) = update.state.nodes.get(node_id) {
+                    if current.transport_revision != member.transport_revision {
+                        suspension_generation = update.state.revision;
+                    }
+                    let expected = if current.suspended == member.suspended {
+                        member.suspension_revision
+                    } else {
+                        suspension_generation = update.state.revision;
+                        update.state.revision
+                    };
+                    ensure!(
+                        current.suspension_revision == expected,
+                        "node suspension history mismatch"
+                    );
+                }
             }
+            ensure!(
+                update.state.suspension_generation == suspension_generation,
+                "cluster suspension history mismatch"
+            );
             for (id, grant) in &previous.policy.relay_grants {
                 match update.state.policy.relay_grants.get(id) {
                     Some(next) => ensure!(next == grant, "relay grant identity is immutable"),
@@ -1348,6 +1453,26 @@ impl VerifiedState {
         })
     }
 
+    pub fn set_node_suspended(
+        &self,
+        signer: &(impl peer::ConfigurationSigner + ?Sized),
+        node: &str,
+        suspended: bool,
+        now: u64,
+    ) -> Result<SignedState> {
+        self.revise(signer, now, |state| {
+            let member = state.nodes.get_mut(node).context("unknown node")?;
+            ensure!(
+                member.suspended != suspended,
+                "node already has the requested suspension state"
+            );
+            member.suspended = suspended;
+            member.suspension_revision = state.revision;
+            state.suspension_generation = state.revision;
+            Ok(())
+        })
+    }
+
     pub fn rotate_node_key(
         &self,
         owner: &(impl peer::ConfigurationSigner + ?Sized),
@@ -1401,6 +1526,10 @@ impl VerifiedState {
                 can_configure
             };
             if rotation {
+                let previous = &state.nodes[&request.node_id];
+                member.suspended = previous.suspended;
+                member.suspension_revision = previous.suspension_revision;
+                member.transport_revision = previous.transport_revision;
                 member
                     .hosted_by
                     .clone_from(&state.nodes[&request.node_id].hosted_by);
@@ -1465,6 +1594,9 @@ impl VerifiedState {
         );
         let mut member = request.member.clone();
         member.can_configure = previous.can_configure && can_configure;
+        member.suspended = previous.suspended;
+        member.suspension_revision = previous.suspension_revision;
+        member.transport_revision = previous.transport_revision;
         member.hosted_by.clone_from(&previous.hosted_by);
         self.revise(owner, now, |state| {
             state.require_no_hosted_children(&replaces.id)?;

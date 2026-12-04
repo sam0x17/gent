@@ -93,6 +93,19 @@ fn invalidate_routes(db: &Connection, invalidate: impl Fn(&str, &str) -> bool) -
     Ok(())
 }
 
+fn check_carrier_candidate(state: &VerifiedState, node: &str, carrier: &str) -> Result<()> {
+    ensure!(
+        state
+            .state()
+            .nodes
+            .get(node)
+            .is_some_and(|n| n.hosted_by.is_some() && !n.suspended)
+            && state.may_exchange_data(carrier),
+        "web node or candidate carrier is suspended"
+    );
+    Ok(())
+}
+
 impl Store {
     pub(super) fn restore_web_node(
         &mut self,
@@ -136,7 +149,11 @@ impl Store {
                 .is_some_and(|n| n.hosted_by.is_some()),
             "web node unavailable"
         );
-        snapshot::restore(&tx, &snapshot, state.anchor(), node)?;
+        ensure!(
+            state.may_exchange_data(node) && state.may_exchange_data(self.identity.node.id()),
+            "web node or carrier is suspended"
+        );
+        snapshot::restore(&tx, &snapshot, &state, node)?;
         tx.execute(
             "INSERT INTO hosted_nodes VALUES(?1,?2,?3) ON CONFLICT(node)
             DO UPDATE SET home=excluded.home,gateway_hash=excluded.gateway_hash",
@@ -216,7 +233,8 @@ impl Store {
             }
             let sender = session.get_agent(&message.sender)?;
             let recipient = session.get_agent(&message.recipient)?;
-            if !(changed(&sender.node_id) || changed(&recipient.node_id))
+            if !session.admitted_message(&id, &sender.node_id, &recipient.node_id)?
+                || !(changed(&sender.node_id) || changed(&recipient.node_id))
                 || !session.state.state().nodes.contains_key(&sender.node_id)
                 || !session.state.state().nodes.contains_key(&recipient.node_id)
             {
@@ -290,6 +308,10 @@ impl Store {
         ensure!(
             state.transport_host(self.identity.node.id())? == self.identity.node.id(),
             "hosted nodes cannot host other nodes"
+        );
+        ensure!(
+            state.may_exchange_data(node) && state.may_exchange_data(self.identity.node.id()),
+            "hosted migration requires active participants"
         );
         let path = home.to_str().context("invalid hosted state path")?;
         let saved: Option<(String, String)> = tx
@@ -409,10 +431,13 @@ impl StoreSession<'_> {
             .nodes
             .get(node)
             .context("hosted node unavailable")?;
-        Ok(json!({"node":{"id":node,"name":member.name},
+        Ok(
+            json!({"node":{"id":node,"name":member.name},"node_suspended":member.suspended,
+            "messaging_enabled":self.state.may_exchange_data(node),
             "cluster":{"id":self.config.cluster.id,"name":self.state.state().name},
             "hosted_by":self.identity.node.id(),"remote_ready":self.remote_ready()?,
             "directory_chats":self.all_agents()?.len(),"config_saved":true,
-            "authority":{"fresh":true,"revision":self.state.checkpoint().revision}}))
+            "authority":{"fresh":true,"revision":self.state.checkpoint().revision}}),
+        )
     }
 }

@@ -22,13 +22,20 @@ impl FileRelay {
     /// Uses the existing private relay credential and origin validation. HTTP is
     /// restricted to explicitly allowed loopback development endpoints.
     pub fn open(settings: &RelayConfig, home: &Path) -> Result<Self> {
-        Ok(Self {
-            relay: Relay::open(settings, home)?,
-        })
+        // This standalone ciphertext API has no signed cluster checkpoint or
+        // message participants. Revision zero limits it to a pre-policy realm.
+        // A versioned service route enforces that limit on every operation.
+        let relay = Relay::open(settings, home)?;
+        let unprovisioned = crate::sync::admission::Scope::new(0, Default::default())?;
+        Ok(Self::from_relay(relay.with_scope(unprovisioned)))
     }
 
     pub(crate) fn from_relay(relay: Relay) -> Self {
         Self { relay }
+    }
+
+    pub(crate) fn with_scope(&self, scope: crate::sync::admission::Scope) -> Self {
+        Self::from_relay(self.relay.with_scope(scope))
     }
 
     fn route(&self, id: &str, index: Option<u32>) -> Result<Url> {
@@ -47,14 +54,12 @@ impl FileRelay {
             body.len() <= MAX_MANIFEST_BYTES,
             "object manifest too large"
         );
-        let response = self
+        let request = self
             .relay
-            .client
-            .put(self.route(id, None)?)
+            .data_request(reqwest::Method::PUT, self.route(id, None)?)?
             .header(header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
-            .await?;
+            .body(body);
+        let response = self.relay.send_data(request).await?;
         ensure!(
             response.status() == StatusCode::OK,
             "object reservation failed ({})",
@@ -69,7 +74,10 @@ impl FileRelay {
     }
 
     pub async fn status(&self, id: &str) -> Result<Option<Snapshot>> {
-        let response = self.relay.client.get(self.route(id, None)?).send().await?;
+        let request = self
+            .relay
+            .data_request(reqwest::Method::GET, self.route(id, None)?)?;
+        let response = self.relay.send_data(request).await?;
         if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
             return Ok(None);
         }
@@ -83,14 +91,12 @@ impl FileRelay {
 
     pub async fn put(&self, id: &str, manifest: &Manifest, index: u32, bytes: &[u8]) -> Result<()> {
         verify_chunk(manifest, index, bytes)?;
-        let response = self
+        let request = self
             .relay
-            .client
-            .put(self.route(id, Some(index))?)
+            .data_request(reqwest::Method::PUT, self.route(id, Some(index))?)?
             .header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes.to_vec())
-            .send()
-            .await?;
+            .body(bytes.to_vec());
+        let response = self.relay.send_data(request).await?;
         ensure!(
             response.status() == StatusCode::OK,
             "object chunk upload failed ({})",
@@ -119,12 +125,10 @@ impl FileRelay {
             .chunks
             .get(index as usize)
             .ok_or_else(|| anyhow::anyhow!("invalid file chunk index"))?;
-        let response = self
+        let request = self
             .relay
-            .client
-            .get(self.route(id, Some(index))?)
-            .send()
-            .await?;
+            .data_request(reqwest::Method::GET, self.route(id, Some(index))?)?;
+        let response = self.relay.send_data(request).await?;
         if matches!(response.status(), StatusCode::NOT_FOUND | StatusCode::GONE) {
             return Ok(None);
         }
@@ -139,12 +143,10 @@ impl FileRelay {
     }
 
     pub async fn delete(&self, id: &str) -> Result<()> {
-        let response = self
+        let request = self
             .relay
-            .client
-            .delete(self.route(id, None)?)
-            .send()
-            .await?;
+            .data_request(reqwest::Method::DELETE, self.route(id, None)?)?;
+        let response = self.relay.send_data(request).await?;
         ensure!(
             response.status() == StatusCode::OK,
             "object deletion failed ({})",

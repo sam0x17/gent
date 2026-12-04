@@ -44,6 +44,10 @@ fn legacy_empty_policy_and_signed_state_keep_their_canonical_bytes() {
     let mut legacy = serde_json::to_value(state.signed()).unwrap();
     assert!(legacy["state"].get("retired_relay_grants").is_none());
     assert!(legacy["state"]["policy"].get("relay_grants").is_none());
+    for member in legacy["state"]["nodes"].as_object().unwrap().values() {
+        assert!(member.get("suspended").is_none());
+        assert!(member.get("suspension_revision").is_none());
+    }
     // Sign the legacy JSON object itself, without going through the new types.
     let mut input = b"gent/cluster-state/v1\0".to_vec();
     input.extend(serde_jcs::to_vec(&legacy["state"]).unwrap());

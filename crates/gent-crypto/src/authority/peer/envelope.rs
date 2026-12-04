@@ -6,13 +6,14 @@
 //! public/private conversions. Static recipient keys do not provide forward
 //! secrecy against later compromise of that node's identity key.
 use super::*;
-use crate::configuration_log::WriteCapability;
+use crate::configuration_log::{WriteCapability, verify_certificate};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use chacha20poly1305::{
     ChaCha20Poly1305, KeyInit,
     aead::{Aead, Payload},
 };
 use gent_protocol::configuration_log::MAX_CIPHERTEXT_BYTES;
+use gent_protocol::configuration_log::WriterCertificate;
 
 const NOISE: &str = "Noise_N_25519_ChaChaPoly_SHA256";
 const DOMAIN: &[u8] = b"gent/configuration-envelope/v1\0";
@@ -31,6 +32,8 @@ struct Envelope {
 #[serde(deny_unknown_fields)]
 struct Content {
     state: SignedState,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    writer_certificates: BTreeMap<String, WriterCertificate>,
     migration: Option<Migration>,
 }
 
@@ -91,8 +94,18 @@ fn seal_content(
     let mut nonce = [0; 12];
     getrandom::fill(&mut nonce)?;
     check_migration(state, migration.as_ref())?;
+    let mut writer_certificates = BTreeMap::new();
+    for (id, member) in &state.state.nodes {
+        if member.can_configure && state.state.data_revision_floor(id).is_none() {
+            writer_certificates.insert(
+                id.clone(),
+                next.certify_writer(&state.state.cluster_id, id, member.signing_key)?,
+            );
+        }
+    }
     let plaintext = Zeroizing::new(serde_json::to_vec(&Content {
         state: state.clone(),
+        writer_certificates,
         migration,
     })?);
     ensure!(
@@ -122,7 +135,7 @@ fn seal_content(
         .build_initiator()?;
         let mut secret = Zeroizing::new([0; 65]);
         secret[..32].copy_from_slice(&*key);
-        if member.can_configure {
+        if member.can_configure && state.state.data_revision_floor(id).is_some() {
             secret[32..64].copy_from_slice(next.secret().as_ref());
             secret[64] = 1;
         }
@@ -153,6 +166,7 @@ pub struct OpenedCommit {
     pub state: VerifiedState,
     pub head: Head,
     pub capability: Option<WriteCapability>,
+    pub writer_certificate: Option<WriterCertificate>,
     pub migration: Option<Migration>,
 }
 
@@ -161,6 +175,7 @@ pub struct OpenedCommit {
 pub struct DecryptedCommit {
     pub state: SignedState,
     pub capability: Option<WriteCapability>,
+    pub writer_certificate: Option<WriterCertificate>,
     pub migration: Option<Migration>,
 }
 
@@ -200,6 +215,7 @@ pub fn open(
         state,
         head,
         capability: opened.capability,
+        writer_certificate: opened.writer_certificate,
         migration: opened.migration,
     })
 }
@@ -253,7 +269,37 @@ pub fn decrypt(node: &NodeIdentity, commit: &Commit) -> Result<DecryptedCommit> 
     );
     let content: Content = serde_json::from_slice(&plaintext)?;
     let signed = content.state;
+    let mut certificates = content.writer_certificates;
+    // Validate the set for every member: missing standby authority could
+    // strand a configurator that resumes while earlier writers are offline.
+    for (id, member) in &signed.state.nodes {
+        let cert = certificates.get(id);
+        ensure!(
+            cert.is_some()
+                == (member.can_configure && signed.state.data_revision_floor(id).is_none()),
+            "incorrect suspended writer certificate set"
+        );
+        if let Some(cert) = cert {
+            ensure!(cert.key == member.signing_key, "wrong suspended writer key");
+            verify_certificate(
+                cert,
+                &signed.state.cluster_id,
+                id,
+                &commit.header.next_write_key,
+            )?;
+        }
+    }
+    ensure!(
+        certificates
+            .keys()
+            .all(|id| signed.state.nodes.contains_key(id)),
+        "unknown certified writer"
+    );
     signed.encode()?;
+    ensure!(
+        super::log::projection(&signed.state)? == commit.suspension,
+        "transport projection differs from signed membership"
+    );
     ensure!(
         signed
             .state
@@ -276,24 +322,26 @@ pub fn decrypt(node: &NodeIdentity, commit: &Commit) -> Result<DecryptedCommit> 
         envelope.recipients.keys().eq(signed.state.nodes.keys()),
         "configuration recipient set mismatch"
     );
-    let capability = if member.can_configure {
-        ensure!(secret[64] == 1, "administrator capability missing");
-        let capability = WriteCapability::from_secret(secret[32..64].try_into()?);
-        ensure!(
-            capability.public_key() == commit.header.next_write_key,
-            "capability rotation mismatch"
-        );
-        Some(capability)
-    } else {
-        ensure!(
-            secret[64] == 0 && secret[32..64] == [0; 32],
-            "restricted node received a write capability"
-        );
-        None
-    };
+    let capability =
+        if member.can_configure && signed.state.data_revision_floor(node.id()).is_some() {
+            ensure!(secret[64] == 1, "administrator capability missing");
+            let capability = WriteCapability::from_secret(secret[32..64].try_into()?);
+            ensure!(
+                capability.public_key() == commit.header.next_write_key,
+                "capability rotation mismatch"
+            );
+            Some(capability)
+        } else {
+            ensure!(
+                secret[64] == 0 && secret[32..64] == [0; 32],
+                "restricted node received a write capability"
+            );
+            None
+        };
     Ok(DecryptedCommit {
         state: signed,
         capability,
+        writer_certificate: certificates.remove(node.id()),
         migration: content.migration,
     })
 }

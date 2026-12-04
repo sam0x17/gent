@@ -129,7 +129,7 @@ impl StoreSession<'_> {
     ) -> Result<()> {
         if self.state.state().peer.is_some() {
             for (target, member) in &self.state.state().nodes {
-                if !member.can_configure || member.hosted_by.is_some() || target == origin {
+                if !member.may_configure() || member.hosted_by.is_some() || target == origin {
                     continue;
                 }
                 let linked: bool = self.db.query_row(
@@ -137,17 +137,20 @@ impl StoreSession<'_> {
                     params![target, member.signing_key.as_slice()],
                     |r| r.get(0),
                 )?;
-                if !linked
-                    || self.wire_version(target)?
-                        < crate::messages::wire::configuration_version(&edit)
-                {
+                if !linked {
                     continue;
                 }
-                let event = scoped_id(
-                    b"gent/peer-configuration-request/v1\0",
-                    &[origin.as_bytes(), request.as_bytes(), target.as_bytes()],
-                );
-                let known: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM peer_configuration_routes WHERE origin=?1 AND id=?2 AND writer=?3)",params![origin,request.to_string(),target],|r|r.get(0))?;
+                if self.wire_version(target)? < suspension::routing_capability(&edit) {
+                    self.request_presence(target)?;
+                    continue;
+                }
+                let mut parts = vec![origin.as_bytes(), request.as_bytes(), target.as_bytes()];
+                let interval = member.suspension_revision.to_be_bytes();
+                if member.suspension_revision > 0 {
+                    parts.push(&interval);
+                }
+                let event = scoped_id(b"gent/peer-configuration-request/v1\0", &parts);
+                let known: bool = self.db.query_row("SELECT EXISTS(SELECT 1 FROM peer_configuration_routes WHERE origin=?1 AND id=?2 AND writer=?3 AND event=?4)",params![origin,request.to_string(),target,event.to_string()],|r|r.get(0))?;
                 if known {
                     continue;
                 }
@@ -161,7 +164,7 @@ impl StoreSession<'_> {
                     None,
                 )?;
                 self.db.execute(
-                    "INSERT INTO peer_configuration_routes VALUES(?1,?2,?3,?4)",
+                    "INSERT INTO peer_configuration_routes VALUES(?1,?2,?3,?4) ON CONFLICT(origin,id,writer) DO UPDATE SET event=excluded.event",
                     params![origin, request.to_string(), target, event.to_string()],
                 )?;
             }
@@ -231,6 +234,9 @@ impl StoreSession<'_> {
     }
 
     fn reroute_configuration(&mut self) -> Result<bool> {
+        if !self.state.may_exchange_data(self.identity.node.id()) {
+            return Ok(false);
+        }
         if self.state.state().peer.is_some() {
             let before = self.db.total_changes();
             if !self.identity.can_administer(&self.state) {
@@ -238,7 +244,9 @@ impl StoreSession<'_> {
                 let ids = self.db.prepare("SELECT e.id FROM configuration_edits e JOIN configuration_pending p USING(origin,id) WHERE origin=?1 AND result IS NULL ORDER BY e.rowid LIMIT 64")?.query_map([origin],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                 for id in ids {
                     let edit = pending::load(self.db, origin, &id)?;
-                    if administration::edit_identity(&edit).is_some() {
+                    if suspension::delegatable(&edit)
+                        && !suspension::invalidated(self.db, origin, &id)?
+                    {
                         self.queue_configuration(origin, Uuid::parse_str(&id)?, "", edit)?;
                     }
                 }

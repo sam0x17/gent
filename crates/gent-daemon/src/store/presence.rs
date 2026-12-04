@@ -263,6 +263,7 @@ impl StoreSession<'_> {
 
     pub(super) fn refresh_nodes(&self, health: &crate::sync::health::Health) -> Result<Value> {
         if self.config.relay.is_some()
+            && self.state.may_exchange_data(self.identity.node.id())
             && self
                 .state
                 .authorize_node(
@@ -319,6 +320,7 @@ impl StoreSession<'_> {
         let mut queued = 0;
         for (peer, key) in peers {
             if peer == self.identity.node.id()
+                || !self.state.may_exchange_data(&peer)
                 || !self
                     .state
                     .transport_host(&peer)
@@ -432,8 +434,11 @@ impl StoreSession<'_> {
             } else {
                 ("unknown", "awaiting_first_round_trip")
             };
+            let messaging_enabled = self.state.may_exchange_data(id);
             nodes.push(
-                json!({"id":id,"name":member.name,"can_configure":member.can_configure,
+                json!({"id":id,"name":member.name,"can_configure":member.can_configure && messaging_enabled,
+                "admin_granted":member.can_configure,"suspended":member.suspended,
+                "messaging_enabled":messaging_enabled,
                 "hosted_by":member.hosted_by,"transport":transport,
                 "is_owner":owner.as_ref().map(|owner| owner == id),
                 "wire_version":if host==self.identity.node.id() {crate::messages::wire::CURRENT_CAPABILITY} else {self.wire_version(host)?},
@@ -452,13 +457,14 @@ impl Store {
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let state = self.identity.state(&tx)?;
         let timestamp = requests::clock(&tx, now())?;
-        if state
-            .authorize_node(
-                self.identity.node.id(),
-                &self.identity.node.public_key(),
-                timestamp as u64,
-            )
-            .is_err()
+        if !state.may_exchange_data(self.identity.node.id())
+            || state
+                .authorize_node(
+                    self.identity.node.id(),
+                    &self.identity.node.public_key(),
+                    timestamp as u64,
+                )
+                .is_err()
         {
             tx.commit()?;
             return Ok(false);

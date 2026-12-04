@@ -43,6 +43,7 @@ impl Destination {
 }
 
 pub(super) struct Endpoint {
+    home: PathBuf,
     pub origin: String,
     pub host: String,
     pub base: String,
@@ -83,6 +84,7 @@ fn endpoint(home: &Path, options: &Run) -> Result<Endpoint> {
     let origin = public.origin().ascii_serialization();
     let base = format!("{origin}{prefix}");
     Ok(Endpoint {
+        home: home.to_owned(),
         origin,
         host: public[url::Position::BeforeHost..url::Position::AfterPort].into(),
         base,

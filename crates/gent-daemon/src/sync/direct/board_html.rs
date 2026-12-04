@@ -26,6 +26,12 @@ fn validate(probes: &[HtmlProbe]) -> Result<()> {
     Ok(())
 }
 
+async fn admit(store: SharedStore, endpoint: EndpointId, probes: &[HtmlProbe]) -> Result<()> {
+    let probes = probes.to_vec();
+    let nodes = local(store.clone(), move |s| s.board_participants(&probes)).await?;
+    admission::direct(store, endpoint, nodes).await
+}
+
 pub(super) async fn serve(conn: &Connection, store: SharedStore) -> Result<()> {
     loop {
         let (mut send, mut recv) =
@@ -39,6 +45,7 @@ pub(super) async fn serve(conn: &Connection, store: SharedStore) -> Result<()> {
             let probes: Vec<HtmlProbe> = serde_json::from_slice(json)?;
             validate(&probes)?;
             let endpoint = conn.remote_id();
+            admit(store.clone(), endpoint, &probes).await?;
             let rows = local(store.clone(), move |s| {
                 s.serve_board_html(endpoint, checkpoint, &probes)
             })
@@ -76,6 +83,7 @@ pub(crate) async fn read(
             .await
             .context("board carrier unavailable")?;
         let (mut send, mut recv) = conn.open_bi().await?;
+        admit(store.clone(), endpoint, &probes).await?;
         let mut input = checkpoint.to_vec();
         serde_json::to_writer(&mut input, &probes)?;
         send.write_all(&input).await?;

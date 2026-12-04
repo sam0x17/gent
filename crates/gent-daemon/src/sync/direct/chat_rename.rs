@@ -24,10 +24,12 @@ pub(super) async fn serve(conn: &Connection, store: SharedStore) -> Result<()> {
             recv.read_exact(&mut hello).await?;
             ensure!(hello == [1], "unknown rename session");
             let endpoint = conn.remote_id();
+            admission::direct(store.clone(), endpoint, Vec::new()).await?;
             local(store.clone(), move |s| s.direct_allowed(endpoint)).await?;
             send.write_all(&[1]).await?;
             let command: Command = serde_json::from_slice(&recv.read_to_end(FRAME).await?)?;
             let id = command.id;
+            admission::direct(store.clone(), endpoint, vec![command.publisher.clone()]).await?;
             let decision =
                 local(store.clone(), move |s| s.serve_rename(endpoint, &command)).await?;
             send.write_all(&serde_json::to_vec(&Reply { id, decision })?)
@@ -50,10 +52,22 @@ impl Direct {
             let (mut send, mut recv) = conn.open_bi().await?;
             // Opening a stream on a cached QUIC connection can succeed after the
             // peer went offline. Prove a live receiver before marking dispatch.
+            admission::direct(
+                store.clone(),
+                endpoint,
+                vec![work.command.publisher.clone()],
+            )
+            .await?;
             send.write_all(&[1]).await?;
             let mut ready = [0];
             recv.read_exact(&mut ready).await?;
             ensure!(ready == [1], "rename carrier did not confirm support");
+            admission::direct(
+                store.clone(),
+                endpoint,
+                vec![work.command.publisher.clone()],
+            )
+            .await?;
             let bytes = serde_json::to_vec(&work.command)?;
             ensure!(bytes.len() <= FRAME, "rename command too large");
             let command = work.command.clone();

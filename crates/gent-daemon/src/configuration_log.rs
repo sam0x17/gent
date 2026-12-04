@@ -1,21 +1,53 @@
 //! Ordered configuration transport. No network operation holds the Store lock.
 //! Migration activation and trusted joining remain separate control-plane work.
+use crate::sync::admission::FEATURE;
 use crate::{
     access, config,
     store::Store,
     sync::{Relay, bounded},
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use gent_protocol::configuration_log::{Bootstrap, Commit, Head, MAX_COMMIT_BYTES, Receipt};
 use reqwest::StatusCode;
+
 use serde::de::DeserializeOwned;
 use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
 
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct OwnStatus {
+    node_id: String,
+    suspended: bool,
+    data_allowed: bool,
+    generation: u64,
+    sequence: u64,
+}
+
 pub struct ConfigurationRelay {
     relay: Relay,
+}
+
+pub(crate) async fn service_own_status(
+    store: Arc<Mutex<Store>>,
+    credential: String,
+) -> Result<serde_json::Value> {
+    let (relay, node) = access::run(store, "service suspension status", move |s| {
+        s.require_owner_credential(&credential)?;
+        Ok((
+            s.transport_relay
+                .clone()
+                .context("service suspension status offline")?,
+            s.local_node_id().to_owned(),
+        ))
+    })
+    .await?;
+    let status = ConfigurationRelay::from_relay(relay)
+        .own_status(&node)
+        .await?;
+    Ok(serde_json::to_value(status)?)
 }
 
 impl ConfigurationRelay {
@@ -53,7 +85,51 @@ impl ConfigurationRelay {
         )?))
     }
 
+    async fn own_status(&self, node: &str) -> Result<OwnStatus> {
+        ensure!(
+            self.relay.service(),
+            "node suspension requires a node-bound relay credential"
+        );
+        let response = self
+            .relay
+            .client
+            .get(self.relay.origin.join("v1/configuration/status")?)
+            .header(reqwest::header::CACHE_CONTROL, "no-store")
+            .send()
+            .await?;
+        ensure!(
+            response.status() != StatusCode::NOT_FOUND,
+            "upgrade the relay to support node suspension"
+        );
+        ensure!(
+            response.status() == StatusCode::OK,
+            "service suspension status unavailable ({})",
+            response.status()
+        );
+        ensure!(
+            response.headers().get(FEATURE).is_some_and(|v| v == "1"),
+            "upgrade the relay to support node suspension"
+        );
+        let status: OwnStatus = serde_json::from_slice(&bounded(response, 2048).await?)?;
+        ensure!(
+            status.node_id == node
+                && status.sequence <= gent_protocol::configuration_log::MAX_SEQUENCE
+                && status.generation <= status.sequence
+                && !(status.suspended && status.data_allowed),
+            "service suspension status mismatch"
+        );
+        Ok(status)
+    }
+
     async fn publish(&self, commit: &Commit) -> Result<Option<Receipt>> {
+        let policy_write = commit.suspension.is_some() || commit.resume.is_some();
+        if policy_write {
+            let status = self.own_status(&commit.header.origin).await?;
+            if status.sequence != commit.header.previous.sequence {
+                return Ok(None);
+            }
+            ensure!(status.data_allowed, "configuration writer is suspended");
+        }
         let response = self
             .relay
             .client
@@ -69,6 +145,10 @@ impl ConfigurationRelay {
             "configuration relay write failed ({})",
             response.status()
         );
+        ensure!(
+            !policy_write || response.headers().get(FEATURE).is_some_and(|v| v == "1"),
+            "service did not acknowledge suspension enforcement"
+        );
         let receipt: Receipt = serde_json::from_slice(&bounded(response, 4096).await?)?;
         ensure!(
             receipt.cluster == commit.header.cluster
@@ -77,6 +157,12 @@ impl ConfigurationRelay {
                 && receipt.intent == commit.header.intent,
             "configuration retry receipt mismatch"
         );
+        if policy_write {
+            ensure!(
+                gent_crypto::configuration_log::verify(commit)? == receipt,
+                "service acknowledged a different policy commit"
+            );
+        }
         Ok(Some(receipt))
     }
 
@@ -89,6 +175,41 @@ impl ConfigurationRelay {
             commit.header.previous.sequence + 1 == sequence,
             "configuration record sequence mismatch"
         );
+        let generation = commit
+            .suspension
+            .as_ref()
+            .map(|policy| policy.generation)
+            .or_else(|| commit.resume.as_ref().map(|_| sequence));
+        if let Some(generation) = generation {
+            let node = access::run(store.clone(), "configuration identity", |s| {
+                Ok(s.local_node_id().to_owned())
+            })
+            .await?;
+            let status = self.own_status(&node).await?;
+            ensure!(
+                status.sequence >= sequence && status.generation >= generation,
+                "service has not confirmed this suspension policy"
+            );
+            if status.sequence == sequence {
+                ensure!(
+                    status.generation == generation,
+                    "service suspension generation mismatch"
+                );
+                if let Some(policy) = &commit.suspension {
+                    ensure!(
+                        status.data_allowed == policy.active(&node),
+                        "service suspension status mismatch"
+                    );
+                }
+                if commit
+                    .resume
+                    .as_ref()
+                    .is_some_and(|delta| delta.target == node)
+                {
+                    ensure!(!status.suspended, "service has not confirmed resumption");
+                }
+            }
+        }
         access::run(store, "configuration commit", move |store| {
             store.accept_configuration_commit(&commit)
         })
@@ -228,5 +349,42 @@ impl ConfigurationRelay {
             progressed = true;
         }
         Ok(progressed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn own_status_stays_available_to_the_suspended_node_and_binds_its_identity() -> Result<()>
+    {
+        let node = uuid::Uuid::new_v4().to_string();
+        let data = serde_json::to_vec(
+            &serde_json::json!({"node_id": node, "generation": 7, "sequence": 8, "suspended": true, "data_allowed": false}),
+        )?;
+        let echo = "X-Gent-Suspension: 1\r\n";
+        let (relay, requests) = crate::sync::test_http::service(vec![
+            (200, data.clone(), echo),
+            (200, data.clone(), echo),
+            (200, data, ""),
+        ])
+        .await;
+        let configuration = ConfigurationRelay::from_relay(relay);
+        assert!(configuration.own_status(&node).await?.suspended);
+        assert!(
+            configuration
+                .own_status(&uuid::Uuid::new_v4().to_string())
+                .await
+                .is_err()
+        );
+        assert!(configuration.own_status(&node).await.is_err());
+        assert!(
+            requests
+                .await?
+                .iter()
+                .all(|(head, _)| head.starts_with("GET /v1/configuration/status "))
+        );
+        Ok(())
     }
 }

@@ -47,21 +47,43 @@ fn link_id(state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
     ))
 }
 
+// MLS package/group creation remains idempotent across suspension, including
+// when only one peer installed the pair. Bind fresh bootstrap messages and
+// their mailboxes to the signed interval before they may finish that setup.
+fn signal_link(state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
+    let link = link_id(state, a, b)?;
+    let floor = state
+        .data_revision_floor(a)
+        .context("mesh origin suspended")?
+        .max(
+            state
+                .data_revision_floor(b)
+                .context("mesh target suspended")?,
+        );
+    Ok(if floor == 0 {
+        link
+    } else {
+        scoped_id(
+            b"gent/mesh-link/interval/v1\0",
+            &[link.as_bytes(), &floor.to_be_bytes()],
+        )
+    })
+}
+
+fn signal_id(link: Uuid, origin: &str, target: &str, step: &[u8]) -> Uuid {
+    scoped_id(
+        b"gent/mesh-signal/v1\0",
+        &[link.as_bytes(), origin.as_bytes(), target.as_bytes(), step],
+    )
+}
+
 impl MeshEnvelope {
     fn id(&self) -> Uuid {
         let step = match self.signal {
             MeshSignal::Offer { .. } => b"offer".as_slice(),
             MeshSignal::Welcome { .. } => b"welcome".as_slice(),
         };
-        scoped_id(
-            b"gent/mesh-signal/v1\0",
-            &[
-                self.link.as_bytes(),
-                self.origin.as_bytes(),
-                self.target.as_bytes(),
-                step,
-            ],
-        )
+        signal_id(self.link, &self.origin, &self.target, step)
     }
     fn current(&self, state: &VerifiedState) -> Result<bool> {
         let (Some(origin), Some(target)) = (
@@ -76,11 +98,15 @@ impl MeshEnvelope {
         if origin.hosted_by.is_some() || target.hosted_by.is_some() {
             return Ok(false);
         }
+        if !state.may_exchange_data(&self.origin) || !state.may_exchange_data(&self.target) {
+            return Ok(false);
+        }
+        let current = self.link == signal_link(state, &self.origin, &self.target)?;
         ensure!(
-            self.link == link_id(state, &self.origin, &self.target)?,
+            current || state.state().peer.is_some(),
             "invalid mesh link identity"
         );
-        Ok(true)
+        Ok(current)
     }
     fn validate_size(&self) -> Result<()> {
         match &self.signal {
@@ -139,7 +165,10 @@ impl Store {
     /// after a crash without consuming another key package or creating a group.
     pub(crate) fn mesh_tick(&mut self) -> Result<bool> {
         let state = self.identity.state(&self.db)?;
-        if self.config.relay.is_none() || state.require_fresh(now() as u64).is_err() {
+        if self.config.relay.is_none()
+            || !state.may_exchange_data(self.local_node_id())
+            || state.require_fresh(now() as u64).is_err()
+        {
             return Ok(false);
         }
         state.authorize_node(
@@ -175,11 +204,12 @@ impl Store {
             let mut candidates = Vec::new();
             for peer in state.state().nodes.keys().filter(|p| {
                 *p != self.identity.node.id()
+                    && state.may_exchange_data(p)
                     && *p != writer
                     && state.transport_host(p).is_ok_and(|host| host == p.as_str())
             }) {
                 let known: bool = if state.state().peer.is_some() {
-                    self.db.query_row("SELECT EXISTS(SELECT 1 FROM network_links WHERE peer=?1) OR EXISTS(SELECT 1 FROM mesh_direct_outbox WHERE peer=?1)", [peer], |r| r.get(0))?
+                    self.direct_mesh_offer_known(&state, peer)?
                 } else {
                     self.db.query_row("SELECT EXISTS(SELECT 1 FROM network_links WHERE peer=?1) OR EXISTS(SELECT 1 FROM mesh_peers WHERE peer=?1)", [peer], |r| r.get(0))?
                 };
@@ -213,11 +243,11 @@ impl Store {
             .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut ready = peers.into_iter().filter(|(peer, key, _, _)| {
-            state
-                .state()
-                .nodes
-                .get(peer)
-                .is_some_and(|n| n.signing_key.as_slice() == key && n.hosted_by.is_none())
+            state.state().nodes.get(peer).is_some_and(|n| {
+                n.signing_key.as_slice() == key
+                    && n.hosted_by.is_none()
+                    && state.may_exchange_data(peer)
+            })
         });
         for (peer, _, outgoing, incoming) in ready.by_ref().take(BATCH) {
             self.install_data_link(&peer, &outgoing, &incoming, &[])?;
@@ -233,6 +263,7 @@ impl Store {
 
     fn offer_mesh(&self, state: &VerifiedState, writer: &str, peer: &str) -> Result<()> {
         let link = link_id(state, self.identity.node.id(), peer)?;
+        let interval = signal_link(state, self.identity.node.id(), peer)?;
         let request = scoped_id(
             b"gent/mesh-package/v1\0",
             &[link.as_bytes(), self.identity.node.id().as_bytes()],
@@ -242,7 +273,7 @@ impl Store {
         let tx = self.db.unchecked_transaction()?;
         let current = self.identity.state(&tx)?;
         ensure!(
-            link_id(&current, self.identity.node.id(), peer)? == link,
+            signal_link(&current, self.identity.node.id(), peer)? == interval,
             "mesh authority changed"
         );
         let key = current.state().nodes[peer].signing_key;
@@ -257,7 +288,7 @@ impl Store {
                 target: peer.into(),
                 origin_key: self.identity.node.public_key(),
                 target_key: key,
-                link,
+                link: interval,
                 signal: MeshSignal::Offer {
                     key_package: STANDARD.encode(package),
                 },
@@ -304,7 +335,8 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         ensure!(
-            saved.0 == envelope.origin_key && saved.1 == envelope.link.to_string(),
+            saved.0 == envelope.origin_key
+                && saved.1 == link_id(&state, self.identity.node.id(), peer)?.to_string(),
             "mesh attempt belongs to another peer key"
         );
         let mut endpoint = OrderedEndpoint::open_runtime(&self.home, &self.identity.node)?;
@@ -312,7 +344,10 @@ impl Store {
             MeshSignal::Offer { key_package } => {
                 let request = scoped_id(
                     b"gent/mesh-stream/v1\0",
-                    &[envelope.link.as_bytes(), self.identity.node.id().as_bytes()],
+                    &[
+                        link_id(&state, self.identity.node.id(), peer)?.as_bytes(),
+                        self.identity.node.id().as_bytes(),
+                    ],
                 );
                 let packet = endpoint.create(
                     request,

@@ -6,13 +6,20 @@ impl Store {
     pub(crate) fn queue_configuration_renewal(&self) -> Result<u64> {
         let state = self.identity.state(&self.db)?;
         let remaining = state.state().expires_at.saturating_sub(now() as u64);
-        if state.state().peer.is_none()
-            || remaining > 6 * 60 * 60
-            || !state
-                .state()
-                .nodes
-                .get(self.identity.node.id())
-                .is_some_and(|n| n.can_configure)
+        if state.state().peer.is_none() || !self.identity.can_administer(&state) {
+            return Ok(remaining);
+        }
+        // After a direct resume the administrator initially has a node-bound
+        // writer certificate. A full renewal restores the shared capability
+        // used by other operations, including hosted web admission.
+        if remaining > 6 * 60 * 60
+            && !self
+                .db
+                .prepare_cached(
+                    "SELECT 1 FROM peer_configuration JOIN peer_writer_certificate USING(singleton)
+             WHERE active=1 AND capability IS NULL",
+                )?
+                .exists([])?
         {
             return Ok(remaining);
         }
@@ -56,8 +63,16 @@ impl Store {
         session.timestamp = session
             .timestamp
             .max(session.state.state().issued_at.try_into()?);
-        if let Err(error) = session.revision_for_edit_with(self.identity.node.id(), &edit, &signer)
-        {
+        let revision = configuration::suspension::check_pending(&tx, self.identity.node.id(), id)
+            .and_then(|()| match edit {
+                ConfigurationEdit::SetNodeSuspended {
+                    suspended: false, ..
+                } => session.authorize_suspension(self.identity.node.id(), &edit),
+                _ => session
+                    .revision_for_edit_with(self.identity.node.id(), &edit, &signer)
+                    .map(|_| ()),
+            });
+        if let Err(error) = revision {
             if error
                 .chain()
                 .any(|e| e.is::<rusqlite::Error>() || e.is::<std::io::Error>())

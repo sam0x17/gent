@@ -348,6 +348,7 @@ enum ClusterCommand {
     /// Resume service setup or refresh this node's revoked/expired credential.
     /// Stop the daemon first; sign into the original account with gent auth login.
     Connect,
+    /// Show local cluster status and this node's messaging status at the relay.
     Status,
     /// Renew the locally held owner-signed configuration lease.
     Renew,
@@ -452,6 +453,16 @@ enum NodeCommand {
         #[arg(value_name = "NODE_NAME_OR_ID")]
         node: String,
         new_name: String,
+    },
+    /// Suspend another enrolled node by its exact ID or unique name.
+    Suspend {
+        #[arg(value_name = "NODE_NAME_OR_ID")]
+        node: String,
+    },
+    /// Restore a suspended node from another active cluster member.
+    Resume {
+        #[arg(value_name = "NODE_NAME_OR_ID")]
+        node: String,
     },
     /// List durable removal progress. Confirmation refers to service access, not peer sync.
     Removals {
@@ -976,7 +987,10 @@ async fn execute(cli: Cli) -> Result<()> {
             pairing::serve(&home).await?;
             return Ok(());
         }
-        Some(Command::Cluster { .. }) => owner(&home, OwnerOp::Status).await?,
+        Some(Command::Cluster {
+            command: Some(ClusterCommand::Status),
+        }) => node::cluster_status(&home).await?,
+        Some(Command::Cluster { command: None }) => owner(&home, OwnerOp::Status).await?,
         Some(Command::Daemon { .. } | Command::Auth { .. } | Command::Desktop(_)) => unreachable!(),
         Some(Command::Hooks { .. } | Command::Completions { .. }) => unreachable!(),
         Some(Command::Mcp {
@@ -1157,6 +1171,12 @@ async fn execute(cli: Cli) -> Result<()> {
             let id = node::resolve_id(&nodes, &node)?;
             node::rename(&home, &request_id, id, &new_name).await?
         }
+        Some(Command::Node {
+            command: Some(NodeCommand::Suspend { node }),
+        }) => node::set_suspended_by_selector(&home, &request_id, &node, true).await?,
+        Some(Command::Node {
+            command: Some(NodeCommand::Resume { node }),
+        }) => node::set_suspended_by_selector(&home, &request_id, &node, false).await?,
         Some(Command::Node {
             command: Some(NodeCommand::Admin { command }),
         }) => {

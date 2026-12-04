@@ -10,17 +10,33 @@ use tokio_tungstenite::{
     tungstenite::{Error, client::IntoClientRequest, protocol::WebSocketConfig},
 };
 
+#[derive(Debug)]
+pub(super) struct UpgradeRequired;
+
+impl std::fmt::Display for UpgradeRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("service watch requires a relay upgrade")
+    }
+}
+
 pub(super) async fn connect(
     relay: &Relay,
     url: &str,
     mut offer: bool,
     take_over: bool,
+    revision: Option<u64>,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, bool, bool)> {
     loop {
         // Each attempt generates a fresh upgrade key and uses the same trusted
         // origin, TLS settings and bearer. The connector never follows redirects.
         let mut request = url.into_client_request()?;
         let headers = request.headers_mut();
+        if let Some(revision) = revision {
+            headers.insert(
+                crate::sync::admission::REVISION,
+                revision.to_string().parse()?,
+            );
+        }
         if let Some(cluster) = &relay.cluster {
             headers.insert("X-Gent-Cluster", cluster.parse()?);
         }
@@ -55,11 +71,24 @@ pub(super) async fn connect(
         .await
         .context("push connection timed out")?;
         match result {
+            Err(Error::Http(response))
+                if revision.is_some() && matches!(response.status().as_u16(), 404 | 405) =>
+            {
+                return Err(anyhow::Error::msg(UpgradeRequired));
+            }
             Err(Error::Http(response)) if offer && response.status().as_u16() == 409 => {
                 offer = false
             }
             result => {
                 let (socket, response) = result?;
+                anyhow::ensure!(
+                    revision.is_none()
+                        || response
+                            .headers()
+                            .get(crate::sync::admission::FEATURE)
+                            .is_some_and(|v| v == "1"),
+                    UpgradeRequired
+                );
                 let negotiated = offer
                     && response
                         .headers()

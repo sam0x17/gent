@@ -82,6 +82,16 @@ pub(super) async fn receive(
     group: Vec<u8>,
     packets: Vec<Packet>,
 ) -> Result<Receipt> {
+    match &peer {
+        Peer::ObservedEndpoint(endpoint, _) => {
+            admission::direct(store.clone(), *endpoint, Vec::new()).await?
+        }
+        Peer::Helper(endpoint, _, pin) => {
+            admission::direct(store.clone(), *endpoint, vec![pin.helper_node().to_owned()]).await?
+        }
+        // The authenticated relay admits each routed WSS frame.
+        Peer::Node(_) => {}
+    }
     local(store, move |s| {
         let count = packets.len();
         let last = packets.last().map(Packet::sequence);
@@ -180,7 +190,8 @@ where
     let Some(pending) = prepared.peer(store.clone(), group).await? else {
         return Ok(None);
     };
-    local(store.clone(), |s| s.require_node_delivery()).await?;
+    let g = group.to_vec();
+    local(store.clone(), move |s| s.check_data_outgoing(&g)).await?;
     pending.exchange(store, group, exchange).await.map(Some)
 }
 

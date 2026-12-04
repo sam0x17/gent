@@ -20,6 +20,12 @@ use std::{
 };
 use storage::Record;
 
+pub(crate) async fn authority_revision(home: &Path) -> Result<u64> {
+    owner(home, OwnerOp::Status).await?["authority"]["revision"]
+        .as_u64()
+        .context("missing signed cluster revision")
+}
+
 pub(crate) fn origin(home: &Path) -> Result<String> {
     #[cfg(feature = "test-web-bridge")]
     if let Some(raw) = std::env::var_os("GENT_TEST_WEB_ORIGIN") {

@@ -54,7 +54,7 @@ impl StoreSession<'_> {
     pub(super) fn replica_tree(&self) -> Result<tree::Tree> {
         let mut chats = Vec::new();
         for chat in self.all_agents()? {
-            if !self.state.state().nodes.contains_key(&chat.node_id) {
+            if !self.state.may_exchange_data(&chat.node_id) {
                 continue;
             }
             if self.local_node(&chat.node_id) {

@@ -16,6 +16,7 @@ const TABLES: &[(&str, &str)] = &[
     ("network_origins", "agent IN wp"),
     ("exchanges", "a IN wa OR b IN wa"),
     ("messages", "id IN wm"),
+    ("message_admissions", "message IN wm"),
     ("relay_attachments", "intermediary IN wa"),
     ("relay_turns", "intermediary IN wa OR target IN wa"),
     ("request_clock", "1=1"),
@@ -152,7 +153,20 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
     super::require_pro(home, &cfg, "Hosted node checkpoints")?;
     let mut db = encrypted::open_database(home, "state.sqlite3")?;
     db.execute_batch("PRAGMA query_only=ON;")?;
+    let identity = crate::runtime::Identity::load(home, &cfg)?;
+    let carrier_floor = |db: &Connection| -> Result<u64> {
+        let state = identity.state(db)?;
+        state.require_fresh(now() as u64)?;
+        ensure!(
+            state.transport_host(node)? == identity.node.id(),
+            "web carrier changed"
+        );
+        state
+            .data_revision_floor(node)
+            .context("web node or current carrier unavailable")
+    };
     let tx = db.transaction()?;
+    let floor = carrier_floor(&tx)?;
     super::check_epoch(&tx, node, epoch)?;
     let revision = tx.query_row(
         "SELECT revision FROM hosted_checkpoints WHERE node=?1 AND lease_until>?2",
@@ -197,6 +211,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
+                | "message_admissions"
                 | "chat_message_dates"
         ) && names.is_empty()
         {
@@ -216,6 +231,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
+                | "message_admissions"
                 | "chat_message_dates"
         ) && rows.is_empty()
         {
@@ -281,6 +297,10 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
     }
     // Recheck against a fresh read after capturing the stable snapshot.
     tx.commit()?;
+    ensure!(
+        carrier_floor(&db)? == floor,
+        "web suspension changed during checkpoint"
+    );
     if epoch.is_some() {
         super::check_epoch(&db, node, epoch)?;
     }
@@ -302,9 +322,10 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
 pub(in crate::store) fn restore(
     parent: &Connection,
     snapshot: &Snapshot,
-    anchor: &gent_crypto::TrustAnchor,
+    authority: &VerifiedState,
     node: &str,
 ) -> Result<()> {
+    let anchor = authority.anchor();
     ensure!(!parent.is_autocommit(), "web restore requires transaction");
     ensure!(
         snapshot.version
@@ -338,6 +359,7 @@ pub(in crate::store) fn restore(
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
+                | "message_admissions"
                 | "chat_message_dates"
         ) && !snapshot.tables.contains_key(table)
         {
@@ -365,6 +387,7 @@ pub(in crate::store) fn restore(
             insert.execute(params_from_iter(values))?;
         }
     }
+    import::validate_admissions(&source, authority.checkpoint().revision)?;
     // Enforce each selection predicate again before importing any data.
     for &(table, predicate) in TABLES {
         let outside: bool = source.query_row(
@@ -417,9 +440,12 @@ pub(in crate::store) fn restore(
     for &(table, _) in &TABLES[2..] {
         if matches!(
             table,
-            "dashboard_times" | "dashboard_publications" | "dashboard_grants"
+            "dashboard_times"
+                | "dashboard_publications"
+                | "dashboard_grants"
+                | "message_admissions"
         ) {
-            // Imported and checked against the portable board in the same transaction.
+            // Boards and messages merge their dependent records with each primary row.
             continue;
         }
         if table == "dashboards" {

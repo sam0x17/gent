@@ -133,7 +133,9 @@ impl StoreSession<'_> {
         self.state.require_fresh(self.timestamp as u64)?;
         let admin = self.get_agent(administrator)?;
         ensure!(
-            !admin.revoked && self.state.transport_host(&admin.node_id)? == origin,
+            !admin.revoked
+                && self.state.may_exchange_data(&admin.node_id)
+                && self.state.transport_host(&admin.node_id)? == origin,
             UNAVAILABLE
         );
         // Validate ALL scope/visibility checks against the pre-edit policy.

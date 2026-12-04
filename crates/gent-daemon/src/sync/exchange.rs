@@ -22,6 +22,7 @@ impl Reply {
     }
 }
 struct Call {
+    scope: Option<admission::Scope>,
     operation: binary::Operation,
     reply: oneshot::Sender<Result<Reply>>,
 }
@@ -64,7 +65,7 @@ impl Exchange {
                     match tokio::time::timeout_at(deadline, receiver.recv()).await {
                         Ok(Some(call)) => {
                             let next = estimate(&call.operation, binary);
-                            if size + next > wire::MAX_BYTES {
+                            if size + next > wire::MAX_BYTES || call.scope != calls[0].scope {
                                 carry = Some(call);
                                 break;
                             }
@@ -82,12 +83,11 @@ impl Exchange {
                     continue;
                 }
                 let result = post(&client, &origin, &calls, &measured, &mut binary).await;
-                if matches!(&result, Ok(None)) {
-                    unsupported = Some(Instant::now());
-                    legacy(&client, &origin, calls, &measured).await;
-                    continue;
-                }
                 match result {
+                    Ok(None) => {
+                        unsupported = Some(Instant::now());
+                        legacy(&client, &origin, calls, &measured).await;
+                    }
                     Ok(Some(results)) => {
                         for (call, result) in calls.into_iter().zip(results) {
                             if result.status == StatusCode::PAYLOAD_TOO_LARGE {
@@ -97,11 +97,11 @@ impl Exchange {
                             let _ = call.reply.send(Ok(result));
                         }
                     }
-                    _ => {
+                    Err(error) => {
                         for call in calls {
-                            let _ = call.reply.send(Err(anyhow::anyhow!(
-                                "relay exchange unavailable; retained operations will retry"
-                            )));
+                            let _ = call
+                                .reply
+                                .send(Err(anyhow::anyhow!("relay exchange unavailable: {error}")));
                         }
                     }
                 }
@@ -109,7 +109,15 @@ impl Exchange {
         });
         Arc::new(Self { sender, metrics })
     }
+    #[cfg(test)]
     pub(super) async fn request(&self, operation: binary::Operation) -> Result<Reply> {
+        self.scoped_request(operation, None).await
+    }
+    async fn scoped_request(
+        &self,
+        operation: binary::Operation,
+        scope: Option<admission::Scope>,
+    ) -> Result<Reply> {
         ensure!(
             !operation.compact && operation.valid(),
             "invalid canonical mailbox operation"
@@ -118,7 +126,11 @@ impl Exchange {
         let (reply, response) = oneshot::channel();
         let result = tokio::time::timeout(Duration::from_secs(35), async {
             self.sender
-                .send(Call { operation, reply })
+                .send(Call {
+                    operation,
+                    scope,
+                    reply,
+                })
                 .await
                 .map_err(|_| anyhow::anyhow!("relay exchange stopped"))?;
             response.await.context("relay exchange stopped")?
@@ -204,13 +216,14 @@ async fn post(
     metrics
         .sent
         .fetch_add(bytes.len() as u64, Ordering::Relaxed);
-    let mut request = client
-        .post(origin.join(wire::ROUTE)?)
-        .header(header::CONTENT_TYPE, content_type);
+    let scope = calls[0].scope.as_ref();
+    let mut request =
+        admission::request(client, origin, reqwest::Method::POST, wire::ROUTE, scope)?
+            .header(header::CONTENT_TYPE, content_type);
     if using_binary && calls.iter().any(|c| c.operation.path.ends_with("/state")) {
         request = request.header(binary::STATE_RETIREMENT_HEADER, "1");
     }
-    let response = network_error::send(request.body(bytes)).await?;
+    let response = admission::send(request.body(bytes), scope).await?;
     if matches!(
         response.status(),
         StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
@@ -230,7 +243,8 @@ async fn post(
     }
     ensure!(
         response.status() == StatusCode::OK,
-        "relay exchange rejected"
+        "relay exchange rejected ({})",
+        response.status()
     );
     let advertised = response
         .headers()
@@ -308,11 +322,17 @@ async fn legacy(client: &Client, origin: &Url, calls: Vec<Call>, metrics: &Metri
                         .sent
                         .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                     let method = reqwest::Method::from_bytes(call.operation.method.as_bytes())?;
-                    let response = network_error::send(
-                        client
-                            .request(method, origin.join(&call.operation.path)?)
-                            .header(header::CONTENT_TYPE, "application/octet-stream")
-                            .body(bytes),
+                    let response = admission::send(
+                        admission::request(
+                            client,
+                            origin,
+                            method,
+                            &call.operation.path,
+                            call.scope.as_ref(),
+                        )?
+                        .header(header::CONTENT_TYPE, "application/octet-stream")
+                        .body(bytes),
+                        call.scope.as_ref(),
                     )
                     .await?;
                     let status = response.status();
@@ -333,23 +353,30 @@ async fn legacy(client: &Client, origin: &Url, calls: Vec<Call>, metrics: &Metri
 mod tests;
 impl Relay {
     pub(super) async fn mailbox(&self, method: &str, url: Url, body: Vec<u8>) -> Result<Reply> {
+        ensure!(
+            !self.service() || self.scope.is_some(),
+            "missing service mailbox scope"
+        );
         if let Some(exchange) = &self.exchange {
             return exchange
-                .request(binary::Operation {
-                    method: method.into(),
-                    path: url.path().into(),
-                    compact: false,
-                    body,
-                })
+                .scoped_request(
+                    binary::Operation {
+                        method: method.into(),
+                        path: url.path().into(),
+                        compact: false,
+                        body,
+                    },
+                    self.scope.clone(),
+                )
                 .await;
         }
-        let response = network_error::send(
-            self.client
-                .request(reqwest::Method::from_bytes(method.as_bytes())?, url)
-                .header(header::CONTENT_TYPE, "application/octet-stream")
-                .body(body),
-        )
-        .await?;
+        let response = self
+            .send_data(
+                self.data_request(reqwest::Method::from_bytes(method.as_bytes())?, url)?
+                    .header(header::CONTENT_TYPE, "application/octet-stream")
+                    .body(body),
+            )
+            .await?;
         let status = response.status();
         let body = bounded(response, wire::MAX_BYTES).await?;
         Ok(Reply { status, body })

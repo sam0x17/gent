@@ -200,13 +200,17 @@ impl<'a> EncryptedEndpoint<'a> {
         peers: &[(&str, &[u8])],
         now: u64,
     ) -> Result<Outgoing> {
-        self.transact(now, |session| session.create_group(request, peers))
+        self.transact(now, |session| {
+            session.check_data_nodes(peers.iter().map(|(id, _)| *id))?;
+            session.create_group(request, peers)
+        })
     }
 
     /// The expected roster is a trusted local decision, never a relay assertion.
     pub fn join(&mut self, invitation: &Outgoing, expected: &[&str], now: u64) -> Result<()> {
         self.transact(now, |session| {
             reject_ordered_group(session.db, &invitation.group_id)?;
+            session.check_data_nodes(expected.iter().copied())?;
             session.join(invitation, expected, None)
         })
     }
@@ -215,6 +219,7 @@ impl<'a> EncryptedEndpoint<'a> {
     pub fn send(&mut self, group_id: &[u8], id: Uuid, body: &[u8], now: u64) -> Result<Outgoing> {
         self.transact(now, |session| {
             reject_ordered_group(session.db, group_id)?;
+            session.check_data_group(group_id)?;
             session.send(group_id, id, body)
         })
     }
@@ -223,6 +228,7 @@ impl<'a> EncryptedEndpoint<'a> {
     pub fn rotate(&mut self, group_id: &[u8], request: Uuid, now: u64) -> Result<Outgoing> {
         self.transact(now, |session| {
             reject_ordered_group(session.db, group_id)?;
+            session.check_data_group(group_id)?;
             session.rotate(group_id, request)
         })
     }
@@ -232,6 +238,7 @@ impl<'a> EncryptedEndpoint<'a> {
     pub fn remove_revoked(&mut self, group_id: &[u8], request: Uuid, now: u64) -> Result<Outgoing> {
         self.transact(now, |session| {
             reject_ordered_group(session.db, group_id)?;
+            session.check_data_group(group_id)?;
             session.remove_revoked(group_id, request)
         })
     }
@@ -241,6 +248,7 @@ impl<'a> EncryptedEndpoint<'a> {
     pub fn receive(&mut self, group_id: &[u8], wire: &[u8], now: u64) -> Result<Received> {
         self.transact(now, |session| {
             reject_ordered_group(session.db, group_id)?;
+            session.check_data_group(group_id)?;
             session.receive(group_id, wire, None)
         })
     }
@@ -549,6 +557,37 @@ struct Session<'a> {
     configuration_only: bool,
 }
 impl<'a> Session<'a> {
+    fn check_data_nodes<'b>(&self, mut nodes: impl Iterator<Item = &'b str>) -> Result<()> {
+        ensure!(
+            self.state.may_exchange_data(self.signer.id())
+                && nodes.all(|node| self.state.may_exchange_data(node)),
+            "node unavailable for message transport"
+        );
+        Ok(())
+    }
+
+    fn check_data_group(&self, group_id: &[u8]) -> Result<()> {
+        let state = &self.state;
+        if state.state().nodes.values().any(|member| member.suspended) {
+            let group = load_group(&self.provider, group_id)?;
+            let blocked: BTreeSet<_> = state
+                .state()
+                .nodes
+                .iter()
+                .filter(|(id, _)| !state.may_exchange_data(id))
+                .map(|(_, member)| member.signing_key.as_slice())
+                .collect();
+            ensure!(
+                state.may_exchange_data(self.signer.id())
+                    && !group
+                        .members()
+                        .any(|member| blocked.contains(member.signature_key.as_slice())),
+                "node unavailable for message transport"
+            );
+        }
+        Ok(())
+    }
+
     fn load(
         db: &'a Connection,
         signer: &'a NodeIdentity,
@@ -988,6 +1027,8 @@ pub(crate) fn persist_authority(
         |row| row.get(0),
     )?;
     if runtime {
+        crate::store::invalidate_suspended_requests(db, updates)?;
+        crate::store::wake_jobs::invalidate_occurrences(db, identity.id(), updates)?;
         crate::store::hosted::invalidate_moved_routes(db, updates)?;
         let initialized: bool = db.query_row(
             "SELECT EXISTS(SELECT 1 FROM metadata WHERE key='signed_authority')",

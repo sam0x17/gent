@@ -22,7 +22,7 @@ pub(crate) struct Command {
     agent: Uuid,
     generation: u64,
     name: String,
-    publisher: String,
+    pub(crate) publisher: String,
     host: String,
     host_key: gent_crypto::PublicKey,
     authority: gent_crypto::Checkpoint,
@@ -333,8 +333,12 @@ impl StoreSession<'_> {
 
     fn pinned(&self, command: &Command) -> bool {
         self.state
-            .transport_host(&command.publisher)
-            .is_ok_and(|host| host == command.host)
+            .data_revision_floor(&command.publisher)
+            .is_some_and(|floor| command.authority.revision >= floor)
+            && self
+                .state
+                .transport_host(&command.publisher)
+                .is_ok_and(|host| host == command.host)
             && self
                 .state
                 .state()

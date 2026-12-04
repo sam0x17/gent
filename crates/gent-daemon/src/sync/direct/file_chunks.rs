@@ -28,7 +28,8 @@ impl Direct {
         let mut request = [0; 17];
         request[..16].copy_from_slice(object.as_bytes());
         request[16] = u8::try_from(index).ok()?;
-        let fetch = async |link: &Connection| {
+        let fetch = async |link: &Connection, helper: Option<&str>| {
+            admit_object(store.clone(), link.remote_id(), object, helper).await?;
             let (mut send, mut recv) = link.open_bi().await?;
             send.write_all(&request).await?;
             send.finish()?;
@@ -44,7 +45,7 @@ impl Direct {
                 .primary_pull_connection(&self.files, address, ALPN, LINKS)
                 .await
         {
-            if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, fetch(&link)).await {
+            if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, fetch(&link, None)).await {
                 return Some(bytes);
             }
             link.close(1u32.into(), b"file request failed");
@@ -61,19 +62,39 @@ impl Direct {
         let direct = selected_ip(&link);
         tokio::time::timeout_at(
             deadline,
-            local(store, move |s| {
-                authorize_session_path(s, &pin, &peer, direct)
+            local(store.clone(), {
+                let pin = pin.clone();
+                move |s| authorize_session_path(s, &pin, &peer, direct)
             }),
         )
         .await
         .ok()?
         .ok()?;
-        if let Ok(Ok(bytes)) = tokio::time::timeout_at(deadline, fetch(&link)).await {
+        if let Ok(Ok(bytes)) =
+            tokio::time::timeout_at(deadline, fetch(&link, Some(pin.helper_node()))).await
+        {
             return Some(bytes);
         }
         link.close(1u32.into(), b"file request failed");
         None
     }
+}
+
+async fn admit_object(
+    store: SharedStore,
+    endpoint: EndpointId,
+    object: Uuid,
+    helper: Option<&str>,
+) -> Result<()> {
+    let mut participants = local(store.clone(), move |s| {
+        Ok(s.file_transfer(&object.to_string())?
+            .context("file unavailable")?
+            .participants
+            .to_vec())
+    })
+    .await?;
+    participants.extend(helper.map(str::to_owned));
+    admission::direct(store, endpoint, participants).await
 }
 
 pub(super) async fn serve(
@@ -89,7 +110,15 @@ pub(super) async fn serve(
         tokio::time::timeout(OPERATION, async {
             let request = recv.read_to_end(17).await?;
             ensure!(request.len() == 17, "invalid file chunk request");
-            let object = Uuid::from_slice(&request[..16])?.to_string();
+            let object = Uuid::from_slice(&request[..16])?;
+            admit_object(
+                store.clone(),
+                conn.remote_id(),
+                object,
+                pin.as_ref().map(|p| p.helper_node()),
+            )
+            .await?;
+            let object = object.to_string();
             let index = u32::from(request[16]);
             ensure!(index < MAX_CHUNKS, "invalid file chunk index");
             let endpoint = conn.remote_id();

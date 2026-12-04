@@ -252,7 +252,13 @@ impl StoreSession<'_> {
             let relay = root.relay.as_ref().unwrap();
             let closed = if root.expires_at <= self.timestamp {
                 Some("expired")
-            } else if self.legacy_relay_revoked(relay) {
+            } else if self.legacy_relay_revoked(relay)
+                || !self.admitted_message(
+                    &root.id,
+                    &self.get_agent(&root.sender)?.node_id,
+                    &self.get_agent(&root.recipient)?.node_id,
+                )?
+            {
                 Some("revoked")
             } else {
                 None
@@ -424,7 +430,9 @@ impl StoreSession<'_> {
             closed.as_deref().unwrap()
         } else if self.legacy_relay_revoked(root.relay.as_ref().unwrap()) || rejected {
             "revoked"
-        } else if !self.relay_authorized(&root)? {
+        } else if !self.admitted_message(&root.id, &who.node_id, &target.node_id)?
+            || !self.relay_authorized(&root)?
+        {
             "blocked"
         } else if finished.is_some() {
             "completed"
@@ -572,7 +580,9 @@ impl StoreSession<'_> {
             "expired"
         } else if !valid_grant {
             "revoked"
-        } else if !self.config.policy.can_open(who, &target) {
+        } else if self.chat_floor(&who.node_id, &target.node_id).is_none()
+            || !self.config.policy.can_open(who, &target)
+        {
             "blocked"
         } else {
             "attached"
@@ -610,7 +620,9 @@ impl StoreSession<'_> {
         requests::admit(request_id, self.timestamp)?;
         let peer = self.get_agent(target)?;
         ensure!(
-            who.id != peer.id && self.config.policy.can_open(who, &peer),
+            who.id != peer.id
+                && self.chat_floor(&who.node_id, &peer.node_id).is_some()
+                && self.config.policy.can_open(who, &peer),
             UNAVAILABLE
         );
         let now = self.timestamp as u64;

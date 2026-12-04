@@ -135,6 +135,10 @@ pub struct Offer {
     pub anchor: TrustAnchor,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub owner_transitions: Vec<SignedOwnerTransition>,
+    /// Suspension checkpoint observed by the issuer. Earlier offers cannot
+    /// become current again when the issuer or its requester resumes.
+    #[serde(default, skip_serializing_if = "is_zero_revision")]
+    pub suspension_generation: u64,
     pub issuer_id: String,
     pub issuer_key: PublicKey,
     pub service: ServiceBinding,
@@ -250,7 +254,7 @@ impl SignedOffer {
                         .state()
                         .nodes
                         .get(&self.offer.issuer_id)
-                        .is_some_and(|n| n.can_configure),
+                        .is_some_and(|n| n.may_configure()),
                 "invitation issuer cannot administer this cluster"
             );
         }
@@ -259,6 +263,13 @@ impl SignedOffer {
             "invitation is from another owner epoch"
         );
         state.authorize_node(&self.offer.issuer_id, &self.offer.issuer_key, now)?;
+        ensure!(
+            state
+                .data_revision_floor(&self.offer.issuer_id)
+                .is_some_and(|floor| floor <= self.offer.suspension_generation)
+                && self.offer.suspension_generation <= state.state().suspension_generation,
+            "invitation issuer suspension changed"
+        );
         if let Purpose::NamedNode { inviter, .. } = &self.offer.purpose {
             let node = state
                 .state()
@@ -267,7 +278,10 @@ impl SignedOffer {
                 .context("inviting node is no longer enrolled")?;
             state.authorize_node(inviter, &node.signing_key, now)?;
             ensure!(
-                inviter == &self.offer.issuer_id || node.can_configure,
+                (inviter == &self.offer.issuer_id || node.may_configure())
+                    && state
+                        .data_revision_floor(inviter)
+                        .is_some_and(|floor| floor <= self.offer.suspension_generation),
                 "inviting node no longer has configuration authority"
             );
         }
@@ -355,7 +369,7 @@ impl OwnerInvitation {
                     .state()
                     .nodes
                     .get(issuer.id())
-                    .is_some_and(|n| n.can_configure),
+                    .is_some_and(|n| n.may_configure()),
             "node cannot issue invitations"
         );
         Self::issue_with(&issuer.key, 2, state, issuer, options, now)
@@ -370,6 +384,10 @@ impl OwnerInvitation {
         now: u64,
     ) -> Result<Self> {
         state.authorize_node(issuer.id(), &issuer.public_key(), now)?;
+        ensure!(
+            state.may_exchange_data(issuer.id()),
+            "invitation issuer is suspended"
+        );
         if let Some(node) = options.purpose.continuation() {
             state.authorize_node(&node.id, &node.key, now)?;
             let member = &state.state().nodes[&node.id];
@@ -408,6 +426,7 @@ impl OwnerInvitation {
             id: Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, now, 0)).to_string(),
             anchor: state.anchor().clone(),
             owner_transitions: state.state().owner_transitions.clone(),
+            suspension_generation: state.state().suspension_generation,
             issuer_id: issuer.id().into(),
             issuer_key: issuer.public_key(),
             service: options.service,

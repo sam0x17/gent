@@ -1,10 +1,14 @@
 //! Admission to an opaque ordered log. This authenticates possession of the
 //! current write capability, not node policy or encrypted state contents.
 //! Endpoints must additionally verify the node signature and prior authority.
-use anyhow::{Result, ensure};
+use crate::NodeIdentity;
+use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use gent_protocol::configuration_log::{Commit, Head, Header, MAX_CIPHERTEXT_BYTES, Receipt};
+use gent_protocol::configuration_log::{
+    Commit, Head, Header, MAX_CIPHERTEXT_BYTES, Receipt, SuspensionPolicy,
+};
+use gent_protocol::configuration_log::{ResumeDelta, WriterCertificate, valid_id};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
@@ -26,6 +30,21 @@ impl WriteCapability {
         Self(SigningKey::from_bytes(seed))
     }
 
+    #[cfg(feature = "invitation")]
+    pub(crate) fn certify_writer(
+        &self,
+        cluster: &str,
+        node: &str,
+        key: [u8; 32],
+    ) -> Result<WriterCertificate> {
+        let message = certificate_input(cluster, node, &key)?;
+        Ok(WriterCertificate {
+            node: node.into(),
+            key,
+            signature: self.0.sign(&message).to_bytes().to_vec(),
+        })
+    }
+
     /// Endpoint encrypted storage/envelopes only.
     pub fn secret(&self) -> Zeroizing<[u8; 32]> {
         Zeroizing::new(*self.0.as_bytes())
@@ -36,6 +55,15 @@ impl WriteCapability {
     }
 
     pub fn seal(&self, header: Header, ciphertext: &[u8]) -> Result<Commit> {
+        self.seal_projected(header, ciphertext, None)
+    }
+
+    pub fn seal_projected(
+        &self,
+        header: Header,
+        ciphertext: &[u8],
+        suspension: Option<SuspensionPolicy>,
+    ) -> Result<Commit> {
         ensure!(
             header.previous.write_key == self.public_key(),
             "wrong write capability"
@@ -47,6 +75,9 @@ impl WriteCapability {
         );
         let mut commit = Commit {
             header,
+            suspension,
+            resume: None,
+            writer_certificate: None,
             ciphertext: STANDARD.encode(ciphertext),
             signature: Vec::new(),
         };
@@ -81,7 +112,44 @@ fn ciphertext(commit: &Commit) -> Result<Vec<u8>> {
 }
 
 fn admission_input(commit: &Commit) -> Result<Vec<u8>> {
-    let mut input = ADMISSION_DOMAIN.to_vec();
+    if let Some(delta) = &commit.resume {
+        ensure!(
+            commit.header.version == 2
+                && commit.ciphertext.is_empty()
+                && commit.writer_certificate.is_none()
+                && commit.suspension.is_none()
+                && valid_id(&delta.target)
+                && delta.target != commit.header.origin
+                && delta.at_revision <= commit.header.previous.sequence,
+            "invalid configuration resume delta"
+        );
+        let mut bytes = b"gent/configuration-resume/v1\0".to_vec();
+        bytes.extend(serde_jcs::to_vec(&(&commit.header, delta))?);
+        return Ok(bytes);
+    }
+    ensure!(
+        commit.header.version == 1,
+        "missing configuration resume delta"
+    );
+    let mut input = if let Some(policy) = &commit.suspension {
+        ensure!(
+            policy.valid(commit.header.previous.sequence + 1),
+            "invalid transport projection"
+        );
+        let mut input = b"gent/configuration-admission/suspension/v1\0".to_vec();
+        input.extend(Sha256::digest(serde_jcs::to_vec(policy)?));
+        input
+    } else {
+        ADMISSION_DOMAIN.to_vec()
+    };
+    if let Some(cert) = &commit.writer_certificate {
+        ensure!(
+            commit.suspension.is_some(),
+            "certified writer requires transport policy"
+        );
+        input.extend(b"gent/configuration-certified/v1\0");
+        input.extend(serde_jcs::to_vec(cert)?);
+    }
     input.extend(serde_jcs::to_vec(&commit.header)?);
     input.extend(Sha256::digest(ciphertext(commit)?));
     Ok(input)
@@ -98,7 +166,21 @@ pub fn validate_write_key(key: &[u8; 32]) -> Result<()> {
 pub fn verify(commit: &Commit) -> Result<Receipt> {
     ensure!(commit.header.valid(), "invalid configuration header");
     validate_write_key(&commit.header.next_write_key)?;
-    let key = VerifyingKey::from_bytes(&commit.header.previous.write_key)?;
+    let key = if let Some(cert) = &commit.writer_certificate {
+        verify_certificate(
+            cert,
+            &commit.header.cluster,
+            &commit.header.origin,
+            &commit.header.previous.write_key,
+        )?;
+        cert.key
+    } else if let Some(delta) = &commit.resume {
+        delta.signer
+    } else {
+        commit.header.previous.write_key
+    };
+    validate_write_key(&key)?;
+    let key = VerifyingKey::from_bytes(&key)?;
     key.verify_strict(
         &admission_input(commit)?,
         &Signature::from_slice(&commit.signature)?,
@@ -117,4 +199,82 @@ pub fn verify(commit: &Commit) -> Result<Receipt> {
             write_key: commit.header.next_write_key,
         },
     })
+}
+
+fn certificate_input(cluster: &str, node: &str, key: &[u8; 32]) -> Result<Vec<u8>> {
+    ensure!(
+        valid_id(cluster) && valid_id(node),
+        "invalid writer certificate identity"
+    );
+    let mut bytes = b"gent/configuration-writer-certificate/v1\0".to_vec();
+    bytes.extend(serde_jcs::to_vec(&(cluster, node, key))?);
+    Ok(bytes)
+}
+
+pub fn verify_certificate(
+    cert: &WriterCertificate,
+    cluster: &str,
+    node: &str,
+    write_key: &[u8; 32],
+) -> Result<()> {
+    ensure!(cert.node == node, "wrong writer certificate subject");
+    validate_write_key(write_key)?;
+    let verifier = VerifyingKey::from_bytes(write_key)?;
+    verifier
+        .verify_strict(
+            &certificate_input(cluster, node, &cert.key)?,
+            &Signature::from_slice(&cert.signature)?,
+        )
+        .context("wrong writer certificate authority")
+}
+
+impl NodeIdentity {
+    pub fn seal_certified(
+        &self,
+        header: Header,
+        ciphertext: &[u8],
+        projection: Option<SuspensionPolicy>,
+        cert: WriterCertificate,
+    ) -> Result<Commit> {
+        ensure!(
+            cert.key == self.public_key() && header.origin == self.id(),
+            "wrong certified writer"
+        );
+        self.sign_log_commit(Commit {
+            header,
+            suspension: projection,
+            resume: None,
+            writer_certificate: Some(cert),
+            ciphertext: STANDARD.encode(ciphertext),
+            signature: vec![],
+        })
+    }
+
+    pub(crate) fn sign_resume(
+        &self,
+        header: Header,
+        target: &str,
+        at_revision: u64,
+    ) -> Result<Commit> {
+        ensure!(header.origin == self.id(), "wrong resume origin");
+        self.sign_log_commit(Commit {
+            header,
+            suspension: None,
+            resume: Some(ResumeDelta {
+                signer: self.public_key(),
+                target: target.into(),
+                at_revision,
+            }),
+            writer_certificate: None,
+            ciphertext: String::new(),
+            signature: vec![],
+        })
+    }
+
+    fn sign_log_commit(&self, mut commit: Commit) -> Result<Commit> {
+        ensure!(commit.header.valid(), "invalid configuration header");
+        commit.signature = self.sign_configuration_record(&admission_input(&commit)?);
+        verify(&commit)?;
+        Ok(commit)
+    }
 }

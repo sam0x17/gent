@@ -200,16 +200,6 @@ pub(super) async fn run(
         if home.join("config.toml").exists() {
             config::edit_local(home, |cfg| cfg.enable_portable_web())?;
         }
-        if lease.checkpoint.is_some() {
-            restore(
-                parent,
-                home,
-                node,
-                lease.epoch,
-                download(&client, &lease).await?,
-            )
-            .await?;
-        }
         let request = gent_crypto::scoped_id(
             b"gent/web-takeover/v1\0",
             &[node.as_bytes(), &lease.epoch.to_be_bytes()],
@@ -250,6 +240,16 @@ pub(super) async fn run(
                 "web route synchronization pending"
             );
             tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        if lease.checkpoint.is_some() {
+            restore(
+                parent,
+                home,
+                node,
+                lease.epoch,
+                download(&client, &lease).await?,
+            )
+            .await?;
         }
         // Seed the existing URL and all its handles before accepting web calls.
         session.flush().await

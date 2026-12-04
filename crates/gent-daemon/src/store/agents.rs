@@ -70,18 +70,21 @@ impl StoreSession<'_> {
     pub(super) fn agent_identity(&self, id: &str) -> Result<Value> {
         let agent = self.get_agent(id)?;
         let generation = self.registration_generation(&agent)?;
-        let node_name = &self
+        let member = self
             .state
             .state()
             .nodes
             .get(&agent.node_id)
-            .context("chat node unavailable")?
-            .name;
-        Ok(json!({"agent":agent,"registration_generation":generation,
-            "cluster_id":self.config.cluster.id,"node_name":node_name,
-            "transport_node":self.identity.node.id(),
-            "delivery":"host_dependent","inbox_delivery":self.inbox_delivery(id)?,
-            "remote_ready":self.remote_ready()?}))
+            .context("chat node unavailable")?;
+        let enabled = self.state.may_exchange_data(&agent.node_id);
+        let mut value = json!({"agent":agent, "registration_generation":generation,
+            "cluster_id":self.config.cluster.id, "node_name":member.name, "node_suspended":member.suspended,
+            "messaging_enabled":enabled, "transport_node":self.identity.node.id(),
+            "delivery":"host_dependent", "remote_ready":self.remote_ready()?});
+        if enabled {
+            value["inbox_delivery"] = self.inbox_delivery(id)?;
+        }
+        Ok(value)
     }
 
     pub(super) fn authorize_registration_admin(&self, origin: &str) -> Result<()> {
@@ -94,7 +97,11 @@ impl StoreSession<'_> {
         self.state
             .authorize_node(origin, &member.signing_key, self.timestamp as u64)?;
         ensure!(
-            member.can_configure
+            self.state.may_exchange_data(origin),
+            "requesting node is suspended"
+        );
+        ensure!(
+            member.may_configure()
                 || if origin == self.identity.node.id() {
                     // The founder has no configuration-stream grant addressed to itself.
                     self.identity.signing_owner(self.db).is_ok()
@@ -107,8 +114,12 @@ impl StoreSession<'_> {
     }
 
     pub(super) fn unregister_local(&self, id: &str, generation: u64) -> Result<()> {
-        self.ensure_local_origin(id)?;
         let agent = self.get_agent(id)?;
+        ensure!(
+            self.state.may_exchange_data(&agent.node_id),
+            "chat node is suspended"
+        );
+        self.ensure_local_origin(id)?;
         if agent.revoked {
             return Ok(());
         }
@@ -155,6 +166,10 @@ impl StoreSession<'_> {
     }
 
     pub(super) fn rename_agent(&self, id: &str, name: &str, expected: u64) -> Result<()> {
+        ensure!(
+            self.state.may_exchange_data(&self.get_agent(id)?.node_id),
+            "chat node is suspended"
+        );
         config::label(name)?;
         ensure!(
             (1..MAX_REGISTRATION_GENERATION).contains(&expected),
@@ -201,5 +216,57 @@ impl StoreSession<'_> {
         self.registration(id)?.verify(&self.state, &agent.node_id)?;
         // Publication and both local updates share the enclosing transaction.
         self.announce(id)
+    }
+}
+
+impl Store {
+    /// No heartbeat, queue preparation or projection on an unconfirmed identity
+    /// probe. Expired carrier grants cannot authorize data through this path.
+    pub(crate) fn identity_metadata(&self, request: &Request) -> Result<Value> {
+        let tx = self.db.unchecked_transaction()?;
+        let mut s = self.network_session(&tx, self.identity.state(&tx)?);
+        s.timestamp = requests::diagnostic_clock(&tx, now())?;
+        let (node, credential) = match request {
+            Request::Agent {
+                credential,
+                action: AgentOp::Identity,
+            } => {
+                s.state.authorize_node(
+                    self.local_node_id(),
+                    &self.identity.node.public_key(),
+                    s.timestamp as u64,
+                )?;
+                (self.local_node_id(), credential)
+            }
+            Request::HostedAgent {
+                node_id,
+                gateway_credential,
+                credential,
+                action: AgentOp::Identity,
+                ..
+            } => {
+                s.check_hosted(node_id, gateway_credential)?;
+                (node_id.as_str(), credential)
+            }
+            _ => anyhow::bail!("expected identity request"),
+        };
+        ensure!(
+            credential.len() == 64 && credential.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid registration credential"
+        );
+        let agent = s.registered_agent(node, &hash(credential))?;
+        let member = s
+            .state
+            .state()
+            .nodes
+            .get(node)
+            .context("chat node unavailable")?;
+        Ok(
+            json!({"agent":{"id":agent.id,"node_id":agent.node_id,"name":agent.name,"provider":agent.provider},
+            "cluster_id":s.state.anchor().cluster_id, "node_name":member.name,
+            "transport_node":self.local_node_id(), "local_revision":s.state.checkpoint().revision,
+            "local_node_suspended":member.suspended, "node_suspended":member.suspended.then_some(true),
+            "messaging_enabled":false, "messaging_admission":"unconfirmed"}),
+        )
     }
 }

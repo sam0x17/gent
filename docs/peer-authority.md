@@ -4,7 +4,7 @@ Peer administration replaces the permanent node-owner role. Any unrestricted enr
 
 The daemon persists proposals before publication, synchronizes the encrypted log, rechecks permissions after conflicts and recovers committed results after a restart. Existing clusters switch with `gent cluster upgrade`, run once on the existing signing node after updating all nodes. Retrying that command resumes an interrupted transition. New single-node service clusters upgrade when `gent daemon install` completes setup. Local development clusters retain their local signing path.
 
-The ordering protocol rotates an Ed25519 write capability with every accepted commit. The service sees its verification key, opaque operation identifiers, ciphertext, and sequence metadata. Each record uses a fresh ChaCha20-Poly1305 key; Noise N wraps that key separately for each member. Only nodes with configuration access receive the next capability, and every wrapper has the same size. The node signature binds the ordering header and complete configuration. Receivers check the signer against the preceding state, so possession of a capability alone cannot override node restrictions.
+Each full configuration commit rotates the Ed25519 write capability. The service sees its verification key, opaque operation identifiers, ciphertext and sequence metadata. Each full record uses a fresh ChaCha20-Poly1305 key. Noise N wraps that key separately for each member. Only active nodes with configuration access receive the next write capability, and every wrapper has the same size. The node signature binds the ordering header and complete configuration. Receivers check the signer against the preceding state.
 
 Recipient X25519 keys use ed25519-dalek's documented conversion from the existing node identity. This avoids replacing enrolled node identities, but does not provide forward secrecy against later compromise of a recipient's static identity key. The service never receives those private keys.
 
@@ -19,6 +19,22 @@ Every newly enrolled node has full cluster administration by default. The node t
 Chat permissions remain separate. Installing Gent on a fully authorized node does not give every chat unrestricted configuration tools. Chat requests retain their authenticated identity and delegated scope, and the executing daemon checks that scope against the current configuration.
 
 A node going offline does not revoke it, trigger ownership transfer, or stop the other nodes from administering the cluster. Any surviving unrestricted node must be sufficient, provided the Gent service is reachable. The unavailable node's own chats and local conversation history remain unavailable unless their host provides separate recovery.
+
+## Node suspension and resumption
+
+Deploy the suspension-aware ordering, relay and hosted services before rolling out the client. The cluster needs ordered peer configuration and node-bound relay credentials. On a legacy signing cluster, run `gent cluster upgrade` after updating the clients. Before suspending a member, update the other active native nodes, reconnect them to the writer, and refresh Nodes to confirm protocol support. The target may be offline.
+
+The first committed suspension publishes a signed transport policy to the service. It lists each enrolled node's opaque ID and public signing key, its carrier association, its suspension flag and its transport interval revision. The service also sees the cluster suspension generation and the ordered configuration revision. Private chats, names and configuration permissions stay encrypted for the endpoints.
+
+Updated clients check service admission for each new messaging operation. A network partition or service outage prevents an affected client from sending or receiving Gent messages, even between two chats on the same machine or over a working direct connection. Messaging resumes when the node can reach the service and has caught up to the required signed revision. An offline target running older software can still change its own local data. Upgraded peers and the service reject records from its suspended interval.
+
+Suspension preserves the member's identity and configuration delegation. The suspended member can read configuration updates and its service status. Its next configuration envelope omits the write capability. Signed revisions record each change of suspension state so an older application record or an outstanding edit from a suspended node cannot be applied after resumption.
+
+A hosted identity can exchange application data only while both it and its native carrier are active. Moving the identity onto or off a carrier with suspension history starts a new transport interval at the signed move revision. Replicas and the relay use that revision to reject records from its earlier carrier.
+
+Any other active enrolled member's local operator can resume the suspended node, including from a messaging-only member. The requesting node signs an operation bound to the current service head and the observed suspension. The relay verifies membership and applies the single permitted change. No configuration administrator needs to be online. The request remains queued while the ordering service is unreachable. Reusing its ID retrieves the existing result.
+
+A resumed member retains its earlier configuration delegation. Resumption preserves the lease expiry. A restored administrator's daemon uses its node-bound writer certificate to publish a full renewal and recover the current write capability. The cluster must retain at least one active native configuration administrator, including in a two-node cluster. Members cannot suspend or resume themselves.
 
 ## Sequence and finality
 
@@ -44,7 +60,7 @@ For example, two nodes start at sequence 41. A commits sequence 42. B's attempt 
 
 ## Encryption and authorization
 
-Configuration contents, private names, chat policy and key material remain end-to-end encrypted. Ordering metadata such as sequence numbers, opaque cluster/request identifiers, ciphertext lengths and digests is visible to the service. Account and transport authentication alone does not establish permission to change the encrypted configuration.
+The service can also see ciphertext lengths and digests. Endpoints verify permission to change the encrypted configuration independently of account and transport authentication.
 
 Endpoint signatures must bind the operation to an authorized node and the exact ordered record. Receiving endpoints verify the cluster, signature, predecessor, sequence and applicable authorization before exposing new policy. The service cannot substitute keys or author a valid configuration merely by assigning a sequence number. Finality depends on the ordering service preserving its durable log; encryption does not make a malicious or rolled-back ordering service trustworthy. Endpoints retain checkpoints and reject conflicting or older histories.
 

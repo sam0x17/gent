@@ -34,6 +34,7 @@ pub(super) fn active_peer(
         state.transport_host(peer)? == peer,
         "web node uses its hosting node's transport"
     );
+    ensure!(state.may_exchange_data(peer), "node messaging is suspended");
     state.authorize_node(
         peer,
         key.try_into().context("invalid peer key")?,
@@ -70,7 +71,7 @@ fn check_cursor(db: &Connection, group: &[u8], fragment: (Uuid, usize, bool)) ->
 
 impl StoreSession<'_> {
     pub(super) fn remote_ready(&self) -> Result<bool> {
-        if self.config.relay.is_none() {
+        if self.config.relay.is_none() || !self.state.may_exchange_data(self.identity.node.id()) {
             return Ok(false);
         }
         let mut query = self.db.prepare("SELECT peer,peer_key FROM network_links")?;
@@ -205,11 +206,18 @@ impl StoreSession<'_> {
         } else {
             active_peer(&self.state, peer, &key, self.timestamp)?;
         }
+        ensure!(
+            self.state.may_exchange_data(self.identity.node.id()),
+            "node messaging is suspended"
+        );
         self.gate_web_event(&id.to_string(), &event)?;
         self.enqueue_event(peer, id, event, subject, receipt_expires)
     }
     pub(super) fn announce(&self, id: &str) -> Result<()> {
         let registration = self.registration(id)?;
+        if !self.state.may_exchange_data(&registration.node) {
+            return Ok(());
+        }
         self.record_web_registration(&registration)?;
         let peers = self
             .db
@@ -424,7 +432,10 @@ impl StoreSession<'_> {
     }
     #[cfg(test)]
     fn import_event(&mut self, peer: &str, event: Event) -> Result<()> {
-        self.import_record(peer, Uuid::new_v4(), event)
+        if self.record_allowed(peer, &event, self.state.checkpoint().revision)? {
+            self.import_record(peer, Uuid::new_v4(), event)?;
+        }
+        Ok(())
     }
 
     fn import_record(&mut self, peer: &str, id: Uuid, event: Event) -> Result<()> {
@@ -504,12 +515,13 @@ impl StoreSession<'_> {
                 }
                 let message = self.message(&message_id)?;
                 let sender_node = self.get_agent(&message.sender)?.node_id;
+                let recipient_node = self.get_agent(&message.recipient)?.node_id;
+                if !self.admitted_message(&message.id, &sender_node, &recipient_node)? {
+                    return Ok(());
+                }
                 ensure!(
                     self.local_node(&sender_node)
-                        && self
-                            .state
-                            .transport_host(&self.get_agent(&message.recipient)?.node_id)?
-                            == peer,
+                        && self.state.transport_host(&recipient_node)? == peer,
                     "receipt belongs to another exchange"
                 );
                 let changed = if delivered {
@@ -568,7 +580,9 @@ impl StoreSession<'_> {
                     .optional()?;
                 if let Some(previous) = previous {
                     ensure!(previous == payload, "conflicting remote message");
-                    self.bind_attachments(&message, &attachments)?;
+                    if self.admitted_message(&message.id, &sender.node, &recipient.node_id)? {
+                        self.bind_attachments(&message, &attachments)?;
+                    }
                     return Ok(());
                 }
                 if !requests::remote(
@@ -582,7 +596,13 @@ impl StoreSession<'_> {
                     // otherwise rewritten timestamps could extend its lifetime.
                     return Ok(());
                 }
-                if !self.deliverable(&message)? {
+                if message.expires_at <= self.timestamp
+                    || !self.policy_allows_message(
+                        &message,
+                        &self.get_agent(&sender.id)?,
+                        &recipient,
+                    )?
+                {
                     let expires = if requests::issued(&request_id).is_none() {
                         // Legacy IDs contain no admission timestamp. A denied
                         // old message can be rewritten during the fixed upgrade
@@ -597,6 +617,11 @@ impl StoreSession<'_> {
                         message.expires_at
                     };
                     return self.receipt(peer, &message.id, false, expires);
+                }
+                if let Some(parent) = &message.reply_to
+                    && !self.admitted_message(parent, &sender.node, &recipient.node_id)?
+                {
+                    return self.receipt(peer, &message.id, false, message.expires_at);
                 }
                 self.validate_relay_message(&message)?;
                 if let Some(parent_id) = &message.reply_to {
@@ -650,6 +675,7 @@ impl StoreSession<'_> {
                 history::message_capacity(self.db, payload.len())?;
                 self.db.execute("INSERT INTO messages(id,sender,recipient,request_id,fingerprint,payload) VALUES(?1,?2,?3,?4,?5,?6)",params![message.id,message.sender,message.recipient,request_id,fingerprint,payload])?;
                 self.bind_attachments(&message, &attachments)?;
+                self.remember_admission(&message.id, &sender.node, &recipient.node_id)?;
                 self.save_message_date(&sender.id, "gent", message.created_at)?;
                 // This is the first admitted copy. A message sent to an offline
                 // recipient becomes recent when it actually reaches this inbox.
@@ -816,7 +842,8 @@ impl Store {
 
     pub(crate) fn data_streams(&self) -> Result<Vec<crate::sync::Stream>> {
         let state = self.identity.state(&self.db)?;
-        if !crate::entitlements::paid(&self.home, &self.config)
+        if !state.may_exchange_data(self.identity.node.id())
+            || !crate::entitlements::paid(&self.home, &self.config)
             || state.require_fresh(now() as u64).is_err()
         {
             return Ok(vec![]);
@@ -867,7 +894,12 @@ impl Store {
             [group],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        active_peer(&self.identity.state(db)?, &peer, &key, now())?;
+        let state = self.identity.state(db)?;
+        ensure!(
+            state.may_exchange_data(self.identity.node.id()),
+            "node messaging is suspended"
+        );
+        active_peer(&state, &peer, &key, now())?;
         Ok(peer)
     }
     pub(crate) fn data_prepare(&mut self, group: &[u8]) -> Result<()> {
@@ -886,6 +918,9 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         let id = Uuid::parse_str(&id)?;
+        let state = self.identity.state(&self.db)?;
+        let session = self.network_session(&self.db, state);
+        let cancelled = cancelled || !session.queued_record_allowed(&peer, &body)?;
         if cancelled {
             let tx = self.db.unchecked_transaction()?;
             tx.execute(
@@ -924,12 +959,18 @@ impl Store {
             |db, state| {
                 self.data_peer(db, group, true)?;
                 check_cursor(db, group, (id, offset, cancelled))?;
-                if !cancelled && let Some(subject) = &subject {
+                if !cancelled {
                     let session = self.network_session(db, state.clone());
                     ensure!(
-                        session.deliverable(&session.message(subject)?)?,
-                        "message permission changed before encryption"
+                        session.queued_record_allowed(&peer, &body)?,
+                        "node suspension changed before encryption"
                     );
+                    if let Some(subject) = &subject {
+                        ensure!(
+                            session.deliverable(&session.message(subject)?)?,
+                            "message permission changed before encryption"
+                        );
+                    }
                 }
                 Ok(())
             },
@@ -1084,16 +1125,22 @@ impl Store {
                             "node record authority fork"
                         );
                         let mut session = self.network_session(&tx, state);
-                        if !session.obsolete_web_event(
+                        if session.record_allowed(
                             &peer,
                             &record.event,
                             record.authority.revision,
                         )? {
-                            session.import_record(&peer, id, record.event)?;
-                        }
-                        if let Some(snapshot) = record.directory {
-                            session.confirm_wire_version(&peer, record.version)?;
-                            session.receive_directory_snapshot(&peer, snapshot)?;
+                            if !session.obsolete_web_event(
+                                &peer,
+                                &record.event,
+                                record.authority.revision,
+                            )? {
+                                session.import_record(&peer, id, record.event)?;
+                            }
+                            if let Some(snapshot) = record.directory {
+                                session.confirm_wire_version(&peer, record.version)?;
+                                session.receive_directory_snapshot(&peer, snapshot)?;
+                            }
                         }
                         tx.execute("DELETE FROM network_partial WHERE group_id=?1", [group])?;
                     } else {

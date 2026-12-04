@@ -13,6 +13,7 @@ use std::{
     time::Duration,
 };
 use tokio::{sync::Notify, task::JoinHandle, time::Instant};
+pub(crate) mod admission;
 mod batch;
 mod bootstrap;
 pub(crate) mod direct;
@@ -26,7 +27,7 @@ pub(crate) use notifications::wss::tests::{exercise_peer_watch, exercise_stats_r
 mod schedule;
 mod sweep;
 #[cfg(test)]
-mod test_http;
+pub(crate) mod test_http;
 mod transfer;
 
 const MAX_FRAME: usize = 1024 * 1024;
@@ -53,6 +54,7 @@ pub(crate) struct Relay {
     batches: Arc<batch::Support>,
     states: Arc<batch::Support>,
     exchange: Option<Arc<exchange::Exchange>>,
+    scope: Option<admission::Scope>,
     cluster: Option<String>,
 }
 #[derive(Deserialize)]
@@ -119,7 +121,11 @@ impl Relay {
         let mut headers = header::HeaderMap::new();
         headers.insert("X-Gent-Authority", header::HeaderValue::from_static("3"));
         headers.insert(header::AUTHORIZATION, value.clone());
-        let cluster = config::load(home).ok().map(|config| config.cluster.id);
+        let cluster = if config::path(home).try_exists()? {
+            Some(config::load_for_runtime(home)?.cluster.id)
+        } else {
+            None
+        };
         if let Some(cluster) = &cluster {
             headers.insert("X-Gent-Cluster", cluster.parse()?);
         }
@@ -148,6 +154,7 @@ impl Relay {
             batches: Arc::default(),
             states: Arc::default(),
             exchange,
+            scope: None,
             cluster,
         }
     }
@@ -404,6 +411,14 @@ pub fn start(store: SharedStore) -> Result<Option<JoinHandle<()>>> {
     let route = Relay::backend_route(&settings, &home)?;
     let mut relay = Relay::open_at(&settings, &home, route.destination()?)
         .context("encrypted relay setup failed")?;
+    ensure!(
+        !relay.service() || relay.cluster.is_some(),
+        "service data admission requires a configured cluster"
+    );
+    store
+        .lock()
+        .map_err(|_| anyhow::anyhow!("store lock poisoned"))?
+        .transport_relay = Some(relay.clone());
     Ok(Some(tokio::spawn(async move {
         let direct = match direct::Direct::start(store.clone(), health.clone()).await {
             Ok(direct) => direct,
@@ -428,6 +443,7 @@ pub fn start(store: SharedStore) -> Result<Option<JoinHandle<()>>> {
                 next = route.changed(&relay.origin) => next,
             };
             relay = Relay::connected(relay.client, next, relay.authorization, relay.cluster);
+            store.lock().expect("store lock poisoned").transport_relay = Some(relay.clone());
         }
     })))
 }
@@ -586,6 +602,10 @@ async fn run(
                         if matches!(check, sweep::Check::RestoreCheckpoint) {
                             checkpoint.forget_publication();
                         }
+                        let relay = match relay.for_stream(store.clone(), entry.clone()).await {
+                            Ok(relay) => relay,
+                            Err(error) => return (group, mailbox_route, checkpoint, Err(error)),
+                        };
                         checkpoint.collect_direct().await;
                         let mut prepared = transfer::Prepared::new(wakeup);
                         if peer_work

@@ -53,19 +53,26 @@ fn presence_detail(reason: &str) -> &str {
 pub(super) fn can_manage_nodes(members: &[Value]) -> bool {
     members.iter().any(|member| {
         member["status"] == "local"
+            && member["suspended"] != true
+            && member["messaging_enabled"] != false
             && (member["is_owner"] == true || member["can_configure"] == true)
     })
 }
 
 /// Membership determines which rows may be managed. Sync observations only
 /// describe native peers and may outlive a removal or a hosted carrier change.
-fn node_rows(members: &[Value], sync: &Value) -> Vec<Value> {
+fn node_directory(members: &[Value], status: &Value) -> Value {
     let admin = can_manage_nodes(members);
+    let supports_suspension = status["authority"]["mode"] == "peers";
+    let can_resume = supports_suspension
+        && members
+            .iter()
+            .any(|n| n["status"] == "local" && n["messaging_enabled"] == true);
     let names: HashMap<_, _> = members
         .iter()
         .filter_map(|m| Some((m["id"].as_str()?, m["name"].as_str()?)))
         .collect();
-    let directory: HashMap<_, _> = sync["directory"]["peers"]
+    let directory: HashMap<_, _> = status["sync"]["directory"]["peers"]
         .as_array()
         .into_iter()
         .flatten()
@@ -87,7 +94,7 @@ fn node_rows(members: &[Value], sync: &Value) -> Vec<Value> {
                 .map(route);
             let role = if node["is_owner"] == true {
                 "Owner"
-            } else if node["can_configure"] == true {
+            } else if node["admin_granted"].as_bool().unwrap_or(node["can_configure"] == true) {
                 "Admin"
             } else {
                 "Member"
@@ -96,16 +103,26 @@ fn node_rows(members: &[Value], sync: &Value) -> Vec<Value> {
             if admin {
                 actions.push("rename_node");
                 if node["status"] != "local" && role != "Owner" {
+                    if supports_suspension && node["suspended"] == false {
+                        actions.push("suspend_node");
+                    }
                     actions.extend(["node_role", "remove_node"]);
                 }
+            }
+            if can_resume && node["status"] != "local" && node["suspended"] == true {
+                actions.push("resume_node");
             }
             let mut row = json!({
                 "actions": actions,
                 "id": node["id"], "name": node["name"], "state": node["status"],
                 "role": role, "host": host,
+                "messaging": crate::node::messaging_status(node["suspended"].as_bool(), node["messaging_enabled"].as_bool()),
                 "directory": peer.and_then(|id| directory.get(id)),
                 "route": path,
             });
+            if let Some(revision) = node["revision"].as_u64() {
+                row["revision"] = revision.into();
+            }
             if let Some(reason) = node["presence"]["reason"].as_str() {
                 row["status_detail"] = presence_detail(reason).into();
             }
@@ -119,7 +136,7 @@ fn node_rows(members: &[Value], sync: &Value) -> Vec<Value> {
             n["id"].to_string(),
         )
     });
-    rows
+    json!({"rows":rows, "actions":super::admin::node_actions(admin, can_resume)})
 }
 
 pub(super) fn snapshot(status: &Value) -> Value {
@@ -155,9 +172,7 @@ pub(super) fn snapshot(status: &Value) -> Value {
         connection.push("Sync control error".into());
     }
     let nodes = match status["members"].as_array() {
-        Some(members) => {
-            json!({"rows":node_rows(members, sync), "actions":super::admin::directory_actions(false)})
-        }
+        Some(members) => node_directory(members, status),
         None => {
             let mut nodes = json!({"rows":[], "actions":[]});
             if running {
@@ -256,10 +271,10 @@ mod tests {
         assert_eq!(
             gui["nodes"]["rows"],
             json!([
-                {"actions":["rename_node"],"id":"local","name":"Laptop","state":"local","role":"Owner","host":null,"directory":null,"route":null},
-                {"actions":["rename_node","node_role","remove_node"],"id":"web","name":"Claude","state":"hosted","role":"Member","host":"Laptop","directory":null,"route":null},
-                {"actions":["rename_node","node_role","remove_node"],"id":"other","name":"Studio","state":"disconnected","role":"Member","host":null,"directory":null,"route":null},
-                {"actions":["rename_node","node_role","remove_node"],"id":"peer","name":"Studio","state":"connected","role":"Admin","host":null,"directory":"matched","route":"Relay WebSocket"}
+                {"actions":["rename_node"],"id":"local","name":"Laptop","state":"local","messaging":"Unknown","role":"Owner","host":null,"directory":null,"route":null},
+                {"actions":["rename_node","node_role","remove_node"],"id":"web","name":"Claude","state":"hosted","messaging":"Unknown","role":"Member","host":"Laptop","directory":null,"route":null},
+                {"actions":["rename_node","node_role","remove_node"],"id":"other","name":"Studio","state":"disconnected","messaging":"Unknown","role":"Member","host":null,"directory":null,"route":null},
+                {"actions":["rename_node","node_role","remove_node"],"id":"peer","name":"Studio","state":"connected","messaging":"Unknown","role":"Admin","host":null,"directory":"matched","route":"Relay WebSocket"}
             ])
         );
         status["members"][1]["presence"]["reason"] = "awaiting_fresh_round_trip".into();
@@ -278,5 +293,69 @@ mod tests {
         assert_eq!(status["sync"], "idle");
         assert!(status["nodes"]["error"].is_string());
         assert_eq!(status["nodes"]["actions"], json!([]));
+    }
+
+    #[test]
+    fn an_active_member_can_resume_only_other_suspended_nodes() {
+        let mut members = vec![
+            json!({"id":"laptop","name":"Laptop","status":"local","suspended":false,"messaging_enabled":true}),
+            json!({"id":"peer","name":"Studio","status":"disconnected","suspended":true,
+                "revision":42,"messaging_enabled":false,"admin_granted":true,"can_configure":false}),
+            json!({"id":"web","name":"Web","hosted_by":"peer","suspended":false,
+                "messaging_enabled":false,"admin_granted":true,"can_configure":false}),
+        ];
+        let status = json!({"authority":{"mode":"peers"}});
+        let directory = node_directory(&members, &status);
+        let rows = &directory["rows"];
+        assert_eq!(directory["actions"].as_array().unwrap().len(), 1);
+        assert_eq!(directory["actions"][0]["kind"], "resume_node");
+        assert_eq!(rows[0]["actions"], json!([]));
+        assert_eq!(rows[1]["actions"], json!(["resume_node"]));
+        assert_eq!(rows[1]["revision"], 42);
+        assert_eq!(rows[1]["role"], "Admin");
+        assert_eq!(rows[1]["messaging"], "Suspended");
+        assert_eq!(rows[2]["actions"], json!([]));
+        assert_eq!(rows[2]["role"], "Admin");
+        assert_eq!(rows[2]["messaging"], "Host suspended");
+
+        members[0]["suspended"] = true.into();
+        members[0]["messaging_enabled"] = false.into();
+        let page = node_directory(&members, &status);
+        assert_eq!(page["rows"][0]["messaging"], "Suspended");
+        assert!(
+            page["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["actions"] == json!([]))
+        );
+        assert_eq!(page["actions"], json!([]));
+    }
+
+    #[test]
+    fn only_other_members_of_a_peer_cluster_can_be_suspended() {
+        let mut members = vec![
+            json!({"id":"a","name":"First","status":"local","can_configure":true,"suspended":false}),
+            json!({"id":"b","name":"Second","status":"connected","can_configure":false,"suspended":false}),
+        ];
+        let actions = |members: &[Value], i: usize| {
+            node_directory(members, &json!({"authority":{"mode":"peers"}}))["rows"][i]["actions"]
+                .clone()
+        };
+        assert_eq!(actions(&members, 0), json!(["rename_node"]));
+        assert!(
+            actions(&members, 1)
+                .as_array()
+                .unwrap()
+                .contains(&json!("suspend_node"))
+        );
+        members[1]["can_configure"] = true.into();
+        assert_eq!(
+            node_directory(&members, &json!({"authority":{"mode":"legacy"}}))["rows"][1]["actions"],
+            json!(["rename_node", "node_role", "remove_node"])
+        );
+        assert_eq!(actions(&members, 0), json!(["rename_node"]));
+        members[1]["is_owner"] = true.into();
+        assert_eq!(actions(&members, 1), json!(["rename_node"]));
     }
 }

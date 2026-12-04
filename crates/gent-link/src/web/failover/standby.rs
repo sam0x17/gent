@@ -9,7 +9,7 @@ use tokio_tungstenite::{
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(base: &str, token: &str) -> Result<Socket> {
+async fn connect(base: &str, token: &str, revision: u64) -> Result<Socket> {
     let mut url = url::Url::parse(&format!("{base}/connect"))?;
     let scheme = match (url.scheme(), url.host_str()) {
         ("https", _) => "wss",
@@ -21,6 +21,7 @@ async fn connect(base: &str, token: &str) -> Result<Socket> {
     let mut request = url.as_str().into_client_request()?;
     let headers = request.headers_mut();
     headers.insert("authorization", format!("Bearer {token}").parse()?);
+    headers.insert("x-gent-revision", revision.to_string().parse()?);
     headers.insert(STANDBY_HEADER, "1".parse()?);
     headers.insert(PASSIVE_HEADER, "1".parse()?);
     let config = WebSocketConfig::default()
@@ -123,7 +124,8 @@ async fn wait(mut socket: Socket, monitor: impl Future<Output = ()>) -> Result<S
 pub(super) async fn invited(client: &Client) -> Result<Socket> {
     let origin = client.route.destination()?;
     let base = origin.join(&client.prefix)?;
-    let socket = connect(base.as_str(), &client.credential()?).await?;
+    let revision = crate::web::authority_revision(&client.parent).await?;
+    let socket = connect(base.as_str(), &client.credential()?, revision).await?;
     tokio::select! {
         result = wait(socket, monitor_demand(client)) => result,
         _ = client.route.changed(&origin) => anyhow::bail!("web standby backend changed"),
@@ -188,7 +190,7 @@ mod tests {
                 socket.send(frame).await.unwrap();
             };
             let waiting = async {
-                let socket = connect(&base, "test").await.unwrap();
+                let socket = connect(&base, "test", 1).await.unwrap();
                 wait(socket, async {
                     pending.send(()).unwrap();
                     std::future::pending().await

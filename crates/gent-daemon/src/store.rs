@@ -23,6 +23,7 @@ mod agents;
 mod babysitter;
 pub(crate) mod chat_rename;
 mod configuration;
+pub(crate) use configuration::suspension::invalidate_requests as invalidate_suspended_requests;
 mod message_dates;
 mod notifications;
 mod ordinary_babysitter;
@@ -56,9 +57,11 @@ mod requests;
 mod secret_handoff;
 #[cfg(test)]
 mod storage_tests;
+mod suspension;
 mod synchronization;
+mod transport_admission;
 mod wake;
-mod wake_jobs;
+pub(crate) mod wake_jobs;
 mod wake_trigger_route;
 pub use wake::wake_binding_tag;
 mod work;
@@ -86,6 +89,7 @@ const UNAVAILABLE: &str = "recipient or message unavailable";
 pub struct Store {
     db: Connection,
     direct_certs: direct::CertificateCache,
+    pub(crate) transport_relay: Option<crate::sync::Relay>,
     pub(crate) board_transport: std::sync::Weak<crate::sync::direct::Direct>,
     home: PathBuf,
     config: Config,
@@ -172,6 +176,7 @@ impl Store {
             next_sequence INTEGER NOT NULL CHECK(next_sequence >= 0)
           );")?;
         network::schema(&db)?;
+        suspension::schema(&db)?;
         configuration::schema(&db)?;
         peer_configuration::schema(&db)?;
         mesh::schema(&db)?;
@@ -262,6 +267,7 @@ impl Store {
             sync_wakeup: Arc::new(Notify::new()),
             sync_health: Arc::default(),
             board_transport: Default::default(),
+            transport_relay: None,
             stats_cache: None,
             stats_poll: None,
         };
@@ -277,7 +283,7 @@ impl Store {
         }
     }
 
-    fn require_owner_credential(&self, credential: &str) -> Result<()> {
+    pub(crate) fn require_owner_credential(&self, credential: &str) -> Result<()> {
         ensure!(hash(credential) == self.owner_hash, "unauthorized");
         Ok(())
     }
@@ -515,9 +521,13 @@ impl Store {
                 epoch,
             } => {
                 session.check_hosted(&node_id, &gateway_credential)?;
-                hosted::check_epoch(&tx, &node_id, epoch)?;
-                session.require_web_lease(&node_id)?;
-                session.dirty_web(&node_id, &action)?;
+                let suspended_identity = matches!(action, AgentOp::Identity)
+                    && !session.state.may_exchange_data(&node_id);
+                if !suspended_identity {
+                    hosted::check_epoch(&tx, &node_id, epoch)?;
+                    session.require_web_lease(&node_id)?;
+                    session.dirty_web(&node_id, &action)?;
+                }
                 ensure!(
                     !matches!(
                         action,
@@ -528,7 +538,7 @@ impl Store {
                     "local filesystem tools are unavailable to hosted chats"
                 );
                 let value = session.agent(&node_id, &credential, action, export_step)?;
-                if epoch.is_some() {
+                if epoch.is_some() && !suspended_identity {
                     hosted::check_epoch(&tx, &node_id, epoch)?;
                 }
                 value
@@ -1045,8 +1055,13 @@ impl StoreSession<'_> {
             OwnerOp::Stats | OwnerOp::RefreshStats => {
                 anyhow::bail!("statistics require the owner statistics entry point")
             }
+            OwnerOp::NodeSuspensionStatus => {
+                anyhow::bail!("relay suspension status requires the owner transport entry point")
+            }
             OwnerOp::Status => Ok(
                 json!({"process_id":std::process::id(),"node":self.config.node,"cluster":self.config.cluster,"transport":"local_unix_socket","remote_ready":self.remote_ready()?,
+                    "node_suspended":self.state.state().nodes.get(self.identity.node.id()).map(|member| member.suspended),
+                    "messaging_enabled":self.state.may_exchange_data(self.identity.node.id()),
                     "release_channel":self.state.state().release_channel,
                     "can_set_release_channel":self.identity.is_current_owner(&self.state) || self.identity.has_configuration_grant(&self.state),
                     "authority":{"mode":if self.state.state().peer.is_some(){"peers"}else{"legacy"},"sequence":self.state.checkpoint().revision,"revision":self.state.checkpoint().revision,"expires_at":self.state.state().expires_at,"fresh":self.state.require_fresh(self.timestamp as u64).is_ok()},"config_saved":!runtime::projection_pending(self.db)?}),
@@ -1339,6 +1354,14 @@ impl StoreSession<'_> {
             "invalid registration credential"
         );
         let digest = hash(credential);
+        if !self.state.may_exchange_data(node) {
+            ensure!(
+                matches!(action, AgentOp::Identity),
+                "node messaging is suspended"
+            );
+            let who = self.registered_agent(node, &digest)?;
+            return self.agent_identity(&who.id);
+        }
         if let AgentOp::Register { name, provider } = &action {
             config::label(name)?;
             config::label(provider)?;
@@ -1809,13 +1832,20 @@ impl StoreSession<'_> {
         }
         let a = self.get_agent(&message.sender)?;
         let b = self.get_agent(&message.recipient)?;
+        if !self.admitted_message(&message.id, &a.node_id, &b.node_id)? {
+            return Ok(false);
+        }
+        self.policy_allows_message(message, &a, &b)
+    }
+
+    fn policy_allows_message(&self, message: &Message, a: &Agent, b: &Agent) -> Result<bool> {
         if !self.relay_authorized(message)? {
             return Ok(false);
         }
         Ok(if message.reply_to.is_some() {
-            self.config.policy.can_reply(&a, &b)
+            self.config.policy.can_reply(a, b)
         } else {
-            self.config.policy.can_open(&a, &b)
+            self.config.policy.can_open(a, b)
         })
     }
 
@@ -1864,13 +1894,20 @@ impl StoreSession<'_> {
         }
         requests::admit(request_id, self.timestamp)?;
         let recipient = self.get_agent(recipient_id)?;
-        ensure!(sender.id != recipient.id, UNAVAILABLE);
+        ensure!(
+            sender.id != recipient.id
+                && self
+                    .chat_floor(&sender.node_id, &recipient.node_id)
+                    .is_some(),
+            UNAVAILABLE
+        );
         let remote = !self.local_node(&recipient.node_id);
         let message_id = crate::messages::message_id(&sender.id, request_id)?;
         let timestamp = self.timestamp;
         let (exchange_id, created_at, expires_at) = if let Some(parent) = parent {
             ensure!(
-                self.config.policy.can_reply(sender, &recipient),
+                self.admitted_message(&parent.id, &sender.node_id, &recipient.node_id)?
+                    && self.config.policy.can_reply(sender, &recipient),
                 UNAVAILABLE
             );
             let (a, b, expiry, count): (String, String, i64, u32) = self.db.query_row(
@@ -1956,6 +1993,7 @@ impl StoreSession<'_> {
         let payload = serde_json::to_string(&message)?;
         history::message_capacity(tx, payload.len())?;
         tx.execute("INSERT INTO messages(id,sender,recipient,request_id,fingerprint,payload) VALUES (?1,?2,?3,?4,?5,?6)",params![message.id,message.sender,message.recipient,request_id,fingerprint,payload])?;
+        self.remember_admission(&message.id, &sender.node_id, &recipient.node_id)?;
         self.bind_attachments(&message, &attachments)?;
         self.record_relay_message(&message)?;
         self.web_state_changed(&recipient.node_id)?;

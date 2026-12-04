@@ -147,7 +147,7 @@ fn dashboard_restore_rewinds_only_hosted_boards_and_their_replication_cursors() 
     let tombstone = snapshot::export(pair.homes[0].path(), &web)?;
     let restore = |pair: &mut Pair, snap: &snapshot::Snapshot| -> Result<()> {
         let tx = pair.parent.db.transaction()?;
-        snapshot::restore(&tx, snap, pair.state.anchor(), &web)?;
+        snapshot::restore(&tx, snap, &pair.state, &web)?;
         tx.commit()?;
         Ok(())
     };
@@ -302,7 +302,7 @@ fn checkpoint_withholds_local_delivery_until_committed_and_preserves_native_cred
     assert_eq!(inbox.as_array().unwrap().len(), 1);
     assert_eq!(inbox[0]["id"], message);
     let tx = pair.parent.db.transaction().unwrap();
-    snapshot::restore(&tx, &snapshot, pair.state.anchor(), &snapshot.node).unwrap();
+    snapshot::restore(&tx, &snapshot, &pair.state, &snapshot.node).unwrap();
     tx.commit().unwrap();
     assert_eq!(
         call(&mut pair, 0, AgentOp::Identity).unwrap()["agent"]["id"],
@@ -344,7 +344,7 @@ fn takeover_restores_committed_request_and_discards_unpublished_send() {
     assert_eq!(usage(&pair).outbound.messages, 1);
     let unpublished = sent(&mut pair);
     let tx = pair.parent.db.transaction().unwrap();
-    snapshot::restore(&tx, &snapshot, pair.state.anchor(), &snapshot.node).unwrap();
+    snapshot::restore(&tx, &snapshot, &pair.state, &snapshot.node).unwrap();
     tx.commit().unwrap();
     assert_eq!(
         pair.parent
@@ -552,7 +552,7 @@ fn file_checkpoint_waits_for_upload_and_retains_grant_without_native_bytes() {
     assert!(!encoded.contains("synthetic portable file"));
     assert!(encoded.contains(id));
     let tx = pair.parent.db.transaction().unwrap();
-    snapshot::restore(&tx, &checkpoint, pair.state.anchor(), &node).unwrap();
+    snapshot::restore(&tx, &checkpoint, &pair.state, &node).unwrap();
     tx.commit().unwrap();
     assert!(pair.parent.db.query_row("SELECT incomplete_until>?2 AND incomplete_until<=expires_at FROM file_objects WHERE id=?1",
         params![id,now()], |r|r.get::<_,bool>(0)).unwrap());
@@ -639,7 +639,7 @@ fn directory_publishes_only_committed_generations_and_restore_removes_orphans() 
     );
     assert_eq!(tree(&pair), committed_tree);
     let tx = pair.parent.db.transaction().unwrap();
-    snapshot::restore(&tx, &snapshot, pair.state.anchor(), &node).unwrap();
+    snapshot::restore(&tx, &snapshot, &pair.state, &node).unwrap();
     tx.commit().unwrap();
     assert_eq!(tree(&pair), committed_tree);
     assert_eq!(
@@ -738,7 +738,7 @@ fn dashboard_publication_checkpoint_restores_exact_content_and_retry() -> Result
     )?;
     let restore = |pair: &mut Pair, snapshot: &snapshot::Snapshot| -> Result<()> {
         let tx = pair.parent.db.unchecked_transaction()?;
-        snapshot::restore(&tx, snapshot, pair.state.anchor(), &node)?;
+        snapshot::restore(&tx, snapshot, &pair.state, &node)?;
         tx.commit()?;
         Ok(())
     };
@@ -844,7 +844,7 @@ fn dashboard_grant_survives_checkpoint_and_only_edits_published_document() -> Re
     );
     {
         let tx = pair.parent.db.transaction()?;
-        snapshot::restore(&tx, &checkpoint, pair.state.anchor(), &node)?;
+        snapshot::restore(&tx, &checkpoint, &pair.state, &node)?;
         tx.commit()?;
     }
     assert_eq!(
@@ -1006,7 +1006,7 @@ fn legacy_dashboard_migration_is_atomic_and_replays_after_hosted_restore() -> Re
     assert!(pair.parent.execute(get()).is_err());
     let restore = |pair: &mut Pair, saved| -> Result<()> {
         let tx = pair.parent.db.transaction()?;
-        snapshot::restore(&tx, saved, pair.state.anchor(), &node)?;
+        snapshot::restore(&tx, saved, &pair.state, &node)?;
         Ok(tx.commit()?)
     };
     let carrier_revision = |pair: &Pair| -> Result<u64> {
