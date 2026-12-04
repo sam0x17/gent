@@ -24,26 +24,101 @@ async fn cli(home: &Path, verb: &str, selector: &str, request: &str) -> Result<(
     .await
 }
 
-async fn manage(home: &Path, review: &SuspensionReview, kind: &str, row: &Value) -> Result<Value> {
+async fn manage(home: &Path, review: &NodeReviews, kind: &str, row: &Value) -> Result<Value> {
     let Request::Manage { action } = serde_json::from_value(json!({
         "op":"manage", "action":{"kind":kind,"id":row["id"],"at_revision":row["revision"]}
     }))?
     else {
         panic!("expected a node management action")
     };
-    Ok(Box::pin(action.respond(home, review)).await)
+    Ok(Box::pin(action.respond(home, review, &Progress::default())).await)
 }
 
-async fn decide(
-    home: &Path,
-    review: &SuspensionReview,
-    token: &Value,
-    suspend: bool,
-) -> Result<Value> {
+async fn decide(home: &Path, review: &NodeReviews, token: &Value, suspend: bool) -> Result<Value> {
     let action: Action = serde_json::from_value(
         json!({"kind":"decide_suspension","review_id":token,"suspend":suspend}),
     )?;
-    Ok(Box::pin(action.respond(home, review)).await)
+    Ok(Box::pin(action.respond(home, review, &Progress::default())).await)
+}
+
+async fn check_move_review(
+    home: &Path,
+    review: &NodeReviews,
+    row: &Value,
+    host: &str,
+) -> Result<()> {
+    // The preview and revalidation use real local owner RPCs. A changed revision
+    // ends this test before a move can contact the bridge.
+    let mut cfg = config::load(home)?;
+    let origin = "http://127.0.0.1:1";
+    cfg.cluster.local_only = false;
+    cfg.relay = Some(config::RelayConfig {
+        endpoint: origin.into(),
+        credential_file: "relay.key".into(),
+    });
+    cfg.service = Some(config::ServiceConfig {
+        origin: origin.into(),
+        account_id: Uuid::new_v4().to_string(),
+    });
+    config::save(home, &cfg)?;
+
+    let preview = async || -> Result<Value> {
+        let reply = manage(home, review, "preview_web_move", row).await?;
+        assert_eq!(reply["page"], "nodes");
+        let details = &reply["move_preview"];
+        assert_eq!(
+            details["connector"],
+            json!({"id":row["id"],"name":row["name"]}),
+            "{reply}"
+        );
+        assert_eq!(details["host"]["id"], host);
+        assert_eq!(details["destinations"][0]["id"], cfg.node.id);
+        assert!(details["chats"].is_array());
+        assert!(details.get("revision").is_none() && details["connector"].get("key").is_none());
+        assert_eq!(
+            Uuid::parse_str(details["review_id"].as_str().unwrap())?.get_version_num(),
+            7
+        );
+        Ok(details["review_id"].clone())
+    };
+    let submit = async |token: &Value, destination: &str| -> Result<Value> {
+        let action: Action = serde_json::from_value(
+            json!({"kind":"move_web", "review_id":token, "destination":destination}),
+        )?;
+        Ok(Box::pin(action.respond(home, review, &Progress::default())).await)
+    };
+    let older = preview().await?;
+    let current = preview().await?;
+    assert_ne!(older, current);
+    assert!(
+        submit(&older, &cfg.node.id).await?["error"]
+            .as_str()
+            .unwrap()
+            .contains("review has closed")
+    );
+    assert!(
+        submit(&current, host).await?["error"]
+            .as_str()
+            .unwrap()
+            .contains("listed in the move review")
+    );
+    assert!(
+        submit(&current, &cfg.node.id).await?["error"]
+            .as_str()
+            .unwrap()
+            .contains("review has closed")
+    );
+    let token = preview().await?;
+    assert!(
+        serde_json::from_value::<Action>(json!({"kind":"move_web","review_id":token})).is_err()
+    );
+    node::rename(home, &Uuid::new_v4().to_string(), host, "Renamed carrier").await?;
+    let changed = submit(&token, &cfg.node.id).await?;
+    assert!(
+        changed["error"].as_str().unwrap().contains("refresh Nodes"),
+        "{changed}"
+    );
+    Ok(())
 }
 
 // Use the real store and operator RPC. The fixture stands in for the ordering
@@ -73,15 +148,28 @@ async fn serve(home: &Path, listener: UnixListener) -> Result<()> {
 
 #[tokio::test]
 async fn cli_and_desktop_change_the_same_signed_member_and_reject_a_stale_dialog() -> Result<()> {
-    suspension_fixture(true).await
+    node_fixture(Scenario::HostedSuspension).await
 }
 
 #[tokio::test]
 async fn native_node_without_web_connectors_suspends_without_a_decision() -> Result<()> {
-    suspension_fixture(false).await
+    node_fixture(Scenario::NativeSuspension).await
 }
 
-async fn suspension_fixture(hosted_child: bool) -> Result<()> {
+#[tokio::test]
+async fn desktop_move_requires_the_current_preview_and_an_explicit_reviewed_destination()
+-> Result<()> {
+    node_fixture(Scenario::Move).await
+}
+
+enum Scenario {
+    NativeSuspension,
+    HostedSuspension,
+    Move,
+}
+
+async fn node_fixture(scenario: Scenario) -> Result<()> {
+    let hosted_child = !matches!(scenario, Scenario::NativeSuspension);
     let root = tempfile::tempdir_in("/tmp")?;
     let home = root.path().join("node");
     let cfg = config::initialize(&home, "suspension-test")?;
@@ -152,23 +240,37 @@ async fn suspension_fixture(hosted_child: bool) -> Result<()> {
             let nodes = owner(&home, OwnerOp::Nodes).await?;
             Ok(node::find_member(&nodes, id)?.unwrap().clone())
         };
-        let review = SuspensionReview::default();
+        let review = NodeReviews::default();
+        if matches!(scenario, Scenario::Move) {
+            return check_move_review(&home, &review, &row(child.id()).await?, peer.id()).await;
+        }
         if !hosted_child {
             cli(&home, "suspend", "Test peer", &Uuid::new_v4().to_string()).await?;
             assert_eq!(row(peer.id()).await?["suspended"], true);
             cli(&home, "resume", peer.id(), &Uuid::new_v4().to_string()).await?;
             let changed = manage(&home, &review, "suspend_node", &row(peer.id()).await?).await?;
-            assert_eq!(
-                changed["notice"], "Configuration change: applied",
+            assert!(
+                changed["notice"]
+                    .as_str()
+                    .unwrap()
+                    .contains(&format!("Test peer ({}) is suspended.", peer.id())),
                 "{changed}"
             );
             return Ok(());
         }
         let active = row(peer.id()).await?;
-        let unattended =
-            node::suspension::begin(&home, &Uuid::new_v4().to_string(), "Test peer", None).await?;
+        let unattended = node::suspension::begin(
+            &home,
+            &Uuid::new_v4().to_string(),
+            "Test peer",
+            None,
+            &Progress::default(),
+        )
+        .await?;
         assert!(matches!(unattended, node::suspension::Outcome::Review(_)));
         let first = manage(&home, &review, "suspend_node", &active).await?;
+        assert_eq!(first["review_target"], peer.id());
+        assert_eq!(first["review_target_name"], "Test peer");
         assert!(
             first["review_text"]
                 .as_str()
@@ -179,7 +281,7 @@ async fn suspension_fixture(hosted_child: bool) -> Result<()> {
             first["review_text"]
                 .as_str()
                 .unwrap()
-                .contains("unavailable until recovery")
+                .contains(&format!("hosted by Test peer ({})", peer.id()))
         );
         assert!(decide(&home, &review, &json!(Uuid::new_v4()), true).await?["error"].is_string());
         assert!(decide(&home, &review, &first["review_id"], false).await?["notice"].is_string());

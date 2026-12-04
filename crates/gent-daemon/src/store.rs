@@ -416,10 +416,16 @@ impl Store {
                 ..
             }
         );
-        let read_only = (matches!(
-            &request,
+        let read_only = match &request {
+            // A compatibility check only reads signed state and peer capabilities,
+            // even if an earlier configuration still needs filesystem projection.
             Request::Owner {
-                action: OwnerOp::Status
+                action: OwnerOp::CheckWebSuspensionSupport { .. },
+                ..
+            } => true,
+            Request::Owner {
+                action:
+                    OwnerOp::Status
                     | OwnerOp::Agents
                     | OwnerOp::Nodes
                     | OwnerOp::Dashboards { .. }
@@ -434,14 +440,13 @@ impl Store {
                     | OwnerOp::WakeDirectTurnInputs { .. },
                 ..
             }
-        ) || matches!(
-            &request,
-            Request::HostedStatus { .. }
-                | Request::Agent {
-                    action: AgentOp::BabysitterChatProbe { .. },
-                    ..
-                }
-        )) && !projection_pending;
+            | Request::HostedStatus { .. }
+            | Request::Agent {
+                action: AgentOp::BabysitterChatProbe { .. },
+                ..
+            } => !projection_pending,
+            _ => false,
+        };
         let tx = self.db.transaction_with_behavior(if read_only {
             TransactionBehavior::Deferred
         } else {
@@ -972,6 +977,10 @@ impl StoreSession<'_> {
             OwnerOp::WebAdmission { node_id, body_hash } => self.web_admission(&node_id, body_hash),
             OwnerOp::WebHandoffInspectionAdmission { node_id, carrier } => {
                 self.web_handoff_inspection_admission(&node_id, &carrier)
+            }
+            OwnerOp::CheckWebSuspensionSupport { node_id } => {
+                self.check_web_suspension_support(&node_id)?;
+                Ok(json!({"supported": true}))
             }
             OwnerOp::WebCheckpoint { node_id } => self.web_checkpoint(&node_id),
             OwnerOp::WebLease { node_id, seconds } => self.web_lease(&node_id, seconds),

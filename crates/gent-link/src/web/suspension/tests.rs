@@ -1,4 +1,5 @@
 use super::*;
+mod review;
 
 fn member(id: &str, route: Option<&str>, key: u8, revision: u64) -> Value {
     json!({"id":id,"name":"test","hosted_by":route,"signing_key":vec![key; 32],
@@ -85,6 +86,10 @@ async fn fresh_reviews_retire_departed_identities_and_confirmation_rejects_the_o
                     }
                     json!(rows)
                 }
+                OwnerOp::CheckWebSuspensionSupport { node_id } => {
+                    assert_eq!(node_id, carrier);
+                    json!({})
+                }
                 OwnerOp::Agents => json!([]),
                 _ => panic!("unexpected control in a local-only fixture"),
             };
@@ -94,34 +99,36 @@ async fn fresh_reviews_retire_departed_identities_and_confirmation_rejects_the_o
         }
     };
     let check = async {
-        let original = prepare(&home, &carrier, &request, None).await?;
+        let original = prepare(&home, &carrier, &request, None, &Progress::default()).await?;
         assert_eq!(original.guard_recovery()?[0].web_node, web);
         revision.set(2);
         assert!(
-            revalidate(&home, &original)
+            revalidate(&home, &original, &Progress::default())
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("review again")
         );
-        let replacement = prepare(&home, &carrier, &request, None).await?;
+        let replacement = prepare(&home, &carrier, &request, None, &Progress::default()).await?;
         assert_ne!(original.attempts[&web], replacement.attempts[&web]);
         assert_eq!(replacement.guard_recovery()?[0].carrier, carrier);
-        assert!(replacement.same_review(&revalidate(&home, &replacement).await?));
+        assert!(
+            replacement.same_review(&revalidate(&home, &replacement, &Progress::default()).await?)
+        );
 
         revision.set(3);
         assert!(
-            revalidate(&home, &replacement)
+            revalidate(&home, &replacement, &Progress::default())
                 .await
                 .unwrap_err()
                 .to_string()
                 .contains("review again")
         );
-        let removed = prepare(&home, &carrier, &request, None).await?;
+        let removed = prepare(&home, &carrier, &request, None, &Progress::default()).await?;
         assert!(removed.attempts.is_empty() && removed.guard_recovery()?.is_empty());
-        assert!(removed.same_review(&revalidate(&home, &removed).await?));
+        assert!(removed.same_review(&revalidate(&home, &removed, &Progress::default()).await?));
         revision.set(4);
-        let remote = prepare(&home, &carrier, &request, None).await?;
+        let remote = prepare(&home, &carrier, &request, None, &Progress::default()).await?;
         assert!(remote.attempts.is_empty() && remote.guard_recovery()?.is_empty());
         assert_eq!(remote.unverified[0].id, web);
         Ok(())
@@ -130,43 +137,52 @@ async fn fresh_reviews_retire_departed_identities_and_confirmation_rejects_the_o
 }
 
 #[test]
-fn carrier_review_retains_originals_across_route_changes_and_new_commands() -> Result<()> {
+fn concurrent_absence_cannot_retire_a_new_attempt_or_restore_an_old_one() -> Result<()> {
     let (mut dir, new_host, web) = directory()?;
     let home = tempfile::tempdir()?;
-    let first = Cohort::load(home.path(), &dir, &BTreeSet::new(), true)?;
-    let request = first.children[&web].request;
+    let first = Cohort::update(home.path(), &dir, |cache| {
+        cache.select(&dir, &Children::new(), &BTreeSet::new(), true)
+    })?;
+    let before = attempts(&first);
     dir.nodes.get_mut(&web).unwrap().hosted_by = Some(new_host);
     dir.revision += 1;
-    let second = Cohort::load(home.path(), &dir, &BTreeSet::new(), true)?;
-    assert_eq!(second.children[&web].request, request);
-    let another = tempfile::tempdir()?;
-    assert!(
-        Cohort::load(another.path(), &dir, &BTreeSet::new(), true)?
-            .children
-            .is_empty()
-    );
-    Cohort::load(another.path(), &dir, &BTreeSet::from([web.clone()]), false)?;
-    assert!(
-        Cohort::load(another.path(), &dir, &BTreeSet::new(), false)?
-            .children
-            .contains_key(&web)
-    );
+    let missing = Inspection {
+        known: BTreeMap::from([(web.clone(), ([3; 32], 0, false))]),
+    };
+    Cohort::update(home.path(), &dir, |cache| {
+        assert!(missing.apply(cache, &dir, &before).is_empty());
+        assert!(!cache.children.contains_key(&web));
+        // An ongoing review keeps the precise attempt across its own route change.
+        let active = cache.select(&dir, &first, &BTreeSet::new(), false)?;
+        assert_eq!(attempts(&active), before);
+        assert!(cache.children.is_empty());
+        Ok(())
+    })?;
+    let new = Cohort::update(home.path(), &dir, |cache| {
+        cache.select(&dir, &Children::new(), &BTreeSet::from([web.clone()]), true)
+    })?;
+    assert_ne!(attempts(&new), before);
+    Cohort::update(home.path(), &dir, |cache| {
+        missing.apply(cache, &dir, &before);
+        assert_eq!(attempts(&cache.children), attempts(&new));
+        Ok(())
+    })?;
     dir.scope.interval = dir.revision + 1;
     dir.revision += 1;
-    assert!(
-        Cohort::load(home.path(), &dir, &BTreeSet::new(), true)?
-            .children
-            .is_empty()
-    );
-    Ok(())
+    Cohort::update(home.path(), &dir, |cache| {
+        assert!(cache.children.is_empty());
+        Ok(())
+    })
 }
 
 #[test]
 fn restored_socket_and_matching_signed_route_are_both_required() -> Result<()> {
     let (mut dir, new_host, web) = directory()?;
     let home = tempfile::tempdir()?;
-    let cohort = Cohort::load(home.path(), &dir, &BTreeSet::new(), true)?;
-    let child = &cohort.children[&web];
+    let selected = Cohort::update(home.path(), &dir, |cache| {
+        cache.select(&dir, &Children::new(), &BTreeSet::new(), true)
+    })?;
+    let child = &selected[&web];
     let now = auth::now()?;
     let mut replies = Observations::new();
     let ready = Handoff::Ready {

@@ -315,6 +315,92 @@ async fn hosted_suspension_blocks_web_and_relay_without_blocking_native_chats() 
 }
 
 #[tokio::test]
+async fn web_suspension_preflight_requires_fresh_native_authority_and_is_read_only() -> Result<()> {
+    let mut p = Pair::new().await;
+    let local = p.stores[0].local_node_id().to_owned();
+    let remote = p.stores[1].local_node_id().to_owned();
+    let check: OwnerOp = serde_json::from_value(json!({
+        "op": "check_web_suspension_support", "node_id": remote
+    }))?;
+    assert!(
+        p.owner(0, check.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("gent cluster upgrade")
+    );
+    p.owner(
+        0,
+        OwnerOp::DelegateConfiguration {
+            node_id: remote,
+            allow: false,
+        },
+    )?;
+    p.pump();
+    migrate(&mut p)?;
+    let local_target = OwnerOp::CheckWebSuspensionSupport { node_id: local };
+    assert!(
+        p.owner(1, local_target.clone())
+            .unwrap_err()
+            .to_string()
+            .contains("active native administrator")
+    );
+    assert!(
+        p.owner(0, local_target)
+            .unwrap_err()
+            .to_string()
+            .contains("themselves")
+    );
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::CheckWebSuspensionSupport {
+                node_id: Uuid::new_v4().to_string()
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("unknown suspension target")
+    );
+    assert!(
+        p.stores[0]
+            .execute(Request::Owner {
+                credential: config::secret(),
+                action: check.clone(),
+            })
+            .unwrap_err()
+            .to_string()
+            .contains("unauthorized")
+    );
+
+    let db = &p.stores[0].db;
+    runtime::queue_projection(db)?;
+    let writes = db.total_changes();
+    db.busy_timeout(std::time::Duration::ZERO)?;
+    let mut writer = Connection::open(db.path().unwrap())?;
+    let lock = writer.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    assert_eq!(p.owner(0, check.clone())?, json!({"supported": true}));
+    assert_eq!(p.stores[0].db.total_changes(), writes);
+    assert!(runtime::projection_pending(&p.stores[0].db)?);
+    lock.rollback()?;
+
+    let expires = p.stores[0]
+        .identity
+        .state(&p.stores[0].db)?
+        .state()
+        .expires_at;
+    p.stores[0]
+        .db
+        .execute("UPDATE request_clock SET floor=?1", [expires])?;
+    assert!(
+        p.owner(0, check)
+            .unwrap_err()
+            .to_string()
+            .contains("authorization is expired")
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_the_header()
 -> Result<()> {
     let mut p = Pair::new().await;
@@ -386,7 +472,26 @@ async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_th
             reason: "route_unconfirmed".into(),
         }],
     };
+    let check = OwnerOp::CheckWebSuspensionSupport {
+        node_id: target.id().into(),
+    };
+    assert!(
+        p.owner(
+            0,
+            OwnerOp::CheckWebSuspensionSupport {
+                node_id: child.id().into()
+            }
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("active native target")
+    );
+    // Neither the offline target nor the hosted child needs to negotiate.
+    version(&p, 16)?;
+    assert_eq!(p.owner(0, check.clone())?, json!({"supported": true}));
     version(&p, 15)?;
+    let preflight_error = p.owner(0, check.clone()).unwrap_err().to_string();
+    assert!(preflight_error.contains(&other) && preflight_error.contains("protocol 16"));
     let plain_id = Uuid::new_v4().to_string();
     p.owner(
         0,
@@ -409,8 +514,9 @@ async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_th
             edit,
         };
         let err = p.owner(0, submit.clone()).unwrap_err().to_string();
-        assert!(err.contains(&other) && err.contains("protocol 16"), "{err}");
+        assert_eq!(err, preflight_error);
         version(&p, 16)?;
+        p.owner(0, check.clone())?;
         p.owner(0, submit)?;
         assert_eq!(
             p.stores[0]
@@ -427,6 +533,15 @@ async fn reviewed_suspension_requires_every_remaining_native_reader_to_decode_th
         assert!(err.contains(&other) && err.contains("protocol 16"), "{err}");
     }
     assert_eq!(p.stores[0].configuration_log_head()?.unwrap(), head);
+    suspend(&mut p, target.id(), true)?;
+    assert!(
+        p.owner(0, check)
+            .unwrap_err()
+            .to_string()
+            .contains("active native target")
+    );
+    // The former target never negotiated, and it is now a suspended reader.
+    p.owner(0, OwnerOp::CheckWebSuspensionSupport { node_id: other })?;
     Ok(())
 }
 

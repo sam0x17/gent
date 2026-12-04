@@ -6,6 +6,7 @@ import subprocess
 import time
 
 from desktop_grid_fixture import exercise_grid
+from desktop_suspension_fixture import exercise_suspension, exercise_web_move
 
 import gi
 gi.require_version("Gtk", "3.0")
@@ -361,6 +362,8 @@ def main():
         assert f.js('return !document.querySelector(".board-toggle,.board-move,.board-hide,.board-restore")')
         print("PASS WebKit card disclosure, URL lifetime, windowed and fullscreen grid reordering, cross-page moves, isolated header actions and single view")
         exercise_grid(f, UI, wait)
+        exercise_suspension(f, UI, wait)
+        exercise_web_move(f, UI, wait)
     finally:
         f.window.destroy()
 

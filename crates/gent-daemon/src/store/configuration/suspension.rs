@@ -2,6 +2,8 @@
 use super::*;
 use std::collections::BTreeMap;
 
+const ORDERED_REQUIRED: &str = "suspension requires ordered peer configuration and a node-bound relay with suspension support; update Gent and run gent cluster upgrade";
+
 pub(in crate::store) fn delegatable(edit: &ConfigurationEdit) -> bool {
     administration::edit_identity(edit).is_some()
 }
@@ -43,6 +45,54 @@ pub(super) fn pin(
 }
 
 impl StoreSession<'_> {
+    pub(in crate::store) fn check_web_suspension_support(&self, target: &str) -> Result<()> {
+        let state = self.state.state();
+        ensure!(state.peer.is_some(), ORDERED_REQUIRED);
+        self.state.require_fresh(self.timestamp.try_into()?)?;
+        let local = self.identity.node.id();
+        ensure!(
+            self.identity.can_administer(&self.state)
+                && state
+                    .nodes
+                    .get(local)
+                    .is_some_and(|n| n.hosted_by.is_none()),
+            "web suspension review requires an active native administrator"
+        );
+        ensure!(target != local, "nodes cannot suspend or resume themselves");
+        let member = state
+            .nodes
+            .get(target)
+            .context("unknown suspension target")?;
+        ensure!(
+            member.hosted_by.is_none() && !member.suspended,
+            "web suspension review requires an active native target"
+        );
+        self.check_suspension_readers(
+            target,
+            crate::messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY,
+        )
+    }
+
+    fn check_suspension_readers(&self, target: &str, required: u8) -> Result<()> {
+        // Each remaining active native replica must decode the ordered header.
+        // The suspended target can upgrade before catching up.
+        for (id, peer) in &self.state.state().nodes {
+            if id != target
+                && id != self.identity.node.id()
+                && !peer.suspended
+                && peer.hosted_by.is_none()
+            {
+                ensure!(
+                    self.last_wire_version(id, &peer.signing_key)?
+                        .is_some_and(|v| v >= required),
+                    "update and reconnect {} ({id}), then refresh nodes so it can confirm suspension support at protocol {required}",
+                    peer.name
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(in crate::store) fn authorize_suspension(
         &self,
         origin: &str,
@@ -86,10 +136,7 @@ impl StoreSession<'_> {
             } => (node_id, true, Some(*at_revision)),
             _ => return Ok(()),
         };
-        ensure!(
-            self.state.state().peer.is_some(),
-            "suspension requires ordered peer configuration and a node-bound relay with suspension support; update Gent and run gent cluster upgrade"
-        );
+        ensure!(self.state.state().peer.is_some(), ORDERED_REQUIRED);
         let target = self
             .state
             .state()
@@ -148,27 +195,12 @@ impl StoreSession<'_> {
             "node already has the requested suspension state"
         );
         if suspended && self.identity.can_administer(&self.state) {
-            // Every remaining active native replica must decode the ordered
-            // header. The suspended target can upgrade before catching up.
             let required = if edit.suspension_review().is_some() {
                 crate::messages::wire::WEB_SUSPENSION_REVIEW_CAPABILITY
             } else {
                 crate::messages::wire::NODE_SUSPENSION_CAPABILITY
             };
-            for (id, peer) in &self.state.state().nodes {
-                if id != node_id
-                    && id != self.identity.node.id()
-                    && !peer.suspended
-                    && peer.hosted_by.is_none()
-                {
-                    ensure!(
-                        self.last_wire_version(id, &peer.signing_key)?
-                            .is_some_and(|v| v >= required),
-                        "update and reconnect {} ({id}), then refresh nodes so it can confirm suspension support at protocol {required}",
-                        peer.name
-                    );
-                }
-            }
+            self.check_suspension_readers(node_id, required)?;
         }
         Ok(())
     }

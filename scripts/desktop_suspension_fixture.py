@@ -1,0 +1,205 @@
+"""Exercise foreground Nodes operations in WebKit with a synthetic supervisor."""
+import json
+from uuid import UUID
+
+
+LOCAL, TARGET, BACKUP, DECOY, WEB, CHAT, REVIEW = (str(UUID(int=i)) for i in range(1, 8))
+REVISION = 42
+SUSPEND = {"kind": "suspend_node", "title": "Suspend node…", "row": True,
+           "submit": "Suspend node", "confirm": "Move hosted connectors and suspend this node?"}
+BRIDGE = """<script>
+  const sent = [], deliver = detail => window.dispatchEvent(new CustomEvent("gent-message", {detail}));
+  window.gent = {ready: async () => {}, send: async message => { sent.push(message); }};
+  const query = selector => document.querySelector(selector);
+  const shown = node => !!(node && node.getClientRects().length && getComputedStyle(node).visibility === 'visible');
+</script>"""
+
+
+def emit(f, message):
+    f.js(f"deliver({json.dumps(message)})")
+
+
+def load_nodes(f, ui, wait):
+    page = (ui / "index.html").read_text().replace("</head>", BRIDGE + "</head>")
+    f.window.resize(1100, 760)
+    f.window.present()
+    f.web.load_html(page, ui.as_uri() + "/")
+    wait(lambda: not f.web.is_loading(), "local Nodes presenter loaded")
+    f.web.grab_focus()
+    emit(f, {"show": True, "tab": "status"})
+
+
+def inventory(f, rows, specs):
+    emit(f, {"state": "Running", "enrolled": True, "running": True,
+             "nodes": {"rows": rows, "actions": specs}})
+
+
+def filter_nodes(f, value):
+    f.js(f"""const filter = query('[aria-label="Filter nodes"]');
+        filter.value = {json.dumps(value)};
+        filter.dispatchEvent(new Event('input', {{bubbles:true}}));""")
+
+
+def first_row_action(f):
+    f.js("""query('#nodes-directory tbody tr button[data-control="menu"]').click();
+        query('#directory-menu [role="menuitem"]').click();""")
+
+
+def actions(f):
+    return f.js("return sent.filter(m => m.op === 'manage').map(m => m.action)")
+
+
+def assert_progress(f, active, *phrases):
+    bar, visible, text = f.js("""
+        const bar = query('#nodes-progress'), status = query('#nodes-operation-status');
+        return [shown(bar) && bar instanceof HTMLProgressElement && !bar.hasAttribute('value') &&
+                bar.position === -1 && bar.getAttribute('aria-labelledby') === status.id &&
+                status.getAttribute('role') === 'status', shown(bar), shown(status) ? status.innerText : ''];
+    """)
+    assert visible == active and bar == active, ("expected visible indeterminate progress", active, text)
+    for phrase in phrases:
+        assert phrase.lower() in text.lower(), (phrase, text)
+    return text
+
+
+def assert_terminal(f, field, message):
+    emit(f, {"page": "nodes", "operation": True, field: message})
+    assert_progress(f, False, message)
+    emit(f, {"page": "nodes", "progress": "Delayed progress from the finished operation"})
+    assert_progress(f, False, message)
+
+
+def exercise_suspension(f, ui, wait):
+    load_nodes(f, ui, wait)
+    names = {LOCAL: "Operator", TARGET: "Studio", BACKUP: "Backup", DECOY: "Studio"}
+    rows = [{"id": node, "name": names[node], "revision": REVISION,
+             "state": "local" if node == LOCAL else "connected",
+             "actions": [] if node == LOCAL else ["suspend_node"]}
+            for node in (LOCAL, DECOY, BACKUP, TARGET)]
+    inventory(f, rows, [SUSPEND])
+    filter_nodes(f, "studio")
+    row_ids = "return [...document.querySelectorAll('#nodes-directory tbody tr')].map(r => r.dataset.id)"
+    assert f.js(row_ids) == [DECOY, TARGET], "filter must keep both same-name remote nodes"
+    f.js("""query('#nodes-directory th[data-key="id"] button').click()""")
+    assert f.js(row_ids) == [TARGET, DECOY], "sort must reverse the two matching rows"
+    first_row_action(f)
+    assert f.js("return query('#dialog-body p').textContent") == f"Studio\n{TARGET}"
+
+    # Refresh while the confirmation is open. The action belongs to the row originally selected.
+    inventory(f, [{**row, "revision": REVISION + 1} for row in reversed(rows)], [SUSPEND])
+    submit = "query('#dialog-buttons button[type=submit]').click()"
+    f.js(submit)
+    expected = {"kind": "suspend_node", "id": TARGET, "at_revision": REVISION}
+    assert actions(f) == [expected], "submitted a different node or revision"
+    assert_progress(f, True, "Studio", TARGET, "Checking hosted web connectors")
+    stage = "Verifying standby readiness for Connector…"
+    emit(f, {"page": "nodes", "progress": stage})
+    assert_progress(f, True, stage)
+    emit(f, {"page": "nodes", "error": "Could not refresh the node directory."})
+    assert_progress(f, True, stage)
+    inventory(f, rows, [SUSPEND])
+    assert_progress(f, True, stage)
+
+    # Native review text carries signed route and readiness. The presenter pairs it
+    # with the target and preserves the separate lines in the recovery decision.
+    detail = (f"Connector ({WEB}) is now hosted by Backup ({BACKUP}). "
+              f"Gent could not confirm the handoff from Studio.\n"
+              f"Gent could not verify the handoff with the bridge.\n  Chat Sample ({CHAT})")
+    reply = {"page": "nodes", "operation": True, "review_id": REVIEW, "review_target": TARGET,
+             "review_target_name": "Studio", "review_text": detail,
+             "notice": "Suspension is waiting for your decision. Completed moves are retained."}
+    emit(f, reply)
+    assert_progress(f, False, "waiting for your decision")
+    emit(f, {"page": "nodes", "progress": stage})
+    assert_progress(f, False, "waiting for your decision")
+    assert f.js("return query('#dialog').open")
+    assert f.js("return [...document.querySelectorAll('#dialog-body p')].map(p => p.textContent)") == [
+        f"Node Studio ({TARGET})", detail
+    ], "recovery dialog lost the selected identity or the remote hosting/readiness details"
+    assert f.js("return document.activeElement.textContent") == "No, keep node active"
+    f.input("key", "Return")
+    wait(lambda: not f.js("return query('#dialog').open"), "default No closed recovery")
+    decision = {"kind": "decide_suspension", "review_id": REVIEW, "suspend": False}
+    assert actions(f) == [expected, decision], "default action must decline exactly this review"
+    emit(f, {"page": "nodes", "progress": stage})
+    assert_progress(f, True, "Studio", TARGET, "Closing the suspension review")
+    assert_terminal(f, "notice", "Suspension cancelled. Completed moves are retained.")
+
+    # A new review explicitly accepted by the operator can finish with a multi-line error.
+    first_row_action(f)
+    f.js(submit)
+    next_review = str(UUID(int=8))
+    emit(f, {**reply, "review_id": next_review})
+    f.js("query('#dialog-buttons button:last-child').click()")
+    assert actions(f) == [expected, decision, expected, {**decision, "review_id": next_review, "suspend": True}]
+    assert_progress(f, True, "Studio", TARGET, "Applying the suspension")
+    assert_terminal(f, "error", f"Could not suspend Studio ({TARGET}).\nMoved Connector ({WEB}) to Backup ({BACKUP}).")
+    print("PASS WebKit Nodes row selection, named recovery and remote route, default No and suspension progress")
+
+
+def exercise_web_move(f, ui, wait):
+    load_nodes(f, ui, wait)
+    other_web, second_chat, unrelated_chat, first_review, second_review = (
+        str(UUID(int=i)) for i in range(9, 14)
+    )
+    move = {"kind": "preview_web_move", "title": "Move web connector…", "row": True}
+    rename = {"kind": "rename_node", "title": "Rename node…", "row": True}
+    rows = [{"id": node, "name": name, "revision": REVISION,
+             "state": "local" if node == LOCAL else "connected", "actions": []}
+            for node, name in [(LOCAL, "Operator"), (TARGET, "Studio"), (BACKUP, "Backup")]]
+    for node, name in [(other_web, "Calendar"), (WEB, "Support")]:
+        rows.append({"id": node, "name": name, "revision": REVISION, "state": "web",
+                     "host": "Studio", "actions": [rename["kind"], move["kind"]]})
+    inventory(f, rows, [rename, move])
+    chats = [{"id": CHAT, "name": "Day shift"}, {"id": second_chat, "name": "Night shift"}]
+    unrelated = {"id": unrelated_chat, "name": "Calendar appointments"}
+    emit(f, {"page": "chats", "rows": [
+        {**chat, "state": "Registered", "node": "Calendar" if chat == unrelated else "Support"}
+        for chat in [*chats, unrelated]
+    ]})
+    filter_nodes(f, "support")
+    preview_action = {"kind": "preview_web_move", "id": WEB, "at_revision": REVISION}
+    preview = {"connector": {"id": WEB, "name": "Support"}, "host": {"id": TARGET, "name": "Studio"},
+               "destinations": [{"id": LOCAL, "name": "Operator"}, {"id": BACKUP, "name": "Backup"}],
+               "chats": chats}
+
+    def choose(review):
+        f.js("""query('#nodes-directory tbody tr button[data-control="menu"]').click();
+            [...document.querySelectorAll('#directory-menu [role="menuitem"]')]
+                .find(item => item.textContent === 'Move web connector…').click();""")
+        assert actions(f)[-1] == preview_action
+        assert_progress(f, True, "Support", WEB, "Loading eligible destinations")
+        emit(f, {"page": "nodes", "operation": True, "move_preview": {**preview, "review_id": review}})
+        assert f.js("return query('#dialog').open")
+        assert_progress(f, False)
+        chooser = f.js("return query('#dialog-body').innerText")
+        for value in ("Support", WEB, "Studio", TARGET):
+            assert value in chooser, (value, chooser)
+        listed = f.js("return [...query('#move-chats').children].map(item => item.innerText)")
+        assert sorted(listed) == sorted(f"{chat['name']} ({chat['id']})" for chat in chats), listed
+        assert unrelated["name"] not in chooser and unrelated["id"] not in chooser, chooser
+        options = f.js("return [...query('#move-destination').options].map(o => [o.value, o.text])")
+        assert options[0][0] == ""
+        assert sorted(options[1:]) == sorted([[LOCAL, f"Operator ({LOCAL})"], [BACKUP, f"Backup ({BACKUP})"]])
+        assert f.js("return query('#move-destination').value === '' && query('#dialog-buttons [type=submit]').disabled")
+        f.js(f"""const select = query('#move-destination'); select.value = {json.dumps(BACKUP)};
+            select.dispatchEvent(new Event('input', {{bubbles:true}}));
+            select.dispatchEvent(new Event('change', {{bubbles:true}}));""")
+        assert f.js("return !query('#dialog-buttons [type=submit]').disabled")
+
+    choose(first_review)
+    f.js("""[...query('#dialog-buttons').children].find(b => b.textContent === 'Cancel').click()""")
+    assert not f.js("return query('#dialog').open")
+    assert actions(f) == [preview_action], "cancelling after selecting a destination applied a move"
+    assert_progress(f, False, "Support", WEB, "Move cancelled")
+
+    choose(second_review)
+    f.js("query('#dialog-buttons [type=submit]').click()")
+    assert actions(f) == [preview_action, preview_action,
+                          {"kind": "move_web", "review_id": second_review, "destination": BACKUP}]
+    assert_progress(f, True, "Support", WEB, "Backup", BACKUP, "starting the move")
+    stage = "Checking readiness on Backup before activating Support…"
+    emit(f, {"page": "nodes", "progress": stage})
+    assert_progress(f, True, stage)
+    assert_terminal(f, "notice", f"Moved Support ({WEB}) to Backup ({BACKUP}).\n  Chat Day shift ({CHAT})")
+    print("PASS WebKit manual move chooser, connector chats, destination, cancel and move progress")

@@ -1,4 +1,5 @@
 //! Typed desktop actions. Both native views submit the same commands on a private pipe.
+use crate::web::suspension::Progress;
 use crate::{auth, configure, enrollment, node, node_home, owner, pairing, setup, update};
 use anyhow::{Context, Result};
 use gent_daemon::config;
@@ -12,7 +13,10 @@ use std::sync::{Arc, Mutex};
 use uuid::Uuid;
 
 #[derive(Clone, Default)]
-pub(super) struct SuspensionReview(Arc<Mutex<Option<(Uuid, crate::web::suspension::Plan)>>>);
+pub(super) struct NodeReviews {
+    suspension: Arc<Mutex<Option<(Uuid, crate::web::suspension::Plan)>>>,
+    movement: Arc<Mutex<Option<(Uuid, crate::web::movement::Preview)>>>,
+}
 
 #[cfg(test)]
 mod node_tests;
@@ -63,6 +67,14 @@ pub(super) enum Action {
         id: Uuid,
         at_revision: u64,
     },
+    PreviewWebMove {
+        id: Uuid,
+        at_revision: u64,
+    },
+    MoveWeb {
+        review_id: Uuid,
+        destination: Uuid,
+    },
     DecideSuspension {
         review_id: Uuid,
         suspend: bool,
@@ -105,6 +117,8 @@ impl Action {
             | Self::RenameNode { .. }
             | Self::RemoveNode { .. }
             | Self::SuspendNode { .. }
+            | Self::PreviewWebMove { .. }
+            | Self::MoveWeb { .. }
             | Self::DecideSuspension { .. }
             | Self::ResumeNode { .. }
             | Self::NodeRole { .. } => "nodes",
@@ -116,9 +130,14 @@ impl Action {
     pub(super) fn error(&self, error: &str) -> Value {
         json!({"page":self.page(),"operation":true,"error":error})
     }
-    pub(super) async fn respond(self, home: &Path, review: &SuspensionReview) -> Value {
+    pub(super) async fn respond(
+        self,
+        home: &Path,
+        review: &NodeReviews,
+        progress: &Progress,
+    ) -> Value {
         let page = self.page();
-        match self.run(home, review).await {
+        match self.run(home, review, progress).await {
             Ok(mut value) => {
                 value["page"] = json!(page);
                 value["operation"] = json!(true);
@@ -127,7 +146,7 @@ impl Action {
             Err(error) => json!({"page":page,"operation":true,"error":format!("{error:#}")}),
         }
     }
-    async fn run(self, home: &Path, review: &SuspensionReview) -> Result<Value> {
+    async fn run(self, home: &Path, review: &NodeReviews, progress: &Progress) -> Result<Value> {
         let notice = match self {
             Self::CheckUpdate => {
                 let result = update::desktop_check(home).await?;
@@ -199,13 +218,14 @@ impl Action {
                 return change_result(&result);
             }
             Self::SuspendNode { id, at_revision } => {
-                *review.0.lock().expect("review lock poisoned") = None;
+                *review.suspension.lock().expect("review lock poisoned") = None;
                 let request = Uuid::new_v4();
                 match node::suspension::begin(
                     home,
                     &request.to_string(),
                     &id.to_string(),
                     Some(at_revision),
+                    progress,
                 )
                 .await?
                 {
@@ -214,9 +234,11 @@ impl Action {
                     }
                     node::suspension::Outcome::Review(plan) => {
                         let details = node::suspension::review_text(&plan);
-                        *review.0.lock().expect("review lock poisoned") = Some((request, *plan));
+                        let target_name = plan.carrier_name.clone();
+                        *review.suspension.lock().expect("review lock poisoned") =
+                            Some((request, *plan));
                         return Ok(
-                            json!({"review_id":request,"review_target":id,"review_text":details,
+                            json!({"review_id":request,"review_target":id,"review_target_name":target_name,"review_text":details,
                             "notice":"Suspension is waiting for your decision. Completed moves are retained."}),
                         );
                     }
@@ -224,7 +246,7 @@ impl Action {
             }
             Self::DecideSuspension { review_id, suspend } => {
                 let (_, plan) = review
-                    .0
+                    .suspension
                     .lock()
                     .expect("review lock poisoned")
                     .take_if(|(id, _)| *id == review_id)
@@ -237,8 +259,42 @@ impl Action {
                     );
                 }
                 return suspension_result(
-                    &node::suspension::submit(home, &review_id.to_string(), &plan).await?,
+                    &node::suspension::submit(home, &review_id.to_string(), &plan, progress)
+                        .await?,
                 );
+            }
+            Self::PreviewWebMove { id, at_revision } => {
+                *review.movement.lock().expect("review lock poisoned") = None;
+                let preview =
+                    crate::web::movement::preview(home, &id.to_string(), Some(at_revision)).await?;
+                let review_id = Uuid::now_v7();
+                let mut details = serde_json::to_value(&preview)?;
+                details["review_id"] = json!(review_id);
+                *review.movement.lock().expect("review lock poisoned") = Some((review_id, preview));
+                return Ok(json!({"move_preview": details}));
+            }
+            Self::MoveWeb {
+                review_id,
+                destination,
+            } => {
+                let (_, preview) = review
+                    .movement
+                    .lock()
+                    .expect("review lock poisoned")
+                    .take_if(|(id, _)| *id == review_id)
+                    .context("This move review has closed. Refresh Nodes and review again.")?;
+                let destination = destination.to_string();
+                anyhow::ensure!(
+                    preview
+                        .destinations
+                        .iter()
+                        .any(|node| node.id == destination),
+                    "Choose a destination listed in the move review."
+                );
+                let result =
+                    crate::web::movement::apply(home, &preview, &destination, review_id, progress)
+                        .await?;
+                return suspension_result(&result);
             }
             Self::ResumeNode { id, at_revision } => {
                 let result = node::resume(
@@ -430,6 +486,7 @@ pub(super) fn node_actions(admin: bool, can_resume: bool) -> Value {
         "fields":[{"key":"name","title":"New node name"},role_field()]},
         {"kind":"rename_node","title":"Rename node…","row":true,"submit":"Rename",
         "fields":[{"key":"name","title":"New node name"}]},
+        {"kind":"preview_web_move","title":"Move…","row":true},
         {"kind":"suspend_node","title":"Suspend node…","row":true,"submit":"Suspend node",
         "confirm":"Move any hosted web connectors and suspend this node? If a connector needs recovery, you will review its chats before deciding whether to suspend."},
         resume,

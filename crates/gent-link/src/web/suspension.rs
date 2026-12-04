@@ -1,7 +1,7 @@
 //! Review hosted identities before suspending their carrier. Only the bridge can
 //! attest a restored, responsive connector. Signed membership determines its route.
 use super::*;
-use cohort::{Child, Cohort, Directory, Scope};
+use cohort::{Child, Children, Cohort, Directory, Scope, attempts};
 use failover::client::Client;
 use futures_util::{StreamExt, stream::FuturesUnordered};
 pub(crate) use gent_protocol::SuspensionChat as Chat;
@@ -19,6 +19,23 @@ use uuid::Uuid;
 mod cohort;
 #[cfg(test)]
 mod tests;
+
+/// The CLI runs silently. Desktop keeps only the most recent pending step.
+#[derive(Clone, Default)]
+pub(crate) struct Progress(Option<tokio::sync::watch::Sender<String>>);
+
+impl Progress {
+    pub(crate) fn channel() -> (Self, tokio::sync::watch::Receiver<String>) {
+        let (tx, rx) = tokio::sync::watch::channel(String::new());
+        (Self(Some(tx)), rx)
+    }
+
+    pub(crate) fn report(&self, step: &str) {
+        if let Some(tx) = &self.0 {
+            tx.send_replace(step.to_owned());
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Moved {
@@ -40,6 +57,8 @@ pub(crate) struct Recovery {
     pub chats: Vec<Chat>,
     pub chats_known: bool,
     pub carrier: Option<String>,
+    #[serde(default)]
+    pub carrier_name: Option<String>,
     pub reason: String,
 }
 
@@ -52,6 +71,8 @@ pub(crate) struct Unverified {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct Plan {
     pub carrier: String,
+    #[serde(default)]
+    pub carrier_name: String,
     pub revision: u64,
     pub expires_at: u64,
     pub moved: Vec<Moved>,
@@ -63,6 +84,51 @@ pub(crate) struct Plan {
 }
 
 impl Plan {
+    fn check_current(&self, dir: &Directory, selected: Option<&Children>) -> Result<()> {
+        if self.scope == dir.scope
+            && self.revision == dir.revision
+            && selected.is_none_or(|children| self.attempts == attempts(children))
+        {
+            return Ok(());
+        }
+        // Describe signed routes only. A stale approval must never initiate
+        // another handoff to produce its diagnostic.
+        use crate::display::visible;
+        let mut ids: BTreeSet<_> = self.attempts.keys().collect();
+        ids.extend(
+            dir.nodes
+                .values()
+                .filter(|n| n.hosted_by.as_deref() == Some(&dir.scope.carrier))
+                .map(|n| &n.id),
+        );
+        if let Some(children) = selected {
+            ids.extend(children.keys());
+        }
+        let mut lines = vec!["The suspension review changed. Suspension was not submitted. Please review again before suspending.".to_owned()];
+        for id in ids {
+            if let Some(member) = dir.nodes.get(id)
+                && let Some(host) = member
+                    .hosted_by
+                    .as_ref()
+                    .and_then(|host| dir.nodes.get(host))
+            {
+                lines.push(format!(
+                    "{} ({}) is now assigned to {} ({}).",
+                    visible(&member.name),
+                    visible(id),
+                    visible(&host.name),
+                    visible(&host.id)
+                ));
+            } else {
+                lines.push(format!(
+                    "Connector {} has no current signed host assignment.",
+                    visible(id)
+                ));
+            }
+        }
+        anyhow::bail!("{}", lines.join("\n"))
+    }
+
     pub fn guard_moves(&self) -> Result<Vec<SuspensionMove>> {
         ensure!(
             auth::now()? < self.expires_at,
@@ -128,6 +194,7 @@ pub(crate) async fn prepare(
     carrier: &str,
     request_id: &str,
     expected_revision: Option<u64>,
+    progress: &Progress,
 ) -> Result<Plan> {
     ensure!(
         valid_id(carrier) && valid_id(request_id),
@@ -137,14 +204,15 @@ pub(crate) async fn prepare(
         home,
         carrier,
         request_id,
-        None,
-        expected_revision,
+        ReviewMode::Prepare(expected_revision),
         Duration::from_secs(75),
+        progress,
+        query,
     )
     .await
 }
 
-pub(crate) async fn revalidate(home: &Path, reviewed: &Plan) -> Result<Plan> {
+pub(crate) async fn revalidate(home: &Path, reviewed: &Plan, progress: &Progress) -> Result<Plan> {
     ensure!(
         reviewed.carrier == reviewed.scope.carrier,
         "suspension target changed"
@@ -153,9 +221,10 @@ pub(crate) async fn revalidate(home: &Path, reviewed: &Plan) -> Result<Plan> {
         home,
         &reviewed.carrier,
         &reviewed.request_id,
-        Some(reviewed),
-        None,
+        ReviewMode::Revalidate(reviewed),
         Duration::from_secs(15),
+        progress,
+        query,
     )
     .await
 }
@@ -213,6 +282,7 @@ async fn poll(
     carrier: &str,
     work: Vec<(String, Option<Uuid>)>,
     until: Instant,
+    bridge: &impl AsyncFn(&Path, &str, String, Option<Uuid>) -> Reply,
 ) -> Vec<Reply> {
     let mut queued = work.into_iter();
     let mut active = FuturesUnordered::new();
@@ -225,7 +295,7 @@ async fn poll(
             let Some((id, request)) = queued.next() else {
                 break;
             };
-            active.push(query(home, carrier, id, request));
+            active.push(bridge(home, carrier, id, request));
         }
         match timeout_at(until, active.next()).await {
             Ok(Some(reply)) => replies.push(reply),
@@ -236,45 +306,108 @@ async fn poll(
 
 type Observations = BTreeMap<String, (Uuid, Handoff)>;
 
-// A different operator can start after the signed route has moved but before
-// restore succeeded. Ask the bridge about that carrier without initiating a move.
+// Only a successful inspection can establish the presence or absence of a
+// remote connector's association. A timeout or omitted reply proves neither.
+#[derive(Default)]
+struct Inspection {
+    known: BTreeMap<String, ([u8; 32], u64, bool)>,
+}
+
+impl Inspection {
+    fn association(&self, member: &cohort::Member) -> Option<bool> {
+        let (key, interval, present) = self.known.get(&member.id)?;
+        (*key == member.signing_key && *interval == member.transport_revision).then_some(*present)
+    }
+
+    fn apply(
+        &self,
+        cache: &mut Cohort,
+        dir: &Directory,
+        before: &BTreeMap<String, Uuid>,
+    ) -> BTreeSet<String> {
+        let mut associated = BTreeSet::new();
+        for member in dir.nodes.values() {
+            let id = &member.id;
+            if member.hosted_by.as_deref() == Some(&dir.scope.carrier) {
+                continue;
+            }
+            let Some(present) = self.association(member) else {
+                continue;
+            };
+            if present {
+                associated.insert(id.clone());
+            } else if cache
+                .children
+                .get(id)
+                .is_some_and(|child| Some(&child.request) == before.get(id))
+            {
+                // An earlier inspection cannot retire a newer concurrent attempt.
+                cache.children.remove(id);
+            }
+        }
+        associated
+    }
+
+    fn unverified(&self, dir: &Directory, selected: &Children) -> Vec<Unverified> {
+        dir.nodes
+            .values()
+            .filter(|node| {
+                node.hosted_by.is_some()
+                    && !selected.contains_key(&node.id)
+                    && self.association(node).is_none()
+            })
+            .map(|node| Unverified {
+                id: node.id.clone(),
+                name: node.name.clone(),
+            })
+            .collect()
+    }
+}
+
 async fn discover(
     home: &Path,
     dir: &Directory,
-    cohort: &Cohort,
-) -> (BTreeSet<String>, Vec<Unverified>) {
-    let mut unverified: BTreeMap<_, _> = dir
+    selected: &Children,
+    progress: &Progress,
+    bridge: &impl AsyncFn(&Path, &str, String, Option<Uuid>) -> Reply,
+) -> Inspection {
+    let work: Vec<_> = dir
         .nodes
-        .iter()
-        .filter(|(id, n)| n.hosted_by.is_some() && !cohort.children.contains_key(*id))
-        .map(|(id, n)| {
-            (
-                id.clone(),
-                Unverified {
-                    id: id.clone(),
-                    name: n.name.clone(),
-                },
-            )
+        .values()
+        .filter(|n| {
+            n.hosted_by
+                .as_ref()
+                .is_some_and(|host| host != &dir.scope.carrier)
+                && !selected.contains_key(&n.id)
         })
+        .map(|n| (n.id.clone(), None))
         .collect();
-    let work = unverified.keys().map(|id| (id.clone(), None)).collect();
-    let mut associated = BTreeSet::new();
+    let mut inspection = Inspection::default();
+    if !work.is_empty() {
+        progress.report("Checking the bridge for earlier connector handoffs…");
+    }
     for reply in poll(
         home,
         &dir.scope.carrier,
         work,
         Instant::now() + Duration::from_secs(5),
+        bridge,
     )
     .await
     {
         if let Ok(prior) = reply.response {
-            unverified.remove(&reply.id);
-            if prior.is_some() {
-                associated.insert(reply.id);
-            }
+            let member = &dir.nodes[&reply.id];
+            inspection.known.insert(
+                reply.id,
+                (
+                    member.signing_key,
+                    member.transport_revision,
+                    prior.is_some(),
+                ),
+            );
         }
     }
-    (associated, unverified.into_values().collect())
+    inspection
 }
 
 fn reason(code: &str) -> &'static str {
@@ -362,7 +495,7 @@ fn outcome<'a>(
     })
 }
 
-async fn known_chats(home: &Path) -> Result<BTreeMap<String, Vec<Chat>>> {
+pub(super) async fn known_chats(home: &Path) -> Result<BTreeMap<String, Vec<Chat>>> {
     let mut groups = BTreeMap::<_, Vec<_>>::new();
     let entries: Vec<Entry> = serde_json::from_value(owner(home, OwnerOp::Agents).await?)?;
     for entry in entries
@@ -381,48 +514,97 @@ async fn known_chats(home: &Path) -> Result<BTreeMap<String, Vec<Chat>>> {
     Ok(groups)
 }
 
+async fn check_support(home: &Path, carrier: &str) -> Result<()> {
+    let result = owner(
+        home,
+        OwnerOp::CheckWebSuspensionSupport {
+            node_id: carrier.into(),
+        },
+    )
+    .await;
+    if let Err(error) = result {
+        if error.to_string() == "invalid request" {
+            anyhow::bail!(
+                "Suspension was not submitted. The local Gent daemon does not recognize the web suspension support check; update the local Gent daemon and retry."
+            );
+        }
+        anyhow::bail!("Suspension was not submitted. {error:#}");
+    }
+    Ok(())
+}
+
+enum ReviewMode<'a> {
+    Prepare(Option<u64>),
+    Revalidate(&'a Plan),
+}
+
 async fn review(
     home: &Path,
     carrier: &str,
     request_id: &str,
-    expected: Option<&Plan>,
-    expected_revision: Option<u64>,
+    mode: ReviewMode<'_>,
     budget: Duration,
+    progress: &Progress,
+    bridge: impl AsyncFn(&Path, &str, String, Option<Uuid>) -> Reply,
 ) -> Result<Plan> {
+    let (expected, expected_revision) = match mode {
+        ReviewMode::Prepare(revision) => (None, revision),
+        ReviewMode::Revalidate(plan) => (Some(plan), None),
+    };
+    progress.report("Checking signed membership and hosted web connectors…");
     let mut dir = Directory::read(home, carrier).await?;
     let scope = dir.scope.clone();
-    ensure!(
-        expected.is_none_or(|p| p.scope == scope),
-        "target membership changed since this suspension review"
-    );
     ensure!(
         expected_revision.is_none_or(|r| r == dir.revision),
         "suspension changed since this node was displayed; refresh Nodes"
     );
     let until = Instant::now() + budget;
     let review_started = auth::now()?;
-    let mut cohort = Cohort::load(home, &dir, &BTreeSet::new(), expected.is_none())?;
-    let (associated, unverified) = discover(home, &dir, &cohort).await;
-    if !associated.is_empty() {
-        Cohort::load(home, &dir, &associated, false)?;
+    // The in-memory Plan is held by the originating CLI/desktop review. Its
+    // attempts were bound to these identities at this exact signed revision.
+    let mut pinned = Children::new();
+    if let Some(plan) = expected {
+        plan.check_current(&dir, None)?;
+        for (id, request) in &plan.attempts {
+            let member = dir
+                .nodes
+                .get(id)
+                .context("reviewed connector missing; review again")?;
+            pinned.insert(
+                id.clone(),
+                Child {
+                    name: member.name.clone(),
+                    key: member.signing_key,
+                    request: *request,
+                },
+            );
+        }
     }
+    let before = if expected.is_some() {
+        BTreeMap::new()
+    } else {
+        Cohort::update(home, &dir, |cache| Ok(attempts(&cache.children)))?
+    };
+    let inspection = discover(home, &dir, &pinned, progress, &bridge).await;
     dir = Directory::read(home, carrier).await?;
     ensure!(
         dir.scope == scope && expected_revision.is_none_or(|r| r == dir.revision),
         "target membership changed during web handoff inspection; review again"
     );
-    cohort = Cohort::load(home, &dir, &BTreeSet::new(), false)?;
+    let mut selected = Cohort::update(home, &dir, |cache| {
+        let associated = inspection.apply(cache, &dir, &before);
+        let children = cache.select(&dir, &pinned, &associated, expected.is_none())?;
+        if let Some(plan) = expected {
+            plan.check_current(&dir, Some(&children))?;
+        }
+        Ok(children)
+    })?;
+    let mut support_checked_at = None;
     let mut observations = BTreeMap::new();
     loop {
-        if let Some(reviewed) = expected {
-            ensure!(
-                cohort.attempts() == reviewed.attempts,
-                "the web handoff review changed; review again before suspending"
-            );
-        }
         let now = auth::now()?;
         let mut work = Vec::new();
-        for (id, child) in &cohort.children {
+        for (id, child) in &selected {
             if let Err("not_polled" | "pending" | "route_unconfirmed") =
                 outcome(&dir, id, child, &observations, now)
             {
@@ -432,7 +614,17 @@ async fn review(
         if work.is_empty() || Instant::now() >= until {
             break;
         }
-        for reply in poll(home, carrier, work, until).await {
+        if support_checked_at != Some(dir.revision) {
+            progress.report("Checking peer compatibility for suspension…");
+            check_support(home, carrier).await?;
+            support_checked_at = Some(dir.revision);
+        }
+        if observations.is_empty() && expected.is_none() {
+            progress.report("Requesting handoff of hosted web connectors…");
+        } else {
+            progress.report("Checking restored web connectors with the bridge…");
+        }
+        for reply in poll(home, carrier, work, until, &bridge).await {
             if let Some(request) = reply.request {
                 let response = reply
                     .response
@@ -442,23 +634,31 @@ async fn review(
                 observations.insert(reply.id, (request, response));
             }
         }
+        progress.report("Checking the signed routes for web connectors…");
         dir = Directory::read(home, carrier).await?;
         ensure!(
             dir.scope == scope,
             "target membership changed during web handoff"
         );
-        cohort = Cohort::load(home, &dir, &BTreeSet::new(), false)?;
+        selected = Cohort::update(home, &dir, |cache| {
+            let children = cache.select(&dir, &selected, &BTreeSet::new(), false)?;
+            if let Some(plan) = expected {
+                plan.check_current(&dir, Some(&children))?;
+            }
+            Ok(children)
+        })?;
         let now = auth::now()?;
-        if cohort.children.iter().any(|(id, child)| {
+        if selected.iter().any(|(id, child)| {
             matches!(
                 outcome(&dir, id, child, &observations, now),
                 Err("pending" | "route_unconfirmed")
             )
         }) {
+            progress.report("Waiting for connector handoff and route confirmation…");
             tokio::time::sleep_until(until.min(Instant::now() + Duration::from_secs(1))).await;
         }
     }
-    let mut chats = if cohort.children.is_empty() {
+    let mut chats = if selected.is_empty() {
         None
     } else {
         known_chats(home).await.ok()
@@ -467,20 +667,18 @@ async fn review(
     let mut plan = Plan {
         scope,
         request_id: request_id.into(),
-        attempts: cohort.attempts(),
+        attempts: attempts(&selected),
         carrier: carrier.into(),
+        carrier_name: dir.nodes[carrier].name.clone(),
         revision: dir.revision,
         // Waiting for another bridge response or reading chats must not add
         // lifetime to an earlier readiness observation in the same review.
         expires_at: review_started + gent_protocol::SUSPENSION_REVIEW_SECONDS,
         moved: vec![],
         recovery: vec![],
-        unverified: unverified
-            .into_iter()
-            .filter(|r| !cohort.children.contains_key(&r.id))
-            .collect(),
+        unverified: inspection.unverified(&dir, &selected),
     };
-    for (id, child) in &cohort.children {
+    for (id, child) in &selected {
         let member = dir.nodes.get(id).filter(|m| m.signing_key == child.key);
         let name = member.map_or(&child.name, |m| &m.name).clone();
         let chats_known = chats.is_some();
@@ -506,6 +704,10 @@ async fn review(
                 chats,
                 chats_known,
                 carrier: member.and_then(|m| m.hosted_by.clone()),
+                carrier_name: member
+                    .and_then(|m| m.hosted_by.as_ref())
+                    .and_then(|id| dir.nodes.get(id))
+                    .map(|host| host.name.clone()),
                 reason: if code == "not_polled" {
                     "readiness_unknown"
                 } else {

@@ -60,6 +60,13 @@ pub enum Control {
         carrier: String,
         request_id: String,
     },
+    /// Move this connector to exactly one native standby. When carrier == target,
+    /// only inspect the matching request after the signed hosting route changed.
+    MoveConnector {
+        carrier: String,
+        target: String,
+        request_id: String,
+    },
     /// Revoke a named connector under current cluster configuration authority.
     RevokeConnector,
     Acquire {

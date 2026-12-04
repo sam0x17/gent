@@ -9,3 +9,11 @@ th.directory-actions { background: var(--quiet) }
 .directory-menu button { display: block; width: 100%; border: 0; text-align: start }
 .directory-menu button:focus-visible { background: var(--tint); outline-offset: -2px }
 button[data-manage][aria-disabled=true] { opacity: .55; cursor: default }
+#nodes-operation {
+  flex: none; max-height: 32vh; overflow: auto; padding: 9px max(20px,calc((100vw - 1080px) / 2));
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+#nodes-progress { position: sticky; top: 0; display: block; width: min(100%,28rem); margin-bottom: 4px; accent-color: var(--accent) }
+body:has(#status[hidden]) #nodes-operation:has(#nodes-progress[hidden]) { display: none }
+#move-destination { width: 100%; min-width: 0 }
+#move-chats { margin: 4px 0; padding-inline-start: 1.5em; overflow-wrap: anywhere }

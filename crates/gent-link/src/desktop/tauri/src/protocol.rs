@@ -219,10 +219,19 @@ mod tests {
         const CHILD: &str = "GENT_TEST_PRESENTER_EXIT";
         let config = json!({"op":"save","text":"\"\\\n".repeat(400_000),"publish":false});
         let layout = json!({"op":"save_tray_size","display":"test","width":480,"height":600});
+        let node = "06732cbe-389f-42eb-932f-85abf8963210";
+        let review = "018f03cc-7f18-7000-8000-000000000001";
+        let moves = [
+            json!({"op":"manage","action":{"kind":"preview_web_move","id":node,"at_revision":12}}),
+            json!({"op":"manage","action":{"kind":"move_web","review_id":review,"destination":node}}),
+        ];
         if std::env::var_os(CHILD).is_some() {
             start(true).unwrap();
             send(json!("refresh")).unwrap();
             send(config).unwrap();
+            for action in moves {
+                send(action).unwrap();
+            }
             write(&layout).unwrap();
             // Tauri's event loop can exit the process without returning to main.
             std::process::exit(0);
@@ -244,6 +253,12 @@ mod tests {
         let save = lines.next().unwrap();
         assert!(save.len() > 1024 * 1024);
         assert_eq!(serde_json::from_str::<Value>(save).unwrap(), config);
+        for action in moves {
+            assert_eq!(
+                serde_json::from_str::<Value>(lines.next().unwrap()).unwrap(),
+                action
+            );
+        }
         assert_eq!(
             serde_json::from_str::<Value>(lines.next().unwrap()).unwrap(),
             layout

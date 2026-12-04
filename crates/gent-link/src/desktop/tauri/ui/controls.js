@@ -1,11 +1,11 @@
 window.gentUI = (() => {
   const {byId,el,notice,readNotice,request,button} = window.gentUI;
   const dialog = byId("dialog"), body = byId("dialog-body"), footer = byId("dialog-buttons");
-  let declineReview = null;
+  let cancelReview = null;
   function abandonReview() {
-    const decline = declineReview;
-    declineReview = null;
-    if (decline) decline();
+    const cancel = cancelReview;
+    cancelReview = null;
+    if (cancel) cancel();
   }
   function closeDialog() {
     abandonReview();
@@ -77,11 +77,38 @@ window.gentUI = (() => {
   function updateActions() {
     for (const control of document.querySelectorAll("button[data-manage]")) control.setAttribute("aria-disabled",String(!!managing));
   }
-  function sendAction(page, action) {
-    managing = page; updateActions();
-    notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
+  function named(row) {
+    return row.name && row.name !== row.id ? row.name + " (" + row.id + ")" : row.id;
+  }
+  function showOperation(subject, message, running, error = false) {
+    const panel = byId("nodes-operation"), status = byId("nodes-operation-status");
+    panel.hidden = false;
+    byId("nodes-progress").hidden = !running;
+    status.classList.toggle("error", error);
+    const text = subject + "\n" + message;
+    if (status.textContent !== text) status.textContent = text;
+  }
+  function operationProgress(reply) {
+    if (managing?.page !== reply.page || !managing.subject || typeof reply.progress !== "string" || !reply.progress.trim()) return;
+    if (managing.action.kind === "decide_suspension" && !managing.action.suspend) return;
+    showOperation(managing.subject, reply.progress, true);
+  }
+  function sendAction(page, action, subject, initial, reviewText) {
+    if (managing) return;
+    const pending = {page, action, subject, reviewText};
+    managing = pending; updateActions();
+    if (subject) {
+      notice(page + "-notice", "");
+      showOperation(subject, initial, true);
+    } else {
+      if (page === "nodes") byId("nodes-operation").hidden = true;
+      notice(page + "-notice", action.kind === "sign_in" ? "Waiting for sign-in in your browser…" : "Working…");
+    }
     request("manage", {action}).catch(() => {
-      managing = null; updateActions(); notice(page + "-notice", "Request could not be sent.", true);
+      if (managing !== pending) return;
+      const error = subject && action.kind !== "preview_web_move"
+        ? "Gent could not confirm the result. Refresh Nodes to check." : "Request could not be sent.";
+      completed({page, error}, false);
     });
   }
   function openAction(page, spec, row) {
@@ -89,8 +116,18 @@ window.gentUI = (() => {
     const action = {...spec.values, kind:spec.kind};
     if (row) action.id = row.id;
     if (spec.kind === "rename_chat") action.expected_generation = row.generation;
-    if (spec.kind === "suspend_node" || spec.kind === "resume_node") action.at_revision = row.revision;
-    const run = values => sendAction(page, {...action,...values});
+    if (["suspend_node","resume_node","preview_web_move"].includes(spec.kind)) action.at_revision = row.revision;
+    if (spec.kind === "preview_web_move") {
+      sendAction(page, action, "Web connector " + named(row), "Loading eligible destinations and member chats…");
+      return;
+    }
+    const run = values => {
+      if (spec.kind === "suspend_node") {
+        sendAction(page, action, "Node " + named(row), "Checking hosted web connectors before suspension…");
+      } else {
+        sendAction(page, {...action,...values});
+      }
+    };
     const fields = (spec.fields || []).map(field => ({
       ...field, value:field.key === "role" && row ? (row.role === "Admin" ? "admin" : "member") : row?.[field.key]
     }));
@@ -108,32 +145,95 @@ window.gentUI = (() => {
     byId(page + "-actions").replaceChildren(...specs.map(spec =>
       manageButton(spec.title, () => openAction(page,spec))));
   }
-  function recoveryDialog(reply, visible) {
-    const decide = suspend => sendAction("nodes", {kind:"decide_suspension", review_id:reply.review_id, suspend});
+  function recoveryDialog(reply, visible, selectedSubject) {
+    const subject = reply.review_target_name
+      ? "Node " + named({name:reply.review_target_name, id:reply.review_target}) : selectedSubject;
+    const decide = suspend => sendAction("nodes", {kind:"decide_suspension", review_id:reply.review_id, suspend},
+      subject, suspend ? "Applying the suspension…" : "Closing the suspension review…", reply.review_text);
     if (!visible) { decide(false); return; }
     closeDialog();
     byId("dialog-title").textContent = "Suspend this node anyway?";
-    body.replaceChildren(el("p", "Node " + reply.review_target), el("p", reply.review_text, "lines"));
+    body.replaceChildren(el("p", subject, "lines"), el("p", reply.review_text, "lines"));
     const no = button("No, keep node active", closeDialog);
     const yes = button("Yes, suspend node", () => {
-      declineReview = null;
+      cancelReview = null;
       closeDialog();
       decide(true);
     });
     footer.replaceChildren(no, yes);
     byId("dialog-form").onsubmit = event => event.preventDefault();
-    declineReview = () => decide(false);
+    cancelReview = () => decide(false);
     dialog.dataset.page = "nodes";
     dialog.showModal(); no.focus();
   }
+  function moveDialog(preview, pending, visible) {
+    if (!visible) { showOperation(pending.subject, "Move cancelled.", false); return; }
+    if (!preview.review_id || preview.connector?.id !== pending.action.id || !preview.host?.id ||
+        !Array.isArray(preview.destinations) || !Array.isArray(preview.chats)) {
+      showOperation(pending.subject, "Could not verify the move preview. Refresh Nodes and try again.", false, true);
+      return;
+    }
+    const subject = "Web connector " + named(preview.connector);
+    closeDialog();
+    byId("dialog-title").textContent = "Move web connector";
+    const field = el("label", "Destination", "field"), select = el("select");
+    select.id = "move-destination";
+    select.append(new Option("Select a destination", ""));
+    const destinations = new Map();
+    for (const node of preview.destinations) {
+      if (!node.id || node.id === preview.host.id || node.id === preview.connector.id || destinations.has(node.id)) continue;
+      destinations.set(node.id, node);
+      select.append(new Option(named(node), node.id));
+    }
+    select.disabled = !destinations.size;
+    field.append(select);
+    body.replaceChildren(el("p", subject, "lines"), el("p", "Current host · " + named(preview.host), "lines"), field);
+    if (!destinations.size) body.append(el("p", "No other active native node with configuration authority is available."));
+    const chats = el("ul");
+    chats.id = "move-chats";
+    for (const chat of preview.chats) chats.append(el("li", named(chat)));
+    body.append(el("p", chats.childElementCount ? "Chats moving with this connector" : "This connector has no member chats."), chats);
+    const dismiss = button("Cancel", closeDialog), submit = el("button", "Move", "primary");
+    submit.type = "submit"; submit.disabled = true;
+    select.onchange = () => { submit.disabled = !destinations.has(select.value); };
+    footer.replaceChildren(dismiss, submit);
+    byId("dialog-form").onsubmit = event => {
+      event.preventDefault();
+      const dest = destinations.get(select.value);
+      if (!dialog.open || !dest || managing) return;
+      cancelReview = null;
+      closeDialog();
+      sendAction("nodes", {kind:"move_web", review_id:preview.review_id, destination:dest.id},
+        subject + "\nDestination · " + named(dest), "Checking the connector and starting the move…");
+    };
+    cancelReview = () => showOperation(subject, "Move cancelled.", false);
+    dialog.dataset.page = "nodes";
+    dialog.showModal(); (select.disabled ? dismiss : select).focus();
+  }
   function completed(reply, canReview) {
-    if (reply.page === managing) managing = null;
+    const pending = managing?.page === reply.page ? managing : null;
+    if (pending) managing = null;
     updateActions();
-    notice(reply.page + "-notice", reply.error || reply.notice, !!reply.error);
+    if (pending?.subject) {
+      let message = reply.error || reply.notice;
+      if (reply.move_preview && !reply.error) message = "Review the connector move.";
+      if (reply.review_id && !message) message = "Suspension is waiting for your decision.";
+      if (pending.reviewText && (reply.error || !pending.action.suspend) && !message?.includes(pending.reviewText)) {
+        message = (message || "Outcome unknown. Refresh Nodes to check.") + "\n\nHandoff details at review\n" + pending.reviewText;
+      }
+      showOperation(pending.subject, message || "Outcome unknown. Refresh Nodes to check.", false, !!reply.error);
+      if (reply.move_preview && !reply.error && pending.action.kind === "preview_web_move") {
+        moveDialog(reply.move_preview, pending, canReview);
+      } else if (reply.review_id && !reply.error && pending.action.kind === "suspend_node") {
+        if (reply.review_target === pending.action.id) recoveryDialog(reply, canReview, pending.subject);
+        else showOperation(pending.subject, "The recovery review identified a different node. Refresh Nodes and review again.", false, true);
+      }
+    } else {
+      notice(reply.page + "-notice", reply.error || reply.notice, !!reply.error);
+    }
     if (reply.queued_rename) byId(reply.page + "-notice").dataset.queuedRename = "true";
     if (reply.queued_unregister) byId(reply.page + "-notice").dataset.queuedUnregister = reply.queued_unregister;
     if (reply.private_code) privateCode(reply.notice || "Node invitation", reply.private_code);
-    if (reply.review_id) recoveryDialog(reply, canReview);
   }
   function external(label, url) {
     if (!url) return document.createTextNode(label);
@@ -314,5 +414,5 @@ window.gentUI = (() => {
       readNotice(status.id,reply.error);
     };
   }
-  return {...window.gentUI,present,closeDialog,setActions,completed,external,directory};
+  return {...window.gentUI,present,closeDialog,setActions,completed,operationProgress,external,directory};
 })();

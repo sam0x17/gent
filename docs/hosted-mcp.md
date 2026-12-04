@@ -89,6 +89,8 @@ also works while the carrier is offline.
 
 ```sh
 gent node web list
+gent node web move claude-personal
+gent node web move claude-personal --to laptop
 gent node web url claude-personal
 gent node web rotate claude-personal
 gent node web revoke claude-personal
@@ -114,6 +116,14 @@ connector and URL. If setup reports the node is saved but offline, keep the
 updated daemon running and check `gent node web list`.
 An interrupted URL rotation resumes from its private journal. A revoked URL
 cannot be reactivated by repeating setup.
+
+To move a connector, run `gent node web move NAME` to see its current host,
+registered chat IDs and eligible destinations. Add `--to NODE` to choose the
+new host. Its daemon needs a ready standby for this connector. Gent checks
+that the destination restored the connector and that signed membership lists it
+as the host. The URL and registered chats stay together. If a move times out,
+check **Hosted by** in Nodes and use the same request ID to retry within five
+minutes of the original request.
 
 Each machine can host up to 16 web nodes. Hosted state lives under `~/.gent/web`;
 these are managed runtimes, with no profile selection or separate logins.

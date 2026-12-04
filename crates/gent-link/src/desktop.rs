@@ -202,6 +202,9 @@ async fn cluster_status(home: &Path, action: DaemonCommand) -> Result<serde_json
     let enrolled = config::path(home).try_exists()?;
     status["enrolled"] = enrolled.into();
     if status["daemon"]["running"] == true {
+        status["service_cluster"] = crate::node_home::inspect(home)
+            .is_ok_and(|cfg| cfg.service.is_some())
+            .into();
         // Read cached membership only. Opening the overview must not probe peers.
         status["members"] = crate::owner(home, gent_protocol::OwnerOp::Nodes)
             .await
@@ -310,7 +313,8 @@ async fn serve_presenter(
     let watch = crate::auth::notifications::desktop_loop(home, &destination);
     tokio::pin!(watch);
     let mut jobs = tokio::task::JoinSet::new();
-    let suspension_review = admin::SuspensionReview::default();
+    let node_reviews = admin::NodeReviews::default();
+    let (_, mut progress) = crate::web::suspension::Progress::channel();
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
     let mut trigger_jobs = tokio::task::JoinSet::new();
@@ -324,6 +328,9 @@ async fn serve_presenter(
             banner = next_banner => banner,
             _=&mut watch=>anyhow::bail!("account notification watch stopped"),
             Some(result) = jobs.join_next() => result?,
+            Ok(()) = progress.changed(), if !jobs.is_empty() => {
+                json!({"page":"nodes","progress":progress.borrow_and_update().as_str()})
+            },
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
             Some(result) = trigger_jobs.join_next() => result?,
@@ -384,8 +391,12 @@ async fn serve_presenter(
                             admin::Request::Manage { action } => {
                                 if jobs.is_empty() {
                                     let home = home.to_owned();
-                                    let review = suspension_review.clone();
-                                    jobs.spawn(async move { action.respond(&home, &review).await });
+                                    let review = node_reviews.clone();
+                                    // Each job owns one coalesced step. After completion we stop
+                                    // reading it and give the next job a fresh channel.
+                                    let (reporter, updates) = crate::web::suspension::Progress::channel();
+                                    progress = updates;
+                                    jobs.spawn(async move { action.respond(&home, &review, &reporter).await });
                                     continue;
                                 }
                                 action.error("Another desktop operation is in progress")

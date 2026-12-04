@@ -26,6 +26,10 @@
     <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen" hidden></button>
   </header>
   <p id="bridge-error" role="alert" hidden></p>
+  <section id="nodes-operation" aria-label="Node operation" tabindex="0" hidden>
+    <progress id="nodes-progress" aria-labelledby="nodes-operation-status" hidden></progress>
+    <p id="nodes-operation-status" class="lines" role="status"></p>
+  </section>
   <main>
     <section id="dashboard" class="page dashboard-page" hidden><div id="dashboard-content"></div></section>
     <section id="triggers" class="page" hidden>

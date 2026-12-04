@@ -1,5 +1,5 @@
 (() => {
-  const {byId,el,notice,readNotice,request,send,button,setActions,completed,external,directory,closeDialog} = window.gentUI;
+  const {byId,el,notice,readNotice,request,send,button,setActions,completed,operationProgress,external,directory,closeDialog} = window.gentUI;
   const settings = window.gentSettings, dashboards = window.gentDashboards;
   const pages = [
     ["dashboard","Dashboard"], ["triggers","Triggers"], ["status","Nodes"], ["chats","Chats"],
@@ -207,6 +207,7 @@
     if (m.dashboard_visibility_changed) { dashboards.refresh(); return; }
     if (m.show || typeof m.visible==="boolean") { present(m); return; }
     if (!m.page) { if ("state" in m || m.error) snapshot(m); return; }
+    if (!m.operation && Object.hasOwn(m,"progress")) { operationProgress(m); return; }
     if (m.operation) {
       completed(m, visible && current==="status" && !blockedNode);
       if (!m.error) {

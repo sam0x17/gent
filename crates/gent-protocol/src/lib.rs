@@ -909,6 +909,10 @@ pub enum OwnerOp {
         node_id: String,
         carrier: String,
     },
+    /// Check remaining native readers before moving a suspension target's web nodes.
+    CheckWebSuspensionSupport {
+        node_id: String,
+    },
     WebCheckpoint {
         node_id: String,
     },

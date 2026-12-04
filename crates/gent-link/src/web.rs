@@ -2,6 +2,7 @@
 //! runtimes are supervised by its daemon; they are never selectable profiles.
 pub(crate) mod failover;
 mod management;
+pub(crate) mod movement;
 mod runtime;
 mod storage;
 pub(crate) mod suspension;
@@ -74,6 +75,14 @@ pub(crate) fn bridge_route(
 pub(crate) enum Command {
     /// List web connectors in this cluster and show their current status.
     List,
+    /// List this connector's chats and eligible hosts, or move it to the selected host.
+    Move {
+        /// Connector name or ID.
+        name: String,
+        /// Destination node name or ID. Omit to preview the move.
+        #[arg(long)]
+        to: Option<String>,
+    },
     /// Display this web node's private connector URL.
     Url(Output),
     /// Replace its URL immediately, keeping this node and its existing chats.
@@ -263,7 +272,7 @@ pub(crate) async fn add(parent: &Path, name: &str, out: Option<&Path>) -> Result
     )
 }
 
-pub(crate) async fn execute(parent: &Path, command: Command) -> Result<Value> {
+pub(crate) async fn execute(parent: &Path, command: Command, request_id: &str) -> Result<Value> {
     if let Command::List = command {
         let parent_config = node_home::inspect(parent)?;
         let mut nodes = Vec::new();
@@ -310,6 +319,9 @@ pub(crate) async fn execute(parent: &Path, command: Command) -> Result<Value> {
         Command::Url(output) => (output.name, output.out, false, false),
         Command::Rotate(output) => (output.name, output.out, true, false),
         Command::Revoke { name } => (name, None, false, true),
+        Command::Move { name, to } => {
+            return movement::cli(parent, &name, to.as_deref(), request_id).await;
+        }
         Command::List => unreachable!(),
     };
     if !revoke {

@@ -17,7 +17,7 @@ pub(super) struct Member {
     pub name: String,
     pub hosted_by: Option<String>,
     pub signing_key: [u8; 32],
-    transport_revision: u64,
+    pub transport_revision: u64,
     revision: u64,
     pub suspended: bool,
     pub messaging_enabled: bool,
@@ -113,29 +113,66 @@ impl Child {
     }
 }
 
+pub(super) type Children = BTreeMap<String, Child>;
+
+pub(super) fn attempts(children: &Children) -> BTreeMap<String, Uuid> {
+    children
+        .iter()
+        .map(|(id, child)| (id.clone(), child.request))
+        .collect()
+}
+
+// The private file caches bridge request IDs across commands. Membership in a
+// particular review comes from its signed routes, inspection and scoped receipts.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Cohort {
     scope: Scope,
     revision: u64,
-    pub children: BTreeMap<String, Child>,
+    pub children: Children,
 }
 
 impl Cohort {
-    pub fn attempts(&self) -> BTreeMap<String, Uuid> {
-        self.children
-            .iter()
-            .map(|(id, child)| (id.clone(), child.request))
-            .collect()
-    }
-
-    // Each lock spans only a local atomic read/merge/write, never a bridge or daemon call.
-    // Different CLI request IDs in this membership interval share the same original cohort.
-    pub fn load(
-        home: &Path,
+    pub fn select(
+        &mut self,
         dir: &Directory,
+        pinned: &Children,
         associated: &BTreeSet<String>,
         retry_expired: bool,
-    ) -> Result<Self> {
+    ) -> Result<Children> {
+        let now = auth::now()?;
+        let mut selected = Children::new();
+        for node in dir.nodes.values() {
+            let Some(host) = &node.hosted_by else {
+                continue;
+            };
+            if let Some(receipt) = pinned.get(&node.id).filter(|r| r.key == node.signing_key) {
+                // A concurrent review may have retired its cache entry. This
+                // review can still poll its own attempt, without restoring that entry.
+                selected.insert(node.id.clone(), receipt.clone());
+            } else if host == &dir.scope.carrier || associated.contains(&node.id) {
+                let child = self
+                    .children
+                    .entry(node.id.clone())
+                    .or_insert_with(|| Child {
+                        name: node.name.clone(),
+                        key: node.signing_key,
+                        request: Uuid::now_v7(),
+                    });
+                if retry_expired && child.deadline()? <= now {
+                    child.request = Uuid::now_v7();
+                }
+                selected.insert(node.id.clone(), child.clone());
+            }
+        }
+        Ok(selected)
+    }
+
+    // Only the local cache update holds the lock. No daemon or bridge RPC runs inside it.
+    pub fn update<T>(
+        home: &Path,
+        dir: &Directory,
+        update: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
         let location = home.join("web-suspension");
         config::private_dir(&location)?;
         let name = format!("{}-{}", dir.scope.cluster, dir.scope.carrier);
@@ -167,34 +204,11 @@ impl Cohort {
                 .get(id)
                 .is_some_and(|member| member.hosted_by.is_some() && member.signing_key == child.key)
         });
-        let now = auth::now()?;
-        for node in dir.nodes.values().filter(|n| {
-            n.hosted_by
-                .as_ref()
-                .is_some_and(|host| host == &dir.scope.carrier || associated.contains(&n.id))
-        }) {
-            cohort
-                .children
-                .entry(node.id.clone())
-                .or_insert_with(|| Child {
-                    name: node.name.clone(),
-                    key: node.signing_key,
-                    request: Uuid::now_v7(),
-                });
-        }
-        // A fresh command can re-arm an expired reservation for the same web identity,
-        // including when a prior attempt moved the route before confirming readiness.
-        if retry_expired {
-            for child in cohort.children.values_mut() {
-                if child.deadline()? <= now {
-                    child.request = Uuid::now_v7();
-                }
-            }
-        }
+        let result = update(&mut cohort)?;
         cohort.revision = dir.revision;
         if !cohort.children.is_empty() || file.text.is_some() {
             file.write(&serde_json::to_string(&cohort)?)?;
         }
-        Ok(cohort)
+        Ok(result)
     }
 }

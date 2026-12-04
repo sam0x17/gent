@@ -14,7 +14,11 @@ To rename a node, open **⋯** on its row and choose **Rename node…**. The dia
 
 On clusters with peer-ordered configuration, an active administrator can choose **Suspend node…** from another node’s row menu. The **Signed messaging** column shows **Suspended** on that node and **Host suspended** on connectors that it hosts. To restore access, choose **Resume node…** from the suspended node’s row on another active member. A messaging-only member can resume a peer. Both actions apply only to other members.
 
-Desktop tries to move hosted web connectors before suspending their host. If any still need recovery, a second dialog lists each affected connector and its visible chats by name and ID. Choose **Yes, suspend node** to accept that they will be unavailable until recovery. **No, keep node active** is the default. Closing the dialog also keeps the node active. Completed moves remain in place. Desktop rechecks the reviewed connectors before submitting the suspension.
+Desktop tries to move web connectors before suspending their host. If a handoff still needs review, the dialog names the selected node and each connector’s current host. Suspending a node blocks Gent messaging through connectors still hosted there. If a connector has moved, the dialog reports whether Gent verified it on its replacement host. The chat IDs under each connector identify its Gent registrations. Chats registered separately on a laptop or another node have their own IDs, even when the names match.
+
+Choose **Yes, suspend node** to proceed. **No, keep node active** is the default. Closing the dialog also keeps the node active. Completed moves remain in place. Desktop rechecks the reviewed connectors before submitting the suspension.
+
+To move one web connector, open **⋯** on the connector’s own row in **Nodes** and choose **Move…**. Review its current host and chat IDs, select a destination, then choose **Move**. The destination needs an active native admin node with a ready standby for that connector. Its URL and chat IDs follow it to the new host. Both native nodes stay active.
 
 The **Role** column shows the member’s assigned role. A hosted **Admin** with **Host suspended** keeps its grant and regains configuration access when its host resumes or an active host takes over. On a service cluster, open or refresh **Nodes** to check this machine’s **Relay messaging** status. If the relay already blocks this machine, the node list becomes read-only, even while the local signed configuration is catching up.
 

@@ -578,6 +578,15 @@ async fn refresh_stats(home: &std::path::Path) -> Result<Value> {
 }
 
 async fn configure(home: &std::path::Path, id: &str, edit: ConfigurationEdit) -> Result<Value> {
+    configure_with_confirmation(home, id, edit, || {}).await
+}
+
+async fn configure_with_confirmation(
+    home: &std::path::Path,
+    id: &str,
+    edit: ConfigurationEdit,
+    on_queued: impl FnOnce() + Send,
+) -> Result<Value> {
     let mut value = owner(
         home,
         OwnerOp::Configure {
@@ -586,6 +595,9 @@ async fn configure(home: &std::path::Path, id: &str, edit: ConfigurationEdit) ->
         },
     )
     .await?;
+    if value["state"] == "queued" {
+        on_queued();
+    }
     let until = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
     while value["state"] == "queued" && tokio::time::Instant::now() < until {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -714,9 +726,20 @@ async fn execute(mut cli: Cli) -> Result<()> {
         output_format.print(&value)?;
         return Ok(());
     }
-    let request_id = cli
-        .request_id
-        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let request_id = cli.request_id.unwrap_or_else(|| {
+        if matches!(
+            &cli.command,
+            Some(Command::Node {
+                command: Some(NodeCommand::Web {
+                    command: web::Command::Move { .. }
+                })
+            })
+        ) {
+            uuid::Uuid::now_v7().to_string()
+        } else {
+            uuid::Uuid::new_v4().to_string()
+        }
+    });
     let explicit_binding_scope = cli.home.is_some() || cli.context.is_some();
     let root = cli
         .home
@@ -972,7 +995,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
         }) => enrollment::add(&home, args).await?,
         Some(Command::Node {
             command: Some(NodeCommand::Web { command }),
-        }) => web::execute(&home, command).await?,
+        }) => web::execute(&home, command, &request_id).await?,
         Some(Command::Node {
             command: Some(NodeCommand::Discovery { command }),
         }) => {

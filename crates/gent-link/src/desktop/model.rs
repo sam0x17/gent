@@ -64,6 +64,11 @@ pub(super) fn can_manage_nodes(members: &[Value]) -> bool {
 fn node_directory(members: &[Value], status: &Value) -> Value {
     let admin = can_manage_nodes(members);
     let supports_suspension = status["authority"]["mode"] == "peers";
+    let can_move_web = supports_suspension
+        && status["service_cluster"] == true
+        && status["authority"]["fresh"] == true
+        && status["can_set_release_channel"] == true
+        && status["messaging_enabled"] == true;
     let can_resume = supports_suspension
         && members
             .iter()
@@ -103,6 +108,11 @@ fn node_directory(members: &[Value], status: &Value) -> Value {
             if admin {
                 actions.push("rename_node");
                 if node["status"] != "local" && role != "Owner" {
+                    if can_move_web && host.is_some() && node["suspended"] == false
+                        && node["messaging_enabled"] == true && node["revision"].is_u64()
+                        && node["revision"] == status["authority"]["revision"] {
+                        actions.push("preview_web_move");
+                    }
                     if supports_suspension && node["suspended"] == false {
                         actions.push("suspend_node");
                     }
@@ -330,6 +340,50 @@ mod tests {
                 .all(|row| row["actions"] == json!([]))
         );
         assert_eq!(page["actions"], json!([]));
+    }
+
+    #[test]
+    fn move_appears_only_for_an_active_hosted_row_with_current_admin_authority() {
+        let mut members = vec![
+            json!({"id":"local","name":"Local","status":"local","can_configure":true,"messaging_enabled":true}),
+            json!({"id":"peer","name":"Peer","status":"connected","suspended":false,"messaging_enabled":true,"revision":9}),
+            json!({"id":"web","name":"Web","status":"hosted","hosted_by":"peer","suspended":false,"messaging_enabled":true,"revision":9}),
+        ];
+        let mut status = json!({"authority":{"mode":"peers","fresh":true,"revision":9},
+            "service_cluster":true,"can_set_release_channel":true,"messaging_enabled":true});
+        let offered = |members: &[Value], status: &Value| {
+            node_directory(members, status)["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| {
+                    r["actions"]
+                        .as_array()
+                        .unwrap()
+                        .contains(&json!("preview_web_move"))
+                })
+                .map(|r| r["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(offered(&members, &status), [json!("web")]);
+        for (field, unavailable) in [
+            ("suspended", json!(true)),
+            ("messaging_enabled", json!(false)),
+            ("revision", json!(8)),
+        ] {
+            let original = members[2][field].clone();
+            members[2][field] = unavailable;
+            assert!(offered(&members, &status).is_empty());
+            members[2][field] = original;
+        }
+        members[0]["can_configure"] = false.into();
+        assert!(offered(&members, &status).is_empty());
+        members[0]["can_configure"] = true.into();
+        status["authority"]["fresh"] = false.into();
+        assert!(offered(&members, &status).is_empty());
+        status["authority"]["fresh"] = true.into();
+        status["service_cluster"] = false.into();
+        assert!(offered(&members, &status).is_empty());
     }
 
     #[test]
