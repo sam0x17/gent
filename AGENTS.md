@@ -6,6 +6,7 @@ native host, route the request there on the caller's behalf.
 
 # Completing work and releases
 
+- Once a Beta change is verified, report what passed and ask the release owner whether to promote that Beta revision to Stable. Wait for explicit approval before moving the `stable` tag.
 - Land completed client changes on the remote `main` branch and verify that it contains the finished commit.
 - Before reporting a client release complete, verify that remote `main` contains the released commit. Maintainers working across both repositories must also land and verify the corresponding client submodule update and release work on the parent repository’s remote `main`.
 
