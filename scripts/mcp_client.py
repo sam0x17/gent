@@ -7,7 +7,8 @@ import uuid
 
 
 class Client:
-    def __init__(self, command, client_name="gent-generic-proof"):
+    def __init__(self, command, client_name="gent-generic-proof", *, timeout=15):
+        self.timeout = timeout
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
         self.counter = 0
         self.rpc("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": {"name": client_name, "version": "1"}})
@@ -24,7 +25,7 @@ class Client:
         self.write({"jsonrpc": "2.0", "id": self.counter, "method": method, "params": params})
         with selectors.DefaultSelector() as selector:
             selector.register(self.process.stdout, selectors.EVENT_READ)
-            deadline = time.monotonic() + 15
+            deadline = time.monotonic() + self.timeout
             while time.monotonic() < deadline:
                 if not selector.select(max(0, deadline - time.monotonic())):
                     raise AssertionError("MCP response timed out")
