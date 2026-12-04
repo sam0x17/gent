@@ -16,14 +16,46 @@ LARGE_SHA256 = '56415d1f8336e741aa665a335730f25145872c8101e194282b983391f677001e
 MIME = 'application/vnd.gent.direct-file-offer+json'
 
 
-def wait(probe, description, timeout=120, interval=.1):
+def wait(probe, description, timeout=120, interval=.1, activity=None):
+    previous = activity() if activity else None
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = probe()
-        if result:
-            return result
+    while True:
+        try:
+            result = probe()
+            if result:
+                return result
+        except sqlite3.OperationalError as error:
+            if not busy(error):
+                raise
+        if time.monotonic() >= deadline:
+            current = activity() if activity else None
+            if current == previous:
+                raise AssertionError('timed out waiting for ' + description)
+            previous, deadline = current, time.monotonic() + timeout
         time.sleep(interval)
-    raise AssertionError('timed out waiting for ' + description)
+
+
+def busy(error):
+    return (error.sqlite_errorcode & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def with_db(path, operation, *, mode='ro', timeout=120):
+    """Reopen on contention. Closing a failed transaction rolls it back before retry."""
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            with closing(sqlite3.connect(path.as_uri() + '?mode=' + mode, uri=True,
+                                         timeout=max(0, min(1, deadline - time.monotonic())))) as db:
+                return operation(db)
+        except sqlite3.OperationalError as error:
+            remaining = deadline - time.monotonic()
+            if not busy(error) or remaining <= 0:
+                raise
+            time.sleep(min(.25, remaining))
+
+
+def read_rows(path, sql, args=(), timeout=120):
+    return with_db(path, lambda db: db.execute(sql, args).fetchall(), timeout=timeout)
 
 
 def source_file(path, size=SIZE):
@@ -81,19 +113,21 @@ class Storage:
         for name, files in groups.items():
             self.peaks[name] = max(self.peaks.get(name, 0), sizes(files))
 
+    @staticmethod
+    def install(db):
+        db.execute('BEGIN IMMEDIATE')
+        db.execute('CREATE TABLE proof_attachment_writes(inserts INTEGER, peak_reserved INTEGER, peak_chunks INTEGER)')
+        db.execute('INSERT INTO proof_attachment_writes VALUES(0, 0, 0)')
+        for table in ['file_chunks', 'file_objects', 'agent_files']:
+            assert db.execute(f'SELECT count(*) FROM {table}').fetchone() == (0,)
+            db.execute(f'''CREATE TRIGGER proof_insert_{table} AFTER INSERT ON {table}
+                BEGIN UPDATE proof_attachment_writes SET inserts=inserts+1,
+                  peak_reserved=max(peak_reserved,(SELECT coalesce(sum(reserved_bytes),0) FROM file_objects)),
+                  peak_chunks=max(peak_chunks,(SELECT coalesce(sum(length(ciphertext)),0) FROM file_chunks));
+                END''')
+        db.commit()
+
     def __enter__(self):
-        for node in self.nodes:
-            with closing(sqlite3.connect(node.home / 'state.sqlite3', timeout=10)) as db:
-                db.execute('CREATE TABLE proof_attachment_writes(inserts INTEGER, peak_reserved INTEGER, peak_chunks INTEGER)')
-                db.execute('INSERT INTO proof_attachment_writes VALUES(0, 0, 0)')
-                for table in ['file_chunks', 'file_objects', 'agent_files']:
-                    assert db.execute(f'SELECT count(*) FROM {table}').fetchone() == (0,)
-                    db.execute(f'''CREATE TRIGGER proof_insert_{table} AFTER INSERT ON {table}
-                        BEGIN UPDATE proof_attachment_writes SET inserts=inserts+1,
-                          peak_reserved=max(peak_reserved,(SELECT coalesce(sum(reserved_bytes),0) FROM file_objects)),
-                          peak_chunks=max(peak_chunks,(SELECT coalesce(sum(length(ciphertext)),0) FROM file_chunks));
-                        END''')
-                db.commit()
         self.sample()
         self.baseline = dict(self.peaks)
 
@@ -111,16 +145,15 @@ class Storage:
         self.stopped.set()
         self.thread.join()
 
-    def result(self):
+    def result(self, timeout=120):
         self.sample()
         if self.error:
             raise self.error
         ordinary = {}
         for node in self.nodes:
-            with closing(sqlite3.connect((node.home / 'state.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
-                counts = db.execute('SELECT * FROM proof_attachment_writes').fetchone()
-                assert counts == (0, 0, 0), counts
-                ordinary[node.home.name] = dict(zip(('inserts','peak_reserved_bytes','peak_chunk_bytes'),counts))
+            counts, = read_rows(node.home / 'state.sqlite3', 'SELECT * FROM proof_attachment_writes', timeout=timeout)
+            assert counts == (0, 0, 0), counts
+            ordinary[node.home.name] = dict(zip(('inserts','peak_reserved_bytes','peak_chunk_bytes'),counts))
         assert self.peaks['relay_r2_blobs'] == 0
         return dict(sample_period_ms=round(1000 * self.interval), baseline_bytes=self.baseline,
                     sampled_peak_bytes=self.peaks, ordinary_file_stores=ordinary)
@@ -158,19 +191,17 @@ def stats(node):
     return traffic
 
 
-def remote_endpoint(node):
-    with closing(sqlite3.connect((node.home / 'state.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
-        (endpoint, advert), = db.execute('SELECT endpoint,address FROM direct_peers')
-        addresses = json.loads(advert)['endpoint']['addrs']
-        assert addresses and all(addr.get('Ip', '').startswith('127.0.0.1:') for addr in addresses)
+def remote_endpoint(node, timeout=120):
+    (endpoint, advert), = read_rows(node.home / 'state.sqlite3', 'SELECT endpoint,address FROM direct_peers', timeout=timeout)
+    addresses = json.loads(advert)['endpoint']['addrs']
+    assert addresses and all(addr.get('Ip', '').startswith('127.0.0.1:') for addr in addresses)
     return endpoint
 
 
 def saved_progress(node, msg):
     # Observe restart recovery without a chat RPC or a sync that could wake the worker.
-    with closing(sqlite3.connect((node.home / 'state.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
-        state, count = db.execute('SELECT state,transferred_bytes FROM direct_file_transfers WHERE message_id=?',
-                                  (msg,)).fetchone()
+    (state, count), = read_rows(node.home / 'state.sqlite3',
+                               'SELECT state,transferred_bytes FROM direct_file_transfers WHERE message_id=?', (msg,))
     assert state not in ('cancelled', 'expired', 'failed'), (msg, state, count)
     return state, int(count)
 
@@ -257,7 +288,7 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
         # Stop the source first. The recipient can still answer normal MCP/CLI
         # queries and finish committing any range it had already received.
         a.stop(crash=True)
-        old_endpoint = remote_endpoint(b)
+        old_endpoint = remote_endpoint(b, timeout)
         checkpoint = owner_job(b, msg, size)['transferred_bytes']
         received_before = stats(b)['received_direct_file_bytes']
         assert restart_at <= checkpoint < size and received_before >= checkpoint
@@ -276,10 +307,21 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
         def resumed():
             count = saved_progress(b, msg)[1]
             return count if count > persisted else None
-        unattended = wait(resumed, 'unattended progress beyond the persisted checkpoint', timeout=timeout, interval=poll)
+        # SQLite can be busy even while new bytes reach the disposable receiver.
+        # Give a changing file another observation window. Only committed state can pass.
+        def destination_bytes():
+            largest = 0
+            for path in (export / msg).glob('*'):
+                try:
+                    largest = max(largest, path.stat().st_size)
+                except FileNotFoundError:
+                    pass
+            return largest
+        unattended = wait(resumed, 'unattended progress beyond the persisted checkpoint', timeout=timeout, interval=poll,
+                          activity=destination_bytes)
         for node in (b, a):
             wait(lambda: saved_progress(node, msg) == ('complete', size), 'unattended completion on ' + node.home.name,
-                 timeout=timeout, interval=poll)
+                 timeout=timeout, interval=poll, activity=destination_bytes)
         elapsed = time.monotonic() - started
         finished = status(reader, msg)
         assert finished['transferred_bytes'] == finished['size_bytes'] == size
@@ -290,7 +332,7 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
         sent_after = stats(a)['sent_direct_file_bytes']
         assert received_after == size - persisted, (received_after, persisted)
         assert sent_after >= size - persisted
-        assert remote_endpoint(b) != old_endpoint
+        assert remote_endpoint(b, timeout) != old_endpoint
         assert status(sender, msg)['transferred_bytes'] == size
         assert b.cli('files', 'status')['direct_transfers']['active_count'] == 0
 
@@ -335,7 +377,7 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
         accept(reader, collision)
         wait(lambda: status(reader, collision)['state'] == 'failed', 'no-clobber conflict')
         assert protected.stat().st_ino == inode and protected.read_bytes() == b'already owned by the user'
-    relay = relay_observed()
+    relay = relay_observed(timeout=timeout)
     assert relay['file_object_reservations'] == relay['peak_object_reserved_bytes'] == relay['r2_blob_bytes'] == 0, relay
     assert relay['mailbox_body_bytes'] < SIZE // 8, relay
     return dict(result='passed', size_bytes=size, sha256=expected_hash, checkpoint_bytes=persisted,
@@ -346,4 +388,4 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
                 received_quic_bytes_before_restart=received_before,
                 received_quic_bytes_after_restart=received_after, sent_quic_bytes_after_restart=sent_after,
                 elapsed_seconds=round(elapsed, 3), mib_per_second_including_restart=round(size / MIB / elapsed, 2),
-                relay=relay, storage=storage.result())
+                relay=relay, storage=storage.result(timeout))
