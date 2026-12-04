@@ -53,9 +53,16 @@ impl StoreSession<'_> {
             .data_revision_floor(origin)
             .context("configuration origin is suspended or no longer enrolled")?;
         if let ConfigurationEdit::HostNode { node_id, parent } = edit {
-            self.state
-                .state()
-                .check_carrier_assignment(node_id, parent)?;
+            let state = self.state.state();
+            // Fence a suspended destination before queuing. Ordinary hosting
+            // errors are recorded by the configuration writer for exact retries.
+            if state
+                .nodes
+                .get(parent)
+                .is_some_and(|member| member.suspended)
+            {
+                state.check_carrier_assignment(node_id, parent)?;
+            }
             ensure!(
                 node_id != origin || self.state.may_exchange_data(parent),
                 "nodes cannot suspend themselves by changing carrier"
