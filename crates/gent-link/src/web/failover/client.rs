@@ -5,6 +5,23 @@ use gent_protocol::hosted_mcp::PASSIVE_HEADER;
 use gent_protocol::web_failover::{Admission, Control, MAX_CONTROL_BYTES};
 use sha2::{Digest, Sha256};
 
+#[derive(Debug)]
+pub(in crate::web) enum TransportUnavailable {
+    Send,
+    Read,
+}
+
+impl std::fmt::Display for TransportUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Send => "web checkpoint service unavailable",
+            Self::Read => "web checkpoint response unavailable",
+        })
+    }
+}
+
+impl std::error::Error for TransportUnavailable {}
+
 pub(in crate::web) struct Client {
     pub parent: PathBuf,
     pub node: String,
@@ -123,13 +140,13 @@ impl Client {
         let response = request
             .send()
             .await
-            .map_err(|_| anyhow::anyhow!("web checkpoint service unavailable"))?;
+            .map_err(|_| TransportUnavailable::Send)?;
         let status = response.status().as_u16();
         let passive = offer_passive && passive_echo(response.headers())?;
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
         while let Some(part) = stream.next().await {
-            let part = part.map_err(|_| anyhow::anyhow!("web checkpoint response unavailable"))?;
+            let part = part.map_err(|_| TransportUnavailable::Read)?;
             ensure!(
                 bytes.len() + part.len() <= MAX_CONTROL_BYTES,
                 "web checkpoint response too large"

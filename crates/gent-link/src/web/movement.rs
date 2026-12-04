@@ -241,11 +241,7 @@ pub(crate) async fn apply(
     let inspect = async {
         loop {
             let (status, bytes) = match client.call(&operation).await {
-                Err(error)
-                    if error
-                        .downcast_ref::<reqwest::Error>()
-                        .is_some_and(|e| e.is_connect() || e.is_timeout()) =>
-                {
+                Err(error) if error.is::<failover::client::TransportUnavailable>() => {
                     progress.report("Reconnecting to the bridge…");
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;

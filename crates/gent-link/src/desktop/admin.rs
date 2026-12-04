@@ -265,8 +265,12 @@ impl Action {
             }
             Self::PreviewWebMove { id, at_revision } => {
                 *review.movement.lock().expect("review lock poisoned") = None;
-                let preview =
-                    crate::web::movement::preview(home, &id.to_string(), Some(at_revision)).await?;
+                let id = id.to_string();
+                let preview = crate::web::movement::preview(home, &id, Some(at_revision)).await?;
+                anyhow::ensure!(
+                    preview.connector.id == id,
+                    "Selected connector changed. Refresh Nodes."
+                );
                 let review_id = Uuid::now_v7();
                 let mut details = serde_json::to_value(&preview)?;
                 details["review_id"] = json!(review_id);

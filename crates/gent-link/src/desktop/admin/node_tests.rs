@@ -112,11 +112,27 @@ async fn check_move_review(
     assert!(
         serde_json::from_value::<Action>(json!({"kind":"move_web","review_id":token})).is_err()
     );
-    node::rename(home, &Uuid::new_v4().to_string(), host, "Renamed carrier").await?;
+    let alias = Uuid::new_v4().to_string();
+    node::rename(
+        home,
+        &Uuid::new_v4().to_string(),
+        row["id"].as_str().unwrap(),
+        &alias,
+    )
+    .await?;
     let changed = submit(&token, &cfg.node.id).await?;
     assert!(
         changed["error"].as_str().unwrap().contains("refresh Nodes"),
         "{changed}"
+    );
+    let revision = owner(home, OwnerOp::Status).await?["authority"]["revision"].clone();
+    let named_like_an_id = json!({"id":alias,"revision":revision});
+    let reply = manage(home, review, "preview_web_move", &named_like_an_id).await?;
+    assert!(
+        reply["error"]
+            .as_str()
+            .unwrap()
+            .contains("Selected connector changed")
     );
     Ok(())
 }
