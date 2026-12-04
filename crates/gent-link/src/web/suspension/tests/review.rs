@@ -1,6 +1,7 @@
 use super::*;
 use gent_protocol::{Request, Response};
 use std::cell::{Cell, RefCell};
+use std::os::unix::fs::PermissionsExt;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::UnixListener,
@@ -20,7 +21,9 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Result<Self> {
-        let home = tempfile::tempdir_in("/tmp")?;
+        let home = tempfile::Builder::new()
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in("/tmp")?;
         let cfg = config::initialize(home.path(), "other carrier")?;
         Ok(Self {
             home,
