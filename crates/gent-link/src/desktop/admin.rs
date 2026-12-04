@@ -452,7 +452,7 @@ fn selector_key(selector: &Selector) -> String {
 pub(super) async fn permissions(home: &Path) -> Result<Value> {
     anyhow::ensure!(
         config::path(home).try_exists()?,
-        "Set up this node in Status to view cluster permissions."
+        "Set up this node on the Nodes tab to view cluster permissions."
     );
     let snapshot = match owner(home, OwnerOp::PermissionRules).await {
         Err(error) if error.to_string() == "invalid request" => {

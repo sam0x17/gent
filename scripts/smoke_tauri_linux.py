@@ -161,14 +161,14 @@ def boards(process, cli, home, env, publisher, agent):
 def first_run(cli, home, env):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
-        wait_for(process, lambda: find(None, "Set up this node"), "first-run setup")
+        wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Set up this node", exact=True), "first-run setup")
         click(process, pyatspi.ROLE_PUSH_BUTTON, "Join with invitation")
         click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True)
         click(process, pyatspi.ROLE_PAGE_TAB, "Settings")
         for title in ("Resume goals after provider failures", "Continue ordinary chats after provider errors"):
             box = wait_for(process, lambda: find(pyatspi.ROLE_CHECK_BOX, title), title)
             assert not box.getState().contains(pyatspi.STATE_ENABLED)
-        wait_for(process, lambda: find(None, "Set up this node on the Status tab"), "first-run settings guidance")
+        wait_for(process, lambda: find(None, "Set up this node on the Nodes tab"), "first-run settings guidance")
         editor = find(pyatspi.ROLE_PUSH_BUTTON, "Edit full configuration", showing=False)
         assert editor and not editor.getState().contains(pyatspi.STATE_ENABLED)
         assert not (home / "config.toml").exists()
@@ -328,7 +328,8 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         boards(process, cli, home, env, publisher, agent)
         reopen_during_read(process, cli, home, env, tray, agent["id"])
         sizes = exercise_tray_dashboard(process, tray, publisher, cli, home)
-        click(process, pyatspi.ROLE_PAGE_TAB, "Status")
+        click(process, pyatspi.ROLE_PAGE_TAB, "Nodes", exact=True)
+        wait_for(process, lambda: find(pyatspi.ROLE_HEADING, "Nodes", exact=True), "enrolled Nodes heading")
         exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
         exercise_chats(process, cli, env, home, agent)

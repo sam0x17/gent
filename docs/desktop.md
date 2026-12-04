@@ -1,10 +1,10 @@
 # Gent Desktop
 
-Run `gent desktop` from your graphical session to open the full Desktop window. You can also right-click the Gent menu-bar or tray icon and choose **Open Gent Desktop**. On macOS, Control-click opens the same menu. On Linux, you can also use the **Gent Desktop** application launcher. Opening or reopening the window selects **Dashboard**. Raising an already visible window preserves the selected tab. First-run setup opens **Status**.
+Run `gent desktop` from your graphical session to open the full Desktop window. You can also right-click the Gent menu-bar or tray icon and choose **Open Gent Desktop**. On macOS, Control-click opens the same menu. On Linux, you can also use the **Gent Desktop** application launcher. Opening or reopening the window selects **Dashboard**. Raising an already visible window preserves the selected tab. First-run setup opens **Nodes**.
 
-## Status
+## Nodes
 
-On an enrolled machine, **Status** shows the cluster and local node names, daemon and sync status, queued records, known chats, notification connection, and retrying streams. **Start daemon**, **Stop daemon**, and **Restart** control the per-user service. A foreground daemon can be viewed here and is controlled by its process owner.
+On an enrolled machine, **Nodes** shows the cluster and local node names, daemon and sync status, queued records, known chats, notification connection, and retrying streams. **Start daemon**, **Stop daemon**, and **Restart** control the per-user service. A foreground daemon can be viewed here and is controlled by its process owner.
 
 The **Nodes** table lists the local node first. Each row shows the node’s role and last known connection status. Hover over the status for its evidence, such as a recent encrypted round trip or a timed-out presence check. For native peers, the directory column shows whether their chat directories agree, and the transport column shows the last observed route. For hosted members such as `claude-web`, **Hosted by** identifies the current carrier. A dash means there is no observation for that field. Filtering or refreshing the table uses the local daemon’s data.
 
@@ -16,7 +16,7 @@ On clusters with peer-ordered configuration, an active administrator can choose 
 
 Desktop tries to move hosted web connectors before suspending their host. If any still need recovery, a second dialog lists each affected connector and its visible chats by name and ID. Choose **Yes, suspend node** to accept that they will be unavailable until recovery. **No, keep node active** is the default. Closing the dialog also keeps the node active. Completed moves remain in place. Desktop rechecks the reviewed connectors before submitting the suspension.
 
-The **Role** column shows the member’s assigned role. A hosted **Admin** with **Host suspended** keeps its grant and regains configuration access when its host resumes or an active host takes over. On a service cluster, open or refresh **Status** to check this machine’s **Relay messaging** status. If the relay already blocks this machine, the node list becomes read-only, even while the local signed configuration is catching up.
+The **Role** column shows the member’s assigned role. A hosted **Admin** with **Host suspended** keeps its grant and regains configuration access when its host resumes or an active host takes over. On a service cluster, open or refresh **Nodes** to check this machine’s **Relay messaging** status. If the relay already blocks this machine, the node list becomes read-only, even while the local signed configuration is catching up.
 
 Closing the window hides it in the tray. **Quit Gent Desktop** exits the companion and leaves the daemon running.
 

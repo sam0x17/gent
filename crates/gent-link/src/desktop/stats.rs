@@ -149,7 +149,7 @@ impl Request {
                 "This daemon does not support Stats. Update the daemon, then refresh."
             }
             Err(_) if !home.join("config.toml").is_file() => {
-                "Set up this node in Status to view cluster stats."
+                "Set up this node on the Nodes tab to view cluster stats."
             }
             Err(error) if error.to_string().starts_with("daemon unavailable;") => {
                 "Stats unavailable. Start the local Gent daemon, then refresh."

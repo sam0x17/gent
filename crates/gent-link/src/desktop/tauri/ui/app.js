@@ -1,7 +1,10 @@
 (() => {
   const {byId,el,notice,readNotice,request,send,button,setActions,completed,external,directory,closeDialog} = window.gentUI;
   const settings = window.gentSettings, dashboards = window.gentDashboards;
-  const names = ["Dashboard","Triggers","Status","Chats","Stats","Settings","Permissions","About"];
+  const pages = [
+    ["dashboard","Dashboard"], ["triggers","Triggers"], ["status","Nodes"], ["chats","Chats"],
+    ["stats","Stats"], ["settings","Settings"], ["permissions","Permissions"], ["about","About"]
+  ];
   const tabs = new Map(), reads = new Set(), reread = new Set();
   let current = "dashboard", visible = false, lastStatus, enrolled, statusOp = null, queuedAction = null;
   let lastStatusRead = null, statusQueued = false, statsOp = null, liveQueued = false;
@@ -15,16 +18,16 @@
     nodes(blocked ? {...reply,actions:[]} : reply);
   }
 
-  for (const [i,title] of names.entries()) {
-    const id=title.toLowerCase(), tab=button(title,() => select(id));
+  for (const [i,[id,title]] of pages.entries()) {
+    const tab=button(title,() => select(id));
     tab.id = "tab-"+id; tab.setAttribute("role","tab"); tab.setAttribute("aria-controls",id);
     const page=byId(id); page.setAttribute("role","tabpanel"); page.setAttribute("aria-labelledby",tab.id);
     page.tabIndex=0;
     tab.addEventListener("keydown",event => {
-      const targets={ArrowRight:(i+1)%names.length,ArrowLeft:(i+names.length-1)%names.length,Home:0,End:names.length-1};
+      const targets={ArrowRight:(i+1)%pages.length,ArrowLeft:(i+pages.length-1)%pages.length,Home:0,End:pages.length-1};
       if (!(event.key in targets)) return;
       event.preventDefault();
-      const next=names[targets[event.key]].toLowerCase(); select(next); tabs.get(next).focus();
+      const [next]=pages[targets[event.key]]; select(next); tabs.get(next).focus();
     });
     byId("tabs").append(tab); tabs.set(id,tab);
   }
@@ -115,7 +118,7 @@
         enrolled=m.enrolled; settings.enrollment(enrolled); byId("account-card").open=!enrolled;
       }
       byId("health").hidden=!enrolled; byId("node-directory").hidden=!enrolled;
-      byId("status-title").textContent=enrolled===false ? "Set up this node" : "Status";
+      byId("status-title").textContent=enrolled===false ? "Set up this node" : "Nodes";
       byId("local-node").textContent=m.node ? "Local node · "+m.node : "";
       byId("cluster-name").textContent=m.cluster || "Cluster";
       byId("daemon-state").textContent="Daemon "+String(m.state || "status unavailable").toLowerCase();
