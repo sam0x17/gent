@@ -68,6 +68,83 @@ fn advance(pair: &mut Pair, t: i64) -> Result<()> {
 }
 
 #[tokio::test]
+async fn direct_file_renews_peer_routes_after_an_idle_restart() -> Result<()> {
+    let (mut p, o) = offered(b"file").await?;
+    p.agent(1, accept(&o.id))?;
+    p.stores[0].direct_file_source(&o.receiver, &o.id, 0)?;
+    super::directory_push_tests::negotiate(&mut p);
+    let endpoint = || iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
+    let old = [endpoint(), endpoint()];
+    let new = [endpoint(), endpoint()];
+    for (store, addr) in p.stores.iter_mut().zip(&old) {
+        store.advertise_direct(addr.clone())?;
+    }
+    p.pump();
+
+    for i in 0..2 {
+        p.reopen(i);
+        let store = &mut p.stores[i];
+        store.direct_allowed(old[1 - i].id)?;
+        // Simulate both peers being offline longer than the wire and route TTLs.
+        store.db.execute_batch(
+            "UPDATE wire_peers SET confirmed_at=confirmed_at-300;
+             UPDATE node_presence SET verified_at=verified_at-300,next_probe_at=next_probe_at-300;
+             UPDATE direct_peers SET expires_at=expires_at-300;
+             UPDATE direct_advertised SET expires_at=expires_at-300;",
+        )?;
+        assert!(store.direct_allowed(old[1 - i].id).is_err());
+        store.advertise_direct(new[i].clone())?;
+        assert!(
+            !store
+                .db
+                .prepare("SELECT 1 FROM network_events")?
+                .exists([])?
+        );
+        assert!(
+            !store
+                .db
+                .prepare("SELECT 1 FROM presence_requests")?
+                .exists([])?
+        );
+        assert!(store.presence_tick()?);
+        assert!(!store.presence_tick()?);
+    }
+    p.pump();
+    for (store, addr) in p.stores.iter_mut().zip(&new) {
+        store.advertise_direct(addr.clone())?;
+    }
+    p.pump();
+    for (i, store) in p.stores.iter().enumerate() {
+        store.direct_allowed(new[1 - i].id)?;
+        assert!(store.direct_allowed(old[1 - i].id).is_err());
+    }
+
+    p.agent(
+        1,
+        AgentOp::FileTransferCancel {
+            message_id: o.id.clone(),
+        },
+    )?;
+    p.stores[0].direct_file_peer_cancel(&o.receiver, &o.id)?;
+    for store in &p.stores {
+        store.db.execute(
+            "UPDATE node_presence SET next_probe_at=next_probe_at-60",
+            [],
+        )?;
+    }
+    assert!(!p.stores[0].presence_tick()?);
+    assert!(p.stores[1].presence_tick()?); // The receiver still owes the cancel acknowledgement.
+    p.pump();
+    p.stores[1].direct_file_acked(&o.sender, &o.id)?;
+    p.stores[1].db.execute(
+        "UPDATE node_presence SET next_probe_at=next_probe_at-60",
+        [],
+    )?;
+    assert!(!p.stores[1].presence_tick()?);
+    Ok(())
+}
+
+#[tokio::test]
 async fn direct_file_active_grant_survives_expired_message_and_restart() -> Result<()> {
     let (mut p, o) = offered(b"abcdefgh").await?;
     let id = &o.id;

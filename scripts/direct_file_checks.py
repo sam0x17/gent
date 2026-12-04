@@ -11,28 +11,33 @@ import time
 MIB = 1 << 20
 SIZE = 384 * MIB + 17
 SHA256 = '7cd1f86769178aa043b478a407c367301c6a76a466683a89dce9209415eb40d6'
+LARGE_SIZE = 5_000_000_000
+LARGE_SHA256 = '56415d1f8336e741aa665a335730f25145872c8101e194282b983391f677001e'
 MIME = 'application/vnd.gent.direct-file-offer+json'
 
 
-def wait(probe, description, timeout=120):
+def wait(probe, description, timeout=120, interval=.1):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         result = probe()
         if result:
             return result
-        time.sleep(.1)
+        time.sleep(interval)
     raise AssertionError('timed out waiting for ' + description)
 
 
-def source_file(path):
+def source_file(path, size=SIZE):
+    block, seed, expected = MIB, b'gent/native-direct-file/proof-v1\0', SHA256
+    if size == LARGE_SIZE:
+        block, seed, expected = 4 * MIB, b'gent-5gb/shaKE256-v1\0', LARGE_SHA256
     digest = hashlib.sha256()
     with path.open('xb') as out:
-        for offset in range(0, SIZE, MIB):
-            data = hashlib.shake_256(b'gent/native-direct-file/proof-v1\0' +
-                                     offset.to_bytes(8, 'big')).digest(min(MIB, SIZE-offset))
+        for offset in range(0, size, block):
+            data = hashlib.shake_256(seed + offset.to_bytes(8, 'big')).digest(min(block, size - offset))
             digest.update(data)
             out.write(data)
-    assert path.stat().st_size == SIZE and digest.hexdigest() == SHA256
+    assert path.stat().st_size == size and digest.hexdigest() == expected
+    return expected
 
 
 def inspect_file(path):
@@ -52,9 +57,10 @@ def handoff(client, node, kind):
 
 class Storage:
     """Sample SQLite/WAL/SHM file lengths and count every ordinary file insert."""
-    def __init__(self, nodes, relay):
+    def __init__(self, nodes, relay, interval=.1):
         self.nodes, self.relay = nodes, relay
         self.peaks = {}
+        self.interval = interval
         self.stopped = threading.Event()
         self.error = None
 
@@ -93,7 +99,7 @@ class Storage:
 
         def run():
             try:
-                while not self.stopped.wait(.1):
+                while not self.stopped.wait(self.interval):
                     self.sample()
             except Exception as error:
                 self.error = error
@@ -116,7 +122,7 @@ class Storage:
                 assert counts == (0, 0, 0), counts
                 ordinary[node.home.name] = dict(zip(('inserts','peak_reserved_bytes','peak_chunk_bytes'),counts))
         assert self.peaks['relay_r2_blobs'] == 0
-        return dict(sample_period_ms=100, baseline_bytes=self.baseline,
+        return dict(sample_period_ms=round(1000 * self.interval), baseline_bytes=self.baseline,
                     sampled_peak_bytes=self.peaks, ordinary_file_stores=ordinary)
 
 
@@ -160,10 +166,23 @@ def remote_endpoint(node):
     return endpoint
 
 
-def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, relay_observed):
+def saved_progress(node, msg):
+    # Observe restart recovery without a chat RPC or a sync that could wake the worker.
+    with closing(sqlite3.connect((node.home / 'state.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
+        state, count = db.execute('SELECT state,transferred_bytes FROM direct_file_transfers WHERE message_id=?',
+                                  (msg,)).fetchone()
+    assert state not in ('cancelled', 'expired', 'failed'), (msg, state, count)
+    return state, int(count)
+
+
+def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, relay_observed, *, large=False):
+    size = LARGE_SIZE if large else SIZE
+    restart_at = 1_000_000_000 if large else 1
+    timeout = 2 * 60 * 60 if large else 480
+    poll = 15 if large else .1
     source = handoff(sender, a, 'import') / 'synthetic.bin'
     export = handoff(reader, b, 'export')
-    source_file(source)
+    expected_hash = source_file(source, size)
     small = source.with_name('small.bin')
     small.write_bytes(b'disposable conflict/cancel fixture\n' * 4096)
 
@@ -199,7 +218,7 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
             assert traced['decision'] == 'explicit_deny' and traced['matching_rules']
         return explanation['authority']['revision']
 
-    with Storage([a, b], relay_storage) as storage:
+    with Storage([a, b], relay_storage, interval=poll) as storage:
         msg = offer(source)
         for tool in ['gent_file_transfer_status', 'gent_file_accept', 'gent_file_transfer_cancel']:
             stranger.call(tool, {'message_id': msg}, error=True)
@@ -208,7 +227,7 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
         accepted = accept(reader, msg)
         assert accepted['transferred_bytes'] == 0
         time.sleep(2)
-        assert owner_job(b, msg, SIZE)['transferred_bytes'] == 0 and not (export / msg / source.name).exists()
+        assert owner_job(b, msg, size)['transferred_bytes'] == 0 and not (export / msg / source.name).exists()
         # Both processes can exchange ordinary messages through the service.
         # The accepted file must keep waiting when the source disables QUIC.
         a.direct(False)
@@ -217,56 +236,62 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
                             text='ordinary message while direct transport is off'))[0]['message_id']
         wait(lambda: any(m['id'] == probe for m in reader.call('gent_inbox')[0]), 'relay-only messaging')
         time.sleep(3)
-        assert owner_job(b, msg, SIZE)['transferred_bytes'] == 0
+        assert owner_job(b, msg, size)['transferred_bytes'] == 0
         assert relay_observed()['file_object_reservations'] == 0
         a.stop()
         a.direct(True)
         started = time.monotonic()
         a.start()
 
-        def progressed():
-            row = status(reader, msg)
-            assert row['state'] not in ('complete', 'cancelled', 'expired', 'failed'), row
-            return row if 0 < row['transferred_bytes'] < SIZE else None
-        wait(progressed, 'nonzero recipient checkpoint', timeout=240)
+        def reached(threshold):
+            state, count = saved_progress(b, msg)
+            assert state == 'accepted' and count < size, (state, count)
+            return count >= threshold
+        wait(lambda: reached(1), 'first recipient checkpoint', timeout=timeout)
+        during = sender.call('gent_send_non_blocking', dict(recipient=bid, request_id=sender.request_id(),
+                             text='ordinary traffic during direct transfer'))[0]['message_id']
+        wait(lambda: any(m['id'] == during for m in reader.call('gent_inbox')[0]), 'ordinary MCP traffic')
+        at_delivery = saved_progress(b, msg)[1]
+        assert 0 < at_delivery < size
+        wait(lambda: reached(restart_at), 'recipient restart threshold', timeout=timeout, interval=1 if large else .1)
         # Stop the source first. The recipient can still answer normal MCP/CLI
         # queries and finish committing any range it had already received.
         a.stop(crash=True)
         old_endpoint = remote_endpoint(b)
-        checkpoint = owner_job(b, msg, SIZE)['transferred_bytes']
+        checkpoint = owner_job(b, msg, size)['transferred_bytes']
         received_before = stats(b)['received_direct_file_bytes']
-        assert 0 < checkpoint < SIZE and received_before >= checkpoint
+        assert restart_at <= checkpoint < size and received_before >= checkpoint
         b.stop(crash=True)
+        both_stopped = time.monotonic()
+        persisted = saved_progress(b, msg)[1]
+        assert checkpoint <= persisted < size
+        if large:
+            # Let the old 90-second signed capability expire with both nodes offline.
+            time.sleep(95)
+        offline_seconds = time.monotonic() - both_stopped
         b.start()
-        persisted = owner_job(b, msg, SIZE)['transferred_bytes']
-        assert checkpoint <= persisted < SIZE
-        assert status(reader, msg)['transferred_bytes'] == persisted
         a.start()
 
-        # Exercise ordinary messaging after the old QUIC endpoint disappeared
-        # and the data worker is resuming. Record the byte cursor at delivery.
-        during = sender.call('gent_send_non_blocking', dict(recipient=bid, request_id=sender.request_id(),
-                             text='ordinary traffic during direct transfer'))[0]['message_id']
-        wait(lambda: any(m['id'] == during for m in reader.call('gent_inbox')[0]), 'ordinary MCP traffic')
-        at_delivery = status(reader, msg)['transferred_bytes']
-
-        def completed():
-            row = status(reader, msg)
-            assert row['state'] not in ('cancelled', 'expired', 'failed'), row
-            return row if row['state'] == 'complete' else None
-        finished = wait(completed, 'direct transfer completion', timeout=480)
+        # Keep both chats idle until the receiver publishes and the sender receives its receipt.
+        def resumed():
+            count = saved_progress(b, msg)[1]
+            return count if count > persisted else None
+        unattended = wait(resumed, 'unattended progress beyond the persisted checkpoint', timeout=timeout, interval=poll)
+        for node in (b, a):
+            wait(lambda: saved_progress(node, msg) == ('complete', size), 'unattended completion on ' + node.home.name,
+                 timeout=timeout, interval=poll)
         elapsed = time.monotonic() - started
-        assert finished['transferred_bytes'] == finished['size_bytes'] == SIZE
+        finished = status(reader, msg)
+        assert finished['transferred_bytes'] == finished['size_bytes'] == size
         published = Path(finished['path'])
         assert published.resolve() == export / msg / source.name
-        assert inspect_file(published) == (SIZE, SHA256)
+        assert inspect_file(published) == (size, expected_hash)
         received_after = stats(b)['received_direct_file_bytes']
         sent_after = stats(a)['sent_direct_file_bytes']
-        assert received_after == SIZE - persisted, (received_after, persisted)
-        assert sent_after >= SIZE - persisted
+        assert received_after == size - persisted, (received_after, persisted)
+        assert sent_after >= size - persisted
         assert remote_endpoint(b) != old_endpoint
-        wait(lambda: status(sender, msg)['state'] == 'complete', 'source receives final receipt')
-        assert status(sender, msg)['transferred_bytes'] == SIZE
+        assert status(sender, msg)['transferred_bytes'] == size
         assert b.cli('files', 'status')['direct_transfers']['active_count'] == 0
 
         cancelled = offer(small)
@@ -276,12 +301,10 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
         assert cancel(reader, cancelled)['state'] == 'cancelled'
         accept(reader, revoked)
         a.start()
-        wait(lambda: 0 < status(reader, revoked)['transferred_bytes'] < SIZE, 'partial transfer before denial')
+        wait(lambda: 0 < status(reader, revoked)['transferred_bytes'] < size, 'partial transfer before denial')
         b.stop(crash=True)
-        with closing(sqlite3.connect((b.home / 'state.sqlite3').as_uri() + '?mode=ro', uri=True)) as db:
-            stopped_at = int(db.execute('SELECT transferred_bytes FROM direct_file_transfers WHERE message_id=?',
-                                        (revoked,)).fetchone()[0])
-        assert 0 < stopped_at < SIZE
+        stopped_at = saved_progress(b, revoked)[1]
+        assert 0 < stopped_at < size
         allowed_revision = policy_revision(a, True)
         a.cli('permission', 'deny', aid, bid, '--permission', 'send')
         denied_revision = wait(lambda: policy_revision(a, False), 'sender installs permission denial')
@@ -315,11 +338,12 @@ def exercise(a, b, sender, reader, stranger, aid, bid, other_id, relay_storage, 
     relay = relay_observed()
     assert relay['file_object_reservations'] == relay['peak_object_reserved_bytes'] == relay['r2_blob_bytes'] == 0, relay
     assert relay['mailbox_body_bytes'] < SIZE // 8, relay
-    return dict(result='passed', size_bytes=SIZE, sha256=SHA256, checkpoint_bytes=persisted,
+    return dict(result='passed', size_bytes=size, sha256=expected_hash, checkpoint_bytes=persisted,
+                offline_seconds=round(offline_seconds, 3), unattended_progress_bytes=unattended,
                 owner_status_message_id=msg, ordinary_message_delivery_at_bytes=at_delivery,
                 peer_endpoint_changed=True, deny_revision=denied_revision,
                 unchanged_revoked_offset_bytes=stopped_at,
                 received_quic_bytes_before_restart=received_before,
                 received_quic_bytes_after_restart=received_after, sent_quic_bytes_after_restart=sent_after,
-                elapsed_seconds=round(elapsed, 3), mib_per_second_including_restart=round(SIZE / MIB / elapsed, 2),
+                elapsed_seconds=round(elapsed, 3), mib_per_second_including_restart=round(size / MIB / elapsed, 2),
                 relay=relay, storage=storage.result())

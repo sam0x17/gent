@@ -309,11 +309,15 @@ impl StoreSession<'_> {
                     .execute("DELETE FROM wire_peers WHERE peer=?1", [&peer])?;
             }
         }
+        // A direct transfer can outlive the signed capability needed to advertise
+        // a replacement endpoint. Keep probing its peer through the final ack.
         let peers = self.db.prepare(
             "SELECT l.peer,l.peer_key FROM network_links l LEFT JOIN node_presence p ON p.peer=l.peer
              WHERE p.challenge IS NULL AND (p.next_probe_at IS NULL OR p.next_probe_at<=?1)
              AND (p.peer IS NULL OR p.next_probe_at=0 OR p.failed_at IS NOT NULL OR
-                  EXISTS(SELECT 1 FROM presence_requests r WHERE r.peer=l.peer))
+                  EXISTS(SELECT 1 FROM presence_requests r WHERE r.peer=l.peer) OR
+                  EXISTS(SELECT 1 FROM direct_file_transfers t WHERE t.peer=l.peer AND t.deadline>?1
+                         AND (t.state IN ('offered','accepted') OR t.pending_ack=1)))
              ORDER BY COALESCE(p.next_probe_at,0),l.peer",
         )?.query_map([self.timestamp], |r| Ok((r.get::<_, String>(0)?, r.get::<_, PublicKey>(1)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
