@@ -178,12 +178,18 @@ including retries. The corresponding `stats_sent_frames` and
 For a cluster total, sum **sent** bytes across nodes. Adding received bytes too
 counts a delivered frame at both endpoints.
 
-Gent stages encrypted attachments in cloud storage before publishing their
+Gent stages ordinary encrypted attachments in cloud storage before publishing their
 messages. A recipient with a reachable sender can fetch its missing chunks
 over a separate QUIC connection. It checks each chunk against the message's
 manifest and resumes from cloud storage if the sender disconnects. A peer
 serves a chunk only to the current authorized recipient's node. Direct file
 bytes appear separately under `direct_traffic`.
+
+For larger files, native chats can use `gent_file_offer` and `gent_file_accept`.
+The message carries the offer. The recipient pulls the payload over a separate
+authenticated QUIC connection and saves its progress to disk. Once both nodes establish
+the transfer, it can continue across daemon restarts and beyond the ordinary
+message deadline. See [resumable direct file transfers](direct-file-transfers.md).
 
 Web connectors enter through Cloudflare and use the carrier and checkpoint
 system. A native carrier may use direct transport to another node. Ordered

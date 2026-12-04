@@ -19,7 +19,7 @@ pub(super) struct Stamp {
     changed: (i64, i64),
 }
 impl Stamp {
-    fn of(meta: &Metadata) -> Self {
+    pub(super) fn of(meta: &Metadata) -> Self {
         Self {
             device: meta.dev(),
             inode: meta.ino(),
@@ -28,7 +28,7 @@ impl Stamp {
             changed: (meta.ctime(), meta.ctime_nsec()),
         }
     }
-    fn after_rename(&self, other: &Self) -> bool {
+    pub(super) fn after_rename(&self, other: &Self) -> bool {
         self.device == other.device
             && self.inode == other.inode
             && self.bytes == other.bytes
@@ -48,7 +48,7 @@ pub(super) fn basename(name: &str) -> Result<()> {
     );
     Ok(())
 }
-fn directory(parent: &File, name: &str) -> Result<File> {
+pub(super) fn directory(parent: &File, name: &str) -> Result<File> {
     match mkdirat(parent, name, Mode::from_raw_mode(0o700)) {
         Ok(()) => parent.sync_all()?,
         Err(rustix::io::Errno::EXIST) => {}
@@ -56,7 +56,7 @@ fn directory(parent: &File, name: &str) -> Result<File> {
     }
     existing_directory(parent, name)
 }
-fn existing_directory(parent: &File, name: &str) -> Result<File> {
+pub(super) fn existing_directory(parent: &File, name: &str) -> Result<File> {
     let file = File::from(openat(
         parent,
         name,
@@ -70,11 +70,11 @@ fn existing_directory(parent: &File, name: &str) -> Result<File> {
     );
     Ok(file)
 }
-fn regular(parent: &File, name: &str) -> Result<File> {
+pub(super) fn owned_regular(parent: &File, name: &str, access: OFlags) -> Result<File> {
     let file = File::from(openat(
         parent,
         name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        access | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
     let meta = file.metadata()?;
@@ -82,8 +82,12 @@ fn regular(parent: &File, name: &str) -> Result<File> {
         meta.is_file() && meta.nlink() == 1 && meta.uid() == parent.metadata()?.uid(),
         "file must be a regular file with a single hard link owned by the node user"
     );
+    Ok(file)
+}
+fn regular(parent: &File, name: &str) -> Result<File> {
+    let file = owned_regular(parent, name, OFlags::RDONLY)?;
     ensure!(
-        meta.len() <= gent_crypto::files::MAX_FILE_BYTES as u64,
+        file.metadata()?.len() <= gent_crypto::files::MAX_FILE_BYTES as u64,
         "file exceeds 32 MiB"
     );
     Ok(file)
@@ -111,19 +115,26 @@ pub(super) struct Folders {
     pub import_path: PathBuf,
     pub export_path: PathBuf,
 }
+pub(super) fn agent_directory(
+    home: &Path,
+    agent: &str,
+    child: fn(&File, &str) -> Result<File>,
+) -> Result<File> {
+    ensure!(
+        uuid::Uuid::parse_str(agent)?.to_string() == agent,
+        "invalid chat identity"
+    );
+    let root = File::from(open(
+        home,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    let files = child(&root, "files")?;
+    child(&files, agent)
+}
 impl Folders {
     pub fn open(home: &Path, agent: &str) -> Result<Self> {
-        ensure!(
-            uuid::Uuid::parse_str(agent)?.to_string() == agent,
-            "invalid chat identity"
-        );
-        let root = File::from(open(
-            home,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        )?);
-        let files = directory(&root, "files")?;
-        let agent_dir = directory(&files, agent)?;
+        let agent_dir = agent_directory(home, agent, directory)?;
         Ok(Self {
             import: directory(&agent_dir, "outbox")?,
             export: directory(&agent_dir, "inbox")?,

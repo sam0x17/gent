@@ -263,7 +263,7 @@ Additional command families should follow the same grammar as their functionalit
 | `gent permission admin list` / `revoke GRANT_UUID` | Inspect or revoke editing grants; already accepted rules remain in force. |
 | `gent permission admin history [--chat UUID] [--before ROW]` | Page through local and received chat-edit audit records under owner authority. |
 | `gent chat show <chat>` | Show permitted identity, location, availability, MCP/host capabilities, and connection security mode. |
-| `gent files [status]` | Show local encrypted storage usage, tracked handoff copies, cleanup issues, and retained record counts under owner authority. |
+| `gent files [status]` | Show local encrypted storage usage, tracked handoff copies, cleanup issues, retained record counts, and active direct transfer IDs, directions and byte progress under owner authority. See [direct file transfers between native nodes](direct-file-transfers.md). |
 | `gent files clean [--dry-run]` | Reap expired encrypted objects and process one bounded batch of expired handoff copies. Preserve changed, replaced, and untracked files; `--dry-run` previews without deleting. |
 | `gent message send <chat> [text] [--file <path>]` | Send text, files, screenshots, or images under the caller's authority; allow repeated `--file` arguments and messages without files. |
 | `gent message reply <message-id> [text] [--file <path>]` | Reply within an authorized exchange, with optional files. |

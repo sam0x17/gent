@@ -430,6 +430,9 @@ pub fn start(store: SharedStore) -> Result<Option<JoinHandle<()>>> {
         let mut management = tokio::task::JoinSet::new();
         if let Some(direct) = direct.clone() {
             let shared = store.clone();
+            let worker = direct.clone();
+            let transfers = shared.clone();
+            management.spawn(async move { worker.file_transfer_worker(transfers).await });
             let rename_wakeup = shared
                 .lock()
                 .expect("store lock poisoned")

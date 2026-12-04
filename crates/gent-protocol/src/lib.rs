@@ -222,6 +222,19 @@ pub struct FilePart {
     pub data_base64: String,
 }
 
+/// Reserved inline part for a direct transfer offer. The containing message ID
+/// identifies the transfer. The payload file stays in the sender's handoff folder.
+pub const DIRECT_FILE_OFFER_MEDIA_TYPE: &str = "application/vnd.gent.direct-file-offer+json";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct DirectFileOffer {
+    pub version: u8,
+    pub name: String,
+    pub media_type: String,
+    pub bytes: u64,
+}
+
 /// Chat-visible attachment metadata. Decryption keys are a separate private
 /// wire type and must never be serialized into a chat RPC or MCP response.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -395,6 +408,21 @@ pub enum AgentOp {
         request_id: String,
         name: String,
         media_type: String,
+    },
+    FileOffer {
+        recipient: String,
+        request_id: String,
+        name: String,
+        media_type: String,
+    },
+    FileAccept {
+        message_id: String,
+    },
+    FileTransferStatus {
+        message_id: String,
+    },
+    FileTransferCancel {
+        message_id: String,
     },
     FileStatus {
         file_id: String,
@@ -1116,6 +1144,25 @@ pub enum Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn direct_file_offer_carries_only_metadata_and_round_trips_u64_lengths() {
+        for bytes in [0_u64, 1_000_000_000_000, u64::MAX] {
+            let offer = DirectFileOffer {
+                version: 1,
+                name: "fixture.bin".into(),
+                media_type: "application/octet-stream".into(),
+                bytes,
+            };
+            let wire = serde_json::to_vec(&offer).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<DirectFileOffer>(&wire).unwrap(),
+                offer
+            );
+            let mut invalid = serde_json::to_value(offer).unwrap();
+            invalid["path"] = "/fixture".into();
+            assert!(serde_json::from_value::<DirectFileOffer>(invalid).is_err());
+        }
+    }
     fn agent(id: &str, node: &str) -> Agent {
         Agent {
             id: id.into(),

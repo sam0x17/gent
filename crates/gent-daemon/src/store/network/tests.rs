@@ -6,6 +6,8 @@ use std::os::unix::fs::PermissionsExt;
 mod administration_tests;
 #[path = "configuration_storage_tests.rs"]
 mod configuration_storage_tests;
+#[path = "direct_file_tests.rs"]
+mod direct_file_tests;
 #[path = "direct_tests.rs"]
 mod direct_tests;
 #[path = "directory_compact_tests.rs"]

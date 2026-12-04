@@ -36,6 +36,7 @@ mod dashboards;
 pub use dashboards::grant_verifier;
 mod diagnostics;
 pub mod direct;
+pub(crate) mod direct_files;
 pub(crate) mod directory;
 mod directory_sync;
 mod files;
@@ -182,6 +183,7 @@ impl Store {
         mesh::schema(&db)?;
         relay::schema(&db)?;
         files::schema(&mut db)?;
+        direct_files::schema(&db)?;
         requests::schema(&db, now())?;
         history::schema(&db)?;
         recovered::schema(&db)?;
@@ -529,12 +531,7 @@ impl Store {
                     session.dirty_web(&node_id, &action)?;
                 }
                 ensure!(
-                    !matches!(
-                        action,
-                        AgentOp::FilePaths
-                            | AgentOp::FileImport { .. }
-                            | AgentOp::FileExport { .. }
-                    ),
+                    !crate::hosted::requires_native_filesystem(&action),
                     "local filesystem tools are unavailable to hosted chats"
                 );
                 let value = session.agent(&node_id, &credential, action, export_step)?;
@@ -609,6 +606,7 @@ impl Store {
         // Local cleanup remains available after membership/lease loss.
         self.clean_invitations()?;
         self.clean_files()?;
+        self.clean_direct_files()?;
         self.clean_history()?;
         self.clean_wake()?;
         {
@@ -1577,6 +1575,19 @@ impl StoreSession<'_> {
                 note,
             } => self.work_complete(&who, &message_id, expect_revision, &note),
             AgentOp::FilePaths => self.file_paths(&who),
+            AgentOp::FileOffer {
+                recipient,
+                request_id,
+                name,
+                media_type,
+            } => self.direct_file_offer(&who, &recipient, &request_id, &name, &media_type),
+            AgentOp::FileAccept { message_id } => self.direct_file_accept(&who, &message_id),
+            AgentOp::FileTransferStatus { message_id } => {
+                self.direct_file_status(&who, &message_id)
+            }
+            AgentOp::FileTransferCancel { message_id } => {
+                self.direct_file_cancel(&who, &message_id)
+            }
             AgentOp::FileImport {
                 request_id,
                 name,
@@ -1850,6 +1861,24 @@ impl StoreSession<'_> {
     }
 
     fn send(
+        &mut self,
+        sender: &Agent,
+        recipient_id: &str,
+        request_id: &str,
+        text: String,
+        files: Vec<FilePart>,
+        context: SendContext,
+    ) -> Result<Value> {
+        ensure!(
+            !files.iter().any(|part| part
+                .media_type
+                .eq_ignore_ascii_case(DIRECT_FILE_OFFER_MEDIA_TYPE)),
+            "direct file offers require FileOffer"
+        );
+        self.send_message(sender, recipient_id, request_id, text, files, context)
+    }
+
+    fn send_message(
         &mut self,
         sender: &Agent,
         recipient_id: &str,

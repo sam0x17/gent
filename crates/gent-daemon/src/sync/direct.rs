@@ -11,6 +11,7 @@ use tokio::{sync::Semaphore, task::JoinSet};
 
 pub(crate) mod board_grant;
 pub(crate) mod board_html;
+mod bulk;
 mod chat_rename;
 mod file_chunks;
 mod helper_routes;
@@ -40,6 +41,8 @@ pub(crate) struct Metrics {
     receipt_failures: AtomicU64,
     file_sent: AtomicU64,
     file_received: AtomicU64,
+    bulk_sent: AtomicU64,
+    bulk_received: AtomicU64,
     helper: Arc<iroh_relay::server::Metrics>,
 }
 impl Metrics {
@@ -59,6 +62,8 @@ impl Metrics {
             "dial_failures": self.dial_failures.load(Ordering::Relaxed),
             "receipt_failures": self.receipt_failures.load(Ordering::Relaxed),
             "sent_file_chunk_bytes": self.file_sent.load(Ordering::Relaxed),
+            "sent_direct_file_bytes": self.bulk_sent.load(Ordering::Relaxed),
+            "received_direct_file_bytes": self.bulk_received.load(Ordering::Relaxed),
             "received_file_chunk_bytes": self.file_received.load(Ordering::Relaxed),
             "scope": "Process totals for native QUIC and the local helper. Helper bytes count forwarded relay payload. Byte counts include binary batch framing on v2 and canonical packet bytes on v1. Excludes signed replies and QUIC overhead."
         })
@@ -72,6 +77,7 @@ pub(crate) struct Direct {
     udp: bool,
     routes: helper_routes::Routes,
     hosting: hosting::Hosting,
+    bulk: Option<bulk::Transport>,
     failed: Mutex<BTreeMap<EndpointId, Instant>>,
     in_flight: Semaphore,
     listener: JoinHandle<()>,
@@ -121,6 +127,7 @@ impl Direct {
                 quic::ALPN.to_vec(),
                 legacy::ALPN.to_vec(),
                 file_chunks::ALPN.to_vec(),
+                bulk::LOCATOR.to_vec(),
                 board_html::ALPN.to_vec(),
                 board_grant::ALPN.to_vec(),
                 chat_rename::ALPN.to_vec(),
@@ -137,6 +144,10 @@ impl Direct {
         if !settings.udp {
             builder = builder.clear_ip_transports();
         }
+        #[cfg(feature = "test-entitlements")]
+        if settings.udp && bulk::loopback_fixture() {
+            builder = builder.clear_ip_transports().bind_addr("127.0.0.1:0")?;
+        }
         let endpoint = builder.bind().await?;
         let metrics = Arc::new(Metrics::default());
         health.set_direct(metrics.clone());
@@ -150,6 +161,13 @@ impl Direct {
             metrics.helper.clone(),
             wakeup.clone(),
         );
+        let bulk = if udp {
+            bulk::Transport::start(key.clone(), store.clone(), metrics.clone())
+                .await
+                .ok()
+        } else {
+            None
+        };
         let routes = helper_routes::Routes::new(
             key,
             primary_relays.clone(),
@@ -160,6 +178,7 @@ impl Direct {
         );
         let listener = tokio::spawn(listen(
             endpoint.clone(),
+            bulk.as_ref().map(|t| t.routes.clone()),
             connections.clone(),
             store.clone(),
             metrics.clone(),
@@ -171,6 +190,7 @@ impl Direct {
             udp,
             routes,
             hosting,
+            bulk,
             failed: Mutex::new(BTreeMap::new()),
             in_flight: Semaphore::new(quic::MAX_LINKS),
             listener,
@@ -424,6 +444,7 @@ fn authorize_session_path(store: &Store, pin: &HelperPeer, peer: &str, direct: b
 
 async fn listen(
     endpoint: Endpoint,
+    bulk: Option<bulk::Routes>,
     pool: Arc<quic::Pool>,
     store: SharedStore,
     metrics: Arc<Metrics>,
@@ -446,6 +467,7 @@ async fn listen(
                     continue;
                 };
                 let local_id = endpoint.id();
+                let bulk = bulk.clone();
                 let store = store.clone();
                 let pool = pool.clone();
                 let metrics = metrics.clone();
@@ -461,6 +483,11 @@ async fn listen(
                     let id = conn.remote_id();
                     if local(store.clone(), move |s| s.direct_allowed(id)).await.is_err() {
                         conn.close(1u32.into(), b"unrecognized node");
+                    } else if conn.alpn() == bulk::LOCATOR {
+                        if let Some(endpoint) = bulk {
+                            let _ = tokio::time::timeout(bulk::IDLE, bulk::locate(&conn, &endpoint, store)).await;
+                        }
+                        conn.close(0u32.into(), b"locator finished");
                     } else if conn.alpn() == quic::ALPN {
                         pool.install(local_id, conn, false, store, metrics, None);
                     } else if conn.alpn() == chat_rename::ALPN {

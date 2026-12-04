@@ -13,14 +13,24 @@ use tokio::{
     sync::Semaphore,
 };
 
+pub(crate) fn requires_native_filesystem(action: &AgentOp) -> bool {
+    matches!(
+        action,
+        AgentOp::FilePaths
+            | AgentOp::FileImport { .. }
+            | AgentOp::FileExport { .. }
+            | AgentOp::FileOffer { .. }
+            | AgentOp::FileAccept { .. }
+            | AgentOp::FileTransferStatus { .. }
+            | AgentOp::FileTransferCancel { .. }
+    )
+}
+
 fn wrap(request: Request, node: &str, gateway: &str, epoch: Option<u64>) -> Result<Request> {
     match request {
         Request::Agent { credential, action } => {
             ensure!(
-                !matches!(
-                    action,
-                    AgentOp::FilePaths | AgentOp::FileImport { .. } | AgentOp::FileExport { .. }
-                ),
+                !requires_native_filesystem(&action),
                 "local filesystem tools are unavailable to hosted chats"
             );
             Ok(Request::HostedAgent {

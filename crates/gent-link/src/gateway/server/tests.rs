@@ -243,6 +243,23 @@ fn request_id() -> String {
     uuid::Uuid::now_v7().to_string()
 }
 
+#[test]
+fn hosted_bridge_cannot_dispatch_native_file_transfer_tools() {
+    use rmcp::ServerHandler as _;
+    let fixture = Fixture::new();
+    let mut registry = Registry::open(&fixture.home).unwrap();
+    registry.access = crate::gateway::access::AccessRoute::Hosted;
+    let bridge = crate::mcp::GentMcp::remote(fixture.home, registry);
+    for tool in [
+        "gent_file_offer",
+        "gent_file_accept",
+        "gent_file_transfer_status",
+        "gent_file_transfer_cancel",
+    ] {
+        assert!(bridge.get_tool(tool).is_none());
+    }
+}
+
 #[tokio::test]
 async fn http_boundary_rejects_wrong_authority_origin_auth_proxy_and_oversized_payloads() {
     let f = Fixture::new();
@@ -345,12 +362,22 @@ async fn http_boundary_rejects_wrong_authority_origin_auth_proxy_and_oversized_p
         "gent_file_paths",
         "gent_file_import",
         "gent_file_export",
+        "gent_file_offer",
+        "gent_file_accept",
+        "gent_file_transfer_status",
+        "gent_file_transfer_cancel",
         "gent_wake_schedule",
         "gent_wake_schedules",
         "gent_wake_unschedule",
     ] {
         assert!(!names.contains(&hidden));
         let arguments = match hidden {
+            "gent_file_offer" => {
+                json!({"recipient":uuid::Uuid::new_v4(),"request_id":uuid::Uuid::now_v7(),"name":"sample.bin","media_type":"application/octet-stream"})
+            }
+            "gent_file_accept" | "gent_file_transfer_status" | "gent_file_transfer_cancel" => {
+                json!({"message_id":uuid::Uuid::new_v4()})
+            }
             "gent_wake_schedule" => {
                 json!({"name":"private","prompt":"Fresh check","action":{"kind":"new_chat"}})
             }

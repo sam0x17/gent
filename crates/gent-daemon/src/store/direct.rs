@@ -290,8 +290,10 @@ impl Store {
                     let active: bool = tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM network_events WHERE peer=?1 AND cancelled=0)
                          OR EXISTS(SELECT 1 FROM node_presence WHERE peer=?1 AND
-                           (issued_at>=?2 OR verified_at>=?2))",
-                        params![peer, session.timestamp - 30],
+                           (issued_at>=?2 OR verified_at>=?2))
+                         OR EXISTS(SELECT 1 FROM direct_file_transfers WHERE peer=?1 AND deadline>?3
+                             AND (state IN ('offered','accepted') OR pending_ack=1))",
+                        params![peer, session.timestamp - 30, session.timestamp],
                         |r| r.get(0),
                     )?;
                     if !active {

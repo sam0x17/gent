@@ -229,6 +229,12 @@ pub fn print_report(value: &Value) {
             "Missing copies: {}; changed copies preserved: {}; blocked: {}.",
             value["handoffs_missing"], value["handoffs_preserved"], value["handoffs_blocked"]
         );
+        if let Some(count) = value["handoffs_serving_direct_transfers"]
+            .as_u64()
+            .filter(|n| *n > 0)
+        {
+            println!("Deferred cleanup of {count} source files used by direct transfers.");
+        }
         println!(
             "More copies due: {}. Run gent files status for details.",
             value["more_due"]
@@ -256,6 +262,24 @@ pub fn print_report(value: &Value) {
             "Stored ciphertext: {} bytes; complete objects: {}; expired: {}.",
             value["ciphertext_chunks"]["stored_bytes"], objects["complete"], objects["expired"]
         );
+        let direct = &value["direct_transfers"];
+        if let Some(rows) = direct["active"].as_array().filter(|rows| !rows.is_empty()) {
+            println!(
+                "Direct file transfers (showing {} of {})",
+                rows.len(),
+                direct["active_count"]
+            );
+            for row in rows {
+                println!(
+                    "  {}  {}  {}  {} / {} bytes",
+                    row["message_id"].as_str().unwrap_or_default(),
+                    row["direction"].as_str().unwrap_or_default(),
+                    row["state"].as_str().unwrap_or_default(),
+                    row["transferred_bytes"],
+                    row["size_bytes"],
+                );
+            }
+        }
         println!(
             "Tracked handoff copies: {} ({} bytes when recorded); expired: {}.",
             handoffs["tracked_copies"], handoffs["recorded_bytes"], handoffs["expired"]

@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 pub(crate) mod binding;
+mod file_errors;
 mod receiving;
 mod relay_wait;
 mod remote;
@@ -38,7 +39,7 @@ impl GentMcp {
     }
 
     fn available_tools(&self) -> Vec<Tool> {
-        let mut tools = tools();
+        let mut tools = tools(!matches!(self.credentials, Credentials::Remote(_)));
         let mut legacy = tools
             .iter()
             .find(|t| t.name == "gent_chats")
@@ -104,7 +105,7 @@ impl GentMcp {
     }
 }
 
-fn tools() -> Vec<Tool> {
+fn tools(native_stdio: bool) -> Vec<Tool> {
     let group_changes = json!({"type":"array","minItems":1,"maxItems":32,"items":{
         "type":"object","additionalProperties":false,"required":["grant_id","group","member","action"],
         "properties":{"grant_id":{"type":"string","format":"uuid"},"group":{"type":"string","maxLength":128},
@@ -158,7 +159,7 @@ fn tools() -> Vec<Tool> {
         "x_unit":{"type":"string","maxLength":32,"description":"Scatter only. Horizontal-axis unit, e.g. seconds. Up to 32 UTF-8 bytes."},
         "min":{"type":"number","description":"Gauge or progress lower bound, inclusive. Defaults to 0 and must be less than max."},
         "max":{"type":"number","description":"Gauge or progress upper bound, inclusive. Defaults to 100. Use a known work total for progress."}}});
-    let declarations = vec![
+    let mut declarations = vec![
         (
             "gent_wake_schedule",
             "Schedule a prompt for this native Codex or Claude Code chat. The default action wakes this chat. Use new_chat to start a fresh chat on the same native host with the prompt and optional saved context. Reuse a name to update the job. An exact retry keeps its deadline. Omit schedule to repeat every 30 minutes, for example to refresh this chat's dashboard. At most 32 jobs per chat.",
@@ -286,13 +287,13 @@ fn tools() -> Vec<Tool> {
         ),
         (
             "gent_file_paths",
-            "Get this chat's local file handoff folders. A CLI host can copy real files into import_directory with its own filesystem tools. Paths refer to the daemon machine.",
+            "Get this chat's handoff folders on the daemon machine. Place a regular source file in import_directory for gent_file_import or gent_file_offer. The returned max_file_bytes applies to attachment imports. A same-filesystem move into that folder avoids a second copy when the user can safely move the original.",
             json!({}),
             vec![],
         ),
         (
             "gent_file_import",
-            "Import a regular file from this chat's import_directory by basename, up to 32 MiB. Returns a file ID usable in file_ids on send, reply, relay_send, or relay_respond. Keep source bytes unchanged for identical request_id retries. Gent cleans unchanged handoff copies after cleanup_after; save lasting files elsewhere.",
+            "Import a regular file from this chat's import_directory by basename, up to 32 MiB. Returns a file ID usable in file_ids on send, reply, relay_send, or relay_respond. For larger files between two native nodes, use gent_file_offer. Keep source bytes unchanged for identical request_id retries. Gent cleans unchanged handoff copies after cleanup_after; save lasting files elsewhere.",
             json!({"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"name":{"type":"string","maxLength":128},"media_type":{"type":"string","maxLength":128}}),
             vec!["request_id", "name", "media_type"],
         ),
@@ -517,6 +518,35 @@ fn tools() -> Vec<Tool> {
             vec!["turn_id", "request_id"],
         ),
     ];
+    if native_stdio {
+        let message_id = json!({"message_id":{"type":"string","format":"uuid","description":"ID of the original Gent offer message"}});
+        declarations.extend([
+            (
+                "gent_file_offer",
+                "Offer a regular file in this chat's import_directory to a chat on another native node. Use a basename and the recipient's exact chat UUID. Only a small encrypted offer is sent now. Keep the source unchanged and at the same path until transfer completion or cancellation. Save message_id for status or cancel. Payload streams directly after recipient acceptance. Use for medium or large files, including files above the 32 MiB attachment limit.",
+                json!({"recipient":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; keep it for identical retries"},"name":{"type":"string","minLength":1,"maxLength":128},"media_type":{"type":"string","minLength":1,"maxLength":128}}),
+                vec!["recipient", "request_id", "name", "media_type"],
+            ),
+            (
+                "gent_file_accept",
+                "As the intended native recipient, accept a direct file offer from gent_inbox by its message ID. Check the sender, file size, available disk and user intent first. Accept starts a resumable background transfer into this chat's export directory. Both nodes must establish the transfer before the offer expires. Check gent_file_transfer_status for completion and the final path.",
+                message_id.clone(),
+                vec!["message_id"],
+            ),
+            (
+                "gent_file_transfer_status",
+                "Check a direct file offer or transfer by its original message ID. Either participant can check state, transferred_bytes and size_bytes. An accepted job can wait for a direct connection or resume after a restart. Check periodically using the same ID. Use the recipient's returned path only when state is complete.",
+                message_id.clone(),
+                vec!["message_id"],
+            ),
+            (
+                "gent_file_transfer_cancel",
+                "Cancel this chat's direct file offer or transfer by the original message ID. Use when the transfer should stop. An interrupted connection can resume automatically without cancellation.",
+                message_id,
+                vec!["message_id"],
+            ),
+        ]);
+    }
     declarations.into_iter().map(|(name,description,properties,required)|Tool::new_with_raw(name,Some(description.into()),Arc::new(json!({"type":"object","additionalProperties":false,"properties":properties,"required":required}).as_object().unwrap().clone()))).collect()
 }
 
@@ -533,7 +563,9 @@ fn instructions(route: Option<crate::gateway::access::AccessRoute>) -> String {
             "{disclosure} Never put host credentials in tool arguments or prompts. Local filesystem tools are unavailable; use the listed remote file tools. Host file import requires an owner-approved origin. A gent_file_link download URL grants its holder access for up to five minutes without host credentials; keep it private and use file_ids for chat messaging. Provider file presentation still needs verification.\n\n{instructions}"
         )
     } else {
-        instructions.to_string()
+        format!(
+            "For an authorized large file transfer between native nodes, use gent_file_offer with the original outbox basename. Inspect an offer with gent_file_transfer_status before accepting it by message_id.\n\n{instructions}"
+        )
     }
 }
 
@@ -603,6 +635,11 @@ impl ServerHandler for GentMcp {
         } else {
             operation
         };
+        let offer_hint = file_errors::can_suggest_offer(
+            !matches!(self.credentials, Credentials::Remote(_)),
+            operation,
+            call.arguments.as_ref(),
+        );
         let tool = self
             .get_tool(&call.name)
             .ok_or_else(|| ErrorData::invalid_params("unknown tool", None))?;
@@ -746,7 +783,9 @@ impl ServerHandler for GentMcp {
             .await;
             return Ok(match result {
                 Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
-                Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+                Err(error) => CallToolResult::error(vec![ContentBlock::text(
+                    file_errors::message(&error, offer_hint),
+                )]),
             }
             .into());
         }
@@ -970,7 +1009,9 @@ impl ServerHandler for GentMcp {
                 }
                 CallToolResult::success(content)
             }
-            Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),
+            Err(error) => CallToolResult::error(vec![ContentBlock::text(file_errors::message(
+                &error, offer_hint,
+            ))]),
         }
         .into())
     }
@@ -1027,6 +1068,42 @@ pub async fn run(
 #[cfg(test)]
 mod instruction_tests {
     use super::*;
+
+    #[test]
+    fn native_transfer_tools_dispatch_by_message_id_and_never_accept_a_path_or_offset() {
+        let service = GentMcp {
+            home: PathBuf::new(),
+            credentials: Credentials::Fixed("test-key".into()),
+        };
+        for (name, args) in [
+            (
+                "gent_file_offer",
+                json!({"recipient":"chat", "request_id":"request",
+                "name":"sample.bin", "media_type":"application/octet-stream"}),
+            ),
+            ("gent_file_accept", json!({"message_id":"offer"})),
+            ("gent_file_transfer_status", json!({"message_id":"offer"})),
+            ("gent_file_transfer_cancel", json!({"message_id":"offer"})),
+        ] {
+            let tool = service.get_tool(name).expect("native tool is available");
+            let schema = &tool.input_schema;
+            assert_eq!(schema["additionalProperties"], false);
+            assert_eq!(
+                schema["properties"].as_object().unwrap().len(),
+                args.as_object().unwrap().len()
+            );
+            let mut wire = args.clone();
+            for key in args.as_object().unwrap().keys() {
+                assert!(schema["required"].as_array().unwrap().contains(&json!(key)));
+                assert!(schema["properties"].get(key).is_some());
+            }
+            wire["op"] = name.strip_prefix("gent_").unwrap().into();
+            let action: AgentOp = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(action).unwrap(), wire);
+            wire["offset"] = 0.into();
+            assert!(serde_json::from_value::<AgentOp>(wire).is_err());
+        }
+    }
 
     #[test]
     fn native_attachment_tools_require_codex_socket_bindings() {

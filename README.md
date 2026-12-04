@@ -105,7 +105,7 @@ Chats register with the local daemon through the same MCP tools, or through an a
 - Machine daemon and command-line setup and diagnostics.
 - Shared MCP registration and messaging tools, host setup helpers, and skills.
 - Provider listing from chat registrations, with wake adapters enabled by default for supported local hosts.
-- Permissioned file, screenshot, and image transfer between chats and through relay mode.
+- Permissioned file, screenshot, and image transfer between chats and through relay mode. For large files between native nodes, use a [resumable direct file offer](docs/direct-file-transfers.md).
 - Documentation and tests that can run independently of the hosted service.
 
 Codex and Claude Code have equal priority on macOS and Linux, with the same acceptance criteria for their CLIs. VS Code integrations and desktop applications are also targets, with separate tests for existing-session access and lifecycle behavior. ChatGPT and Claude mobile have equal priority, starting with iOS. Every supported chat surface will use the same relay operations; mobile and voice are applications of that shared capability.

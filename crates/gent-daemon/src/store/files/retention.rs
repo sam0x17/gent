@@ -153,7 +153,19 @@ pub(super) fn clean(db: &Connection, home: &Path, timestamp: i64, dry_run: bool)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let (mut removed, mut missing, mut preserved, mut blocked, mut bytes) = (0, 0, 0, 0, 0u64);
+    let mut serving = 0;
     for (id, agent, slot, name, encoded, digest, size) in &rows {
+        if slot.is_empty() && crate::store::direct_files::source_in_use(db, agent, name, timestamp)?
+        {
+            serving += 1;
+            if !dry_run {
+                db.execute(
+                    "UPDATE file_handoffs SET next_attempt=?2 WHERE id=?1",
+                    params![id, timestamp + RETRY_SECONDS],
+                )?;
+            }
+            continue;
+        }
         let outcome = serde_json::from_str::<host::Stamp>(encoded)
             .map_err(anyhow::Error::from)
             .and_then(|stamp| {
@@ -209,6 +221,7 @@ pub(super) fn clean(db: &Connection, home: &Path, timestamp: i64, dry_run: bool)
     let exports = exports::clean(db, home, timestamp, dry_run)?;
     Ok(
         json!({"dry_run":dry_run,"expired_objects":objects,"handoffs_checked":rows.len(),
+        "handoffs_serving_direct_transfers":serving,
         "handoffs_removed":removed,"handoffs_missing":missing,"handoffs_preserved":preserved,
         "handoffs_blocked":blocked,"plaintext_bytes_removed":bytes,
         "more_due":if dry_run { due.saturating_sub(rows.len() as u64) } else { due },"batch_limit":BATCH,"exports":exports}),
@@ -258,8 +271,30 @@ impl StoreSession<'_> {
         let messages: u64 = self
             .db
             .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))?;
+        let active: u64 = self.db.query_row(
+            "SELECT COUNT(*) FROM direct_file_transfers WHERE state IN ('offered','accepted') AND deadline>?1",
+            [self.timestamp],
+            |row| row.get(0),
+        )?;
+        let mut statement = self.db.prepare(
+            "SELECT message_id,direction,state,transferred_bytes,size_bytes
+             FROM direct_file_transfers WHERE state IN ('offered','accepted') AND deadline>?1
+             ORDER BY state,message_id LIMIT 100",
+        )?;
+        let mut rows = statement.query([self.timestamp])?;
+        let mut transfers = Vec::new();
+        while let Some(row) = rows.next()? {
+            transfers.push(json!({
+                "message_id": row.get::<_, String>(0)?,
+                "direction": row.get::<_, String>(1)?,
+                "state": row.get::<_, String>(2)?,
+                "transferred_bytes": row.get::<_, String>(3)?.parse::<u64>()?,
+                "size_bytes": row.get::<_, String>(4)?.parse::<u64>()?,
+            }));
+        }
         Ok(
             json!({"objects":objects,"ciphertext_chunks":chunks,"handoffs":handoffs,"attention":attention,
+            "direct_transfers":{"active_count":active,"active":transfers},
             "database":crate::storage::usage(self.db)?,"exports":exports::status(self.db,self.home)?,
             "retained_import_retries":imports,"retained_messages":messages,
             "cleanup_interval_seconds":RETRY_SECONDS,"cleanup_batch_limit":BATCH}),

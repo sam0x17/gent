@@ -1,5 +1,59 @@
 use super::*;
 
+#[tokio::test]
+async fn ordinary_handoff_cleanup_waits_for_a_direct_file_offer() -> Result<()> {
+    let mut pair = Pair::new().await;
+    let paths = pair.agent(0, AgentOp::FilePaths)?;
+    let name = "shared-source.bin";
+    let source = std::path::Path::new(paths["import_directory"].as_str().unwrap()).join(name);
+    std::fs::write(&source, b"still serving")?;
+    pair.agent(
+        0,
+        AgentOp::FileImport {
+            request_id: Uuid::now_v7().to_string(),
+            name: name.into(),
+            media_type: "application/octet-stream".into(),
+        },
+    )?;
+    let offered = pair.agent(
+        0,
+        AgentOp::FileOffer {
+            recipient: pair.agents[1].clone(),
+            request_id: Uuid::now_v7().to_string(),
+            name: name.into(),
+            media_type: "application/octet-stream".into(),
+        },
+    )?;
+    let id = offered["message_id"].as_str().unwrap();
+    pair.stores[0]
+        .db
+        .execute("UPDATE file_handoffs SET expires_at=0", [])?;
+    for dry_run in [true, false] {
+        let report = pair.owner(0, OwnerOp::FilesClean { dry_run })?;
+        assert_eq!(report["handoffs_serving_direct_transfers"], 1);
+        assert_eq!(report["handoffs_removed"], 0);
+        assert_eq!(std::fs::read(&source)?, b"still serving");
+    }
+    let status = pair.owner(0, OwnerOp::FilesStatus)?;
+    let active = &status["direct_transfers"];
+    assert_eq!(active["active_count"], 1);
+    assert_eq!(active["active"][0]["message_id"], id);
+    assert_eq!(active["active"][0]["size_bytes"], 13);
+    pair.agent(
+        0,
+        AgentOp::FileTransferCancel {
+            message_id: id.into(),
+        },
+    )?;
+    pair.stores[0]
+        .db
+        .execute("UPDATE file_handoffs SET next_attempt=0", [])?;
+    let report = pair.owner(0, OwnerOp::FilesClean { dry_run: false })?;
+    assert_eq!(report["handoffs_removed"], 1);
+    assert!(!source.exists());
+    Ok(())
+}
+
 fn count(pair: &Pair, node: usize, table: &str) -> u64 {
     pair.stores[node]
         .db

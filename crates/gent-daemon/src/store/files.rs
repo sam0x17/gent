@@ -9,6 +9,7 @@ mod exports;
 mod host;
 mod receive;
 mod retention;
+pub(crate) mod transfer;
 
 #[derive(Clone, Copy)]
 pub(super) enum ExportStep {
