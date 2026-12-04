@@ -462,6 +462,7 @@ enum NodeCommand {
         node: String,
     },
     /// Restore a suspended node from another active cluster member.
+    #[command(visible_alias = "unsuspend")]
     Resume {
         #[arg(value_name = "NODE_NAME_OR_ID")]
         node: String,

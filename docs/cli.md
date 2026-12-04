@@ -106,7 +106,7 @@ The current build guides missing login and cluster enrollment through `gent daem
 | `gent node rename NODE_NAME_OR_ID NEW_NAME` | Rename an enrolled native or hosted node from any node with configuration authority. Use an exact ID or a unique, case-sensitive name from `gent nodes`. |
 | `gent node web move CONNECTOR [--to NODE]` | Show the web connector’s current host, registered chats and eligible destinations. Supply `--to` with a node name or ID to move the whole connector there. |
 | `gent node suspend NODE_NAME_OR_ID` | From an active administrator, suspend another enrolled native or hosted node. Use its exact ID or unique, case-sensitive name. |
-| `gent node resume NODE_NAME_OR_ID` | Resume another suspended node by exact ID or unique, case-sensitive name. Any active member can run this command, including a messaging-only member. |
+| `gent node unsuspend NODE_NAME_OR_ID` (also `gent node resume`) | Restore another suspended node by exact ID or unique, case-sensitive name. Any active member can run this command, including a messaging-only member. |
 | `gent node admin grant NODE_UUID` | On the active owner, authorize an enrolled node to submit configuration edits. |
 | `gent node admin revoke NODE_UUID` | On the active owner, revoke that delegated capability; pending edits are checked at acceptance. |
 | `gent nodes` | List all visible nodes in the active cluster with status and last-seen information. |
@@ -140,7 +140,7 @@ Before suspending a native host, Gent tries to move its web connectors to ready 
 
 For scripts, use `gent --json --request-id UUID node suspend NODE_ID`. When a decision is needed and input or stderr is redirected, the command returns `state: "confirmation_required"` and exits with status 1. Review the same request in a terminal. A declined prompt returns `cancelled` and exits with status 1. The `web_handoff.moved` and `web_handoff.recovery` lists describe the outcome. For an admitted request, retry the same UUID or use `gent config request UUID` to check whether it is queued or applied.
 
-Web handoff requires a compatible bridge and ordering service. Update the other active native members before submitting a reviewed suspension so they can read the signed decision. A suspended member running an older client also needs the update to catch up when it rejoins.
+Web handoff requires a compatible bridge and ordering service. You can suspend a node while it or other members are offline. Returning members catch up with the signed configuration. A client too old to read the suspension record needs an update on that machine.
 
 On a service cluster, run `gent cluster status` to check this machine at the relay. **Signed messaging** comes from the local configuration. **Relay messaging** shows the relay’s decision and sequence, including a suspension the local daemon has yet to receive. The JSON response includes the relay’s `suspended` and `data_allowed` fields under `relay_suspension`, or an error if the check failed.
 

@@ -339,10 +339,7 @@ async fn node_fixture(scenario: Scenario) -> Result<()> {
         assert_eq!(inherited["admin_granted"], true);
         assert_eq!(inherited["can_configure"], false);
         let restored = manage(&home, &review, "resume_node", &suspended).await?;
-        assert_eq!(
-            restored["notice"], "Configuration change: applied",
-            "{restored}"
-        );
+        assert_eq!(restored["notice"], "Suspension lifted.", "{restored}");
 
         cli(&home, "suspend", peer.id(), request_id).await?;
         let active = row(peer.id()).await?;

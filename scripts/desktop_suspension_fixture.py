@@ -69,6 +69,120 @@ def assert_terminal(f, field, message):
     assert_progress(f, False, message)
 
 
+def exercise_unsuspend(f, ui, wait):
+    load_nodes(f, ui, wait)
+    resume = {"kind": "resume_node", "title": "Unsuspend node…", "row": True,
+              "submit": "Unsuspend node", "confirm": "Lift this node’s suspension? Its existing permissions will apply."}
+    rename = {"kind": "rename_node", "title": "Rename node…", "row": True, "submit": "Rename",
+              "fields": [{"key": "name", "title": "New node name"}]}
+    specs = [rename, resume]
+
+    def row(node, name, messaging, kinds, state="connected"):
+        return {"id": node, "name": name, "revision": REVISION, "state": state,
+                "messaging": messaging, "actions": kinds}
+
+    rows = [row(TARGET, "Studio", "Suspended", ["rename_node", "resume_node"]),
+            row(LOCAL, "Operator", "Active", [], "local"),
+            row(BACKUP, "Studio", "Active", ["rename_node"]),
+            row(WEB, "Hosted chat", "Host suspended", ["rename_node"], "hosted")]
+    rows.extend(row(str(UUID(int=i)), f"Peer {i}", "Active", []) for i in range(20, 45))
+    rows.append(row(DECOY, "Studio", "Suspended", ["rename_node", "resume_node"]))
+    inventory(f, rows, specs)
+    f.js("""document.addEventListener('contextmenu', e => {
+        window.lastContext = [e.target.closest('tr')?.dataset.id, e.button, e.isTrusted];
+    }, true)""")
+
+    def click(selector, button=1):
+        x, y = f.js(f"""const box = ({selector}).getBoundingClientRect();
+            return [Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2)]""")
+        f.mouse_at(x, y)
+        f.input("click", str(button))
+        return x, y
+
+    menu = "query('#directory-menu')"
+    items = "[...document.querySelectorAll('#directory-menu [role=menuitem]')]"
+
+    def context(node, block="center"):
+        cell = f"""query('#nodes-directory tr[data-id="{node}"] td')"""
+        f.js(f"""window.lastContext = null; window.rowPainted = false;
+            {cell}.scrollIntoView({{block:'{block}'}});
+            requestAnimationFrame(() => requestAnimationFrame(() => {{ window.rowPainted = true; }}));""")
+        wait(lambda: f.js("return window.rowPainted"), "selected row scrolled into view")
+        point = click(cell, 3)
+        wait(lambda: f.js("return window.lastContext") == [node, 2, True], "physical right-click on " + node)
+        return point
+
+    def select_item(label):
+        click(f"{items}.find(item => item.textContent === {json.dumps(label)})")
+        wait(lambda: f.js("return query('#dialog').open"), "opened " + label)
+
+    requested = []
+    for node, block in [(TARGET, "start"), (DECOY, "end")]:
+        x, y = context(node, block)
+        labels = f.js(f"return {items}.map(item => item.textContent)")
+        assert labels == [rename["title"], resume["title"]], (node, labels)
+        left, top, right, bottom, w, h = f.js(f"""const r = {menu}.getBoundingClientRect();
+            return [r.left,r.top,r.right,r.bottom,innerWidth,innerHeight]""")
+        assert 0 <= left < right <= w and 0 <= top < bottom <= h, (node, left, top, right, bottom, w, h)
+        assert abs(left - x) <= 3 and abs((top if block == "start" else bottom) - y) <= 3, (
+            "menu should open at the pointer and flip above the last row", node, x, y, left, top, bottom)
+        if block == "start":
+            # A scroll can also come from layout changes while the pointer stays still.
+            f.js("query('#status').scrollBy(0,-32)")
+            wait(lambda: f.js(f"return Math.abs({menu}?.getBoundingClientRect().top - {top + 32}) <= 3"),
+                 "menu followed the visible cell")
+            f.js("query('#status').scrollTop = query('#status').scrollHeight")
+            wait(lambda: not f.js(f"return !!{menu}"), "menu closed after its row scrolled offscreen")
+            context(node, block)
+        select_item(resume["title"])
+        assert f.js("return query('#dialog-title').textContent") == "Unsuspend node"
+        assert f.js("return [...document.querySelectorAll('#dialog-body p')].map(p => p.textContent)") == [
+            f"Studio\n{node}", resume["confirm"]]
+        assert f.js("return document.activeElement.textContent") == "Cancel"
+        if block == "start":
+            f.input("key", "Return")
+            wait(lambda: not f.js("return query('#dialog').open"), "default Cancel closed Unsuspend")
+            context(node, block)
+            select_item(resume["title"])
+            click("query('#dialog-buttons button:not([type=submit])')")
+            wait(lambda: not f.js("return query('#dialog').open"), "explicit Cancel closed Unsuspend")
+            assert actions(f) == []
+            context(node, block)
+            select_item(resume["title"])
+        else:
+            # Keep the dialog open across a membership refresh and reorder.
+            inventory(f, [{**r, "revision": REVISION + 1} for r in reversed(rows)], specs)
+        click("query('#dialog-buttons button[type=submit]')")
+        requested.append({"kind": "resume_node", "id": node, "at_revision": REVISION})
+        wait(lambda: actions(f) == requested, "original suspended member and revision submitted exactly once")
+        assert_progress(f, True, "Studio", node, "Requesting that the cluster lift the suspension")
+        notice = f"Awaiting cluster confirmation. Request {REVIEW}." if block == "start" else "Suspension lifted."
+        assert_terminal(f, "notice", notice)
+        assert_progress(f, False, "Studio", node, notice)
+
+    for node in (BACKUP, WEB, LOCAL):
+        context(node)
+        labels = f.js(f"return {items}.map(item => item.textContent)")
+        assert labels == ([] if node == LOCAL else [rename["title"]]), (node, labels)
+        f.input("key", "Escape")
+        wait(lambda: not f.js(f"return !!{menu}"), "closed row menu")
+
+    # The usual primary-button menu still opens the standard action for this row.
+    trigger = f"""query('#nodes-directory tr[data-id="{BACKUP}"] [data-control=menu]')"""
+    f.js(f"{trigger}.scrollIntoView({{block:'center'}})")
+    click(trigger)
+    wait(lambda: f.js(f"return !!{menu}"), "opened ordinary row menu")
+    select_item(rename["title"])
+    assert f.js("return query('#dialog-body p').textContent") == f"Studio\n{BACKUP}"
+    assert f.js("return query('#dialog-body input').value") == "Studio"
+    f.input("key", "ctrl+a")
+    f.input("type", "Renamed peer")
+    f.input("key", "Return")
+    renamed = {"kind": "rename_node", "id": BACKUP, "name": "Renamed peer"}
+    wait(lambda: actions(f) == [*requested, renamed], "ordinary Rename submitted for the active row")
+    print("PASS WebKit right-click Unsuspend, first/last row placement, default Cancel, exact member/revision and ordinary Rename")
+
+
 def exercise_suspension(f, ui, wait):
     load_nodes(f, ui, wait)
     names = {LOCAL: "Operator", TARGET: "Studio", BACKUP: "Backup", DECOY: "Studio"}

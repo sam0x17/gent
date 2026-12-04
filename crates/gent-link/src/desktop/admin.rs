@@ -301,14 +301,14 @@ impl Action {
                 return suspension_result(&result);
             }
             Self::ResumeNode { id, at_revision } => {
-                let result = node::resume(
-                    home,
-                    &Uuid::new_v4().to_string(),
-                    &id.to_string(),
-                    Some(at_revision),
-                )
-                .await?;
-                return change_result(&result);
+                let request = Uuid::new_v4().to_string();
+                let result =
+                    node::resume(home, &request, &id.to_string(), Some(at_revision)).await?;
+                match result["state"].as_str() {
+                    Some("applied") => "Suspension lifted.".into(),
+                    Some("queued") => format!("Awaiting cluster confirmation. Request {request}."),
+                    _ => return change_result(&result),
+                }
             }
             Self::RemoveNode { id } => {
                 let result = node::remove(home, id.to_string()).await?;
@@ -476,7 +476,7 @@ pub(super) fn chat_actions() -> Value {
 }
 
 pub(super) fn node_actions(admin: bool, can_resume: bool) -> Value {
-    let resume = json!({"kind":"resume_node","title":"Resume node…","row":true,"submit":"Resume node",
+    let resume = json!({"kind":"resume_node","title":"Unsuspend node…","row":true,"submit":"Unsuspend node",
         "confirm":"Lift this node’s suspension? Its existing permissions will apply."});
     if !admin {
         return if can_resume {

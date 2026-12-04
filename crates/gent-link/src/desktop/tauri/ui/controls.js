@@ -124,6 +124,8 @@ window.gentUI = (() => {
     const run = values => {
       if (spec.kind === "suspend_node") {
         sendAction(page, action, "Node " + named(row), "Checking hosted web connectors before suspension…");
+      } else if (spec.kind === "resume_node") {
+        sendAction(page, action, "Node " + named(row), "Requesting that the cluster lift the suspension…");
       } else {
         sendAction(page, {...action,...values});
       }
@@ -245,18 +247,19 @@ window.gentUI = (() => {
     });
     return a;
   }
-  let menu = null, opener = null;
+  let menu = null, opener = null, contextPoint = null;
   function closeMenu(restore = false) {
     if (!menu) return;
     const trigger = opener;
-    menu.remove(); menu = null; opener = null;
+    menu.remove(); menu = null; opener = null; contextPoint = null;
     trigger.setAttribute("aria-expanded","false");
     trigger.removeAttribute("aria-controls");
     if (restore) trigger.focus({preventScroll:true});
   }
   function positionMenu() {
     if (!menu) return;
-    const rect = opener.getBoundingClientRect();
+    const anchor = contextPoint?.cell || opener;
+    const rect = anchor.getBoundingClientRect();
     let left = Math.max(rect.left,0), right = Math.min(rect.right,innerWidth);
     let top = Math.max(rect.top,0), bottom = Math.min(rect.bottom,innerHeight);
     for (const frame of [opener.closest(".table-wrap"), opener.closest(".page")]) {
@@ -266,15 +269,23 @@ window.gentUI = (() => {
       top = Math.max(top,bounds.top+frame.clientTop);
       bottom = Math.min(bottom,bounds.top+frame.clientTop+frame.clientHeight);
     }
-    if (right <= left || bottom <= top) { closeMenu(true); return; }
+    if (right <= left || bottom <= top) { closeMenu(!contextPoint); return; }
+    if (contextPoint) {
+      const x = Math.max(left,Math.min(rect.left+contextPoint.x,right));
+      const y = Math.max(top,Math.min(rect.top+contextPoint.y,bottom));
+      menu.style.left = Math.max(4,Math.min(x,innerWidth-menu.offsetWidth-4)) + "px";
+      menu.style.top = Math.max(4,y+menu.offsetHeight+4 <= innerHeight ? y : y-menu.offsetHeight) + "px";
+      return;
+    }
     menu.style.left = Math.max(4, Math.min(innerWidth-menu.offsetWidth-4,right-menu.offsetWidth)) + "px";
     menu.style.top = (bottom+menu.offsetHeight+4 <= innerHeight ? bottom+2 : Math.max(4,top-menu.offsetHeight-2)) + "px";
   }
-  function showMenu(trigger, specs, page, row, last = false) {
+  function showMenu(trigger, specs, page, row, last = false, point = null) {
     if (managing) return;
-    if (trigger === opener) { closeMenu(true); return; }
+    if (trigger === opener && !point) { closeMenu(true); return; }
     closeMenu();
     opener = trigger;
+    contextPoint = point;
     menu = el("div",null,"directory-menu");
     menu.id = "directory-menu";
     menu.setAttribute("role","menu"); menu.setAttribute("aria-label",trigger.getAttribute("aria-label"));
@@ -286,7 +297,7 @@ window.gentUI = (() => {
     trigger.setAttribute("aria-expanded","true");
     trigger.setAttribute("aria-controls",menu.id);
     trigger.closest(".page").append(menu);
-    trigger.scrollIntoView({block:"nearest",inline:"nearest"});
+    if (!point) trigger.scrollIntoView({block:"nearest",inline:"nearest"});
     positionMenu();
     if (!menu) return;
     (last ? menu.lastElementChild : menu.firstElementChild).focus({preventScroll:true});
@@ -340,6 +351,14 @@ window.gentUI = (() => {
         trigger.onkeydown = event => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
           event.preventDefault(); showMenu(trigger,more,page,row,event.key === "ArrowUp");
+        };
+        if (page === "nodes") tr.oncontextmenu = event => {
+          event.preventDefault();
+          const cell = event.target.closest("td") || tr;
+          const rect = cell.getBoundingClientRect();
+          const point = event.clientX || event.clientY
+            ? {cell,x:event.clientX-rect.left,y:event.clientY-rect.top} : null;
+          showMenu(trigger,more,page,row,false,point);
         };
         cell.append(trigger);
       }
