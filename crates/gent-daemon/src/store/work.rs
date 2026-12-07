@@ -234,7 +234,11 @@ impl StoreSession<'_> {
 
     fn work_can_start(&self, who: &Agent, message: &Message) -> Result<()> {
         ensure!(
-            !network::restore::uncertain(self.db, &message.id)?,
+            !network::restore::uncertain(self.db, &message.id)?
+                && !self
+                    .db
+                    .prepare_cached("SELECT 1 FROM restore_fenced_wakes WHERE message=?1")?
+                    .exists([&message.id])?,
             "work outcome is indeterminate after link recovery; check the existing work"
         );
         if message.relay.is_some() {

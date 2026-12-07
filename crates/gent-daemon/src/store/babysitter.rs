@@ -109,6 +109,13 @@ impl StoreSession<'_> {
             return Ok(no);
         }
         let turn = turn.to_string();
+        if self
+            .db
+            .prepare_cached("SELECT 1 FROM restore_fenced_wake_turns WHERE agent=?1 AND turn=?2")?
+            .exists(params![who.id, turn])?
+        {
+            return Ok(no);
+        }
         let reason = serde_json::to_string(&reason)?;
         let previous = self.db.query_row(
             "SELECT goal,turn,failed_at,delay,claimed_at,reason FROM babysitter_attempts WHERE agent=?1",
@@ -151,7 +158,9 @@ impl StoreSession<'_> {
             && self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM babysitter_attempts WHERE agent=?1 AND attempt=?2
              AND submitted=0 AND claimed_at BETWEEN ?3-30 AND ?3
-             AND failed_at BETWEEN ?3-?4 AND ?3 AND ?3<=COALESCE(valid_until,failed_at+?5))",
+             AND failed_at BETWEEN ?3-?4 AND ?3 AND ?3<=COALESCE(valid_until,failed_at+?5)
+             AND NOT EXISTS(SELECT 1 FROM restore_fenced_wake_turns f
+                            WHERE f.agent=?1 AND f.turn=babysitter_attempts.turn))",
                 params![
                     who.id,
                     id.to_string(),

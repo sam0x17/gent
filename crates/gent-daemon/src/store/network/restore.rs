@@ -3,13 +3,22 @@
 //! the fence transaction so equal timestamps and reused SQLite rowids are safe.
 use super::*;
 
-pub(super) fn schema(db: &Connection) -> Result<()> {
+pub(in crate::store) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS restore_application_fences(
             peer TEXT PRIMARY KEY, outgoing BLOB NOT NULL, incoming BLOB NOT NULL,
             local_restored INTEGER NOT NULL);
          CREATE TABLE IF NOT EXISTS restore_uncertain_messages(
-            message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);",
+            message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE);
+         CREATE TABLE IF NOT EXISTS restore_fenced_wakes(
+            message TEXT PRIMARY KEY REFERENCES wake_dispatches(message_id) ON DELETE CASCADE,
+            peer TEXT NOT NULL, outgoing BLOB NOT NULL, incoming BLOB NOT NULL);
+         CREATE VIEW IF NOT EXISTS restore_fenced_wake_turns(agent,turn) AS
+            SELECT w.agent,json_extract(w.payload,'$.submission_id')
+              FROM restore_fenced_wakes f JOIN wake_dispatches w ON w.message_id=f.message
+            UNION ALL
+            SELECT w.agent,json_extract(w.payload,'$.direct.turn_id')
+              FROM restore_fenced_wakes f JOIN wake_dispatches w ON w.message_id=f.message;",
     )?;
     Ok(())
 }
@@ -68,6 +77,22 @@ pub(in crate::store) fn fence(
     };
     let local = nodes_on(me)?;
     let remote = nodes_on(peer)?;
+    // Delivery can already be acknowledged while this copy lacks a later
+    // native attempt. Keep the claim itself intact, including late submission
+    // evidence. Its message ID binds both native turn lookups to this fence.
+    let wakes = if local_restored {
+        tx.execute(
+            "INSERT OR IGNORE INTO restore_fenced_wakes(message,peer,outgoing,incoming)
+             SELECT w.message_id,?3,?4,?5 FROM wake_dispatches w
+             JOIN messages m ON m.id=w.message_id AND m.recipient=w.agent
+             JOIN agents s ON s.id=m.sender JOIN agents r ON r.id=m.recipient
+             WHERE s.node_id IN (SELECT value FROM json_each(?2))
+               AND r.node_id IN (SELECT value FROM json_each(?1))",
+            params![local, remote, peer, outgoing, incoming],
+        )?
+    } else {
+        0
+    };
     let changed = tx.execute(
         "WITH local AS (SELECT value FROM json_each(?1)), remote AS (SELECT value FROM json_each(?2))
          INSERT OR IGNORE INTO restore_uncertain_messages(message)
@@ -78,13 +103,15 @@ pub(in crate::store) fn fence(
                 WHERE t.id=m.id AND t.final_message IS NULL AND t.closed_reason IS NULL))",
         params![local, remote, local_restored, prior.is_none()],
     )?;
-    if changed > 0 {
+    if changed > 0 || wakes > 0 {
         tx.execute("UPDATE hosted_checkpoints SET revision=revision+1 WHERE node IN
             (SELECT s.node_id FROM restore_uncertain_messages u JOIN messages m ON m.id=u.message
              JOIN agents s ON s.id=m.sender JOIN agents r ON r.id=m.recipient WHERE r.node_id IN (SELECT value FROM json_each(?2))
              UNION SELECT r.node_id FROM restore_uncertain_messages u JOIN messages m ON m.id=u.message
-             JOIN agents s ON s.id=m.sender JOIN agents r ON r.id=m.recipient WHERE s.node_id IN (SELECT value FROM json_each(?2)))
-            AND node IN (SELECT value FROM json_each(?1))", params![local,remote])?;
+             JOIN agents s ON s.id=m.sender JOIN agents r ON r.id=m.recipient WHERE s.node_id IN (SELECT value FROM json_each(?2))
+             UNION SELECT r.node_id FROM restore_fenced_wakes f JOIN wake_dispatches w ON w.message_id=f.message
+             JOIN agents r ON r.id=w.agent WHERE f.peer=?3 AND f.outgoing=?4 AND f.incoming=?5)
+            AND node IN (SELECT value FROM json_each(?1))", params![local,remote,peer,outgoing,incoming])?;
     }
     if prior.is_some() {
         // The old queue was retired at the first fence. Only inbound execution

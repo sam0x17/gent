@@ -195,6 +195,7 @@ impl Store {
         recovered::schema(&db)?;
         work::schema(&db)?;
         wake::schema(&db)?;
+        network::restore::schema(&db)?;
         wake_jobs::schema(&db)?;
         presence::schema(&db)?;
         chat_rename::schema(&db)?;

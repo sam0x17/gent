@@ -68,7 +68,8 @@ impl StoreSession<'_> {
         }
         Ok(!self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM babysitter_chat_attempts WHERE agent=?1 AND turn=?2
-             UNION ALL SELECT 1 FROM babysitter_attempts WHERE agent=?1 AND turn=?2 AND attempt IS NOT NULL)",
+             UNION ALL SELECT 1 FROM babysitter_attempts WHERE agent=?1 AND turn=?2 AND attempt IS NOT NULL
+             UNION ALL SELECT 1 FROM restore_fenced_wake_turns WHERE agent=?1 AND turn=?2)",
             params![who.id, turn.to_string()], |row| row.get::<_, bool>(0),
         )?)
     }
@@ -355,6 +356,8 @@ impl StoreSession<'_> {
              AND EXISTS(SELECT 1 FROM babysitter_chat_attempts root WHERE root.agent=?1
                         AND root.turn=babysitter_chat_attempts.operator AND root.failed_at>=?5)
              AND rowid=(SELECT MAX(rowid) FROM babysitter_chat_attempts WHERE agent=?1)
+             AND NOT EXISTS(SELECT 1 FROM restore_fenced_wake_turns f WHERE f.agent=?1
+                            AND f.turn IN (babysitter_chat_attempts.turn,babysitter_chat_attempts.operator))
              AND NOT EXISTS(SELECT 1 FROM wake_dispatches WHERE agent=?1
                             AND claimed_at>=babysitter_chat_attempts.failed_at)",
                 params![

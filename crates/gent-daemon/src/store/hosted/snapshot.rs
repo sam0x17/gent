@@ -26,6 +26,10 @@ const TABLES: &[(&str, &str)] = &[
         "message_id IN (SELECT message_id FROM work_entries WHERE agent IN wa)",
     ),
     ("wake_dispatches", "agent IN wa"),
+    (
+        "restore_fenced_wakes",
+        "message IN (SELECT message_id FROM wake_dispatches WHERE agent IN wa)",
+    ),
     ("dashboards", "agent IN wa"),
     ("dashboard_times", "agent IN wa"),
     ("dashboard_publications", "agent IN wa"),
@@ -210,6 +214,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
             table,
             "dashboards"
                 | "restore_uncertain_messages"
+                | "restore_fenced_wakes"
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
@@ -231,6 +236,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
             table,
             "dashboards"
                 | "restore_uncertain_messages"
+                | "restore_fenced_wakes"
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
@@ -360,6 +366,7 @@ pub(in crate::store) fn restore(
             table,
             "dashboards"
                 | "restore_uncertain_messages"
+                | "restore_fenced_wakes"
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"

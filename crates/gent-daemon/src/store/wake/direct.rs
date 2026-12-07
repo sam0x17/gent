@@ -34,6 +34,13 @@ impl StoreSession<'_> {
             thread_id: thread.to_string(),
         };
         let turn = turn.to_string();
+        if self
+            .db
+            .prepare_cached("SELECT 1 FROM restore_fenced_wake_turns WHERE agent=?1 AND turn=?2")?
+            .exists(params![who.id, turn])?
+        {
+            return Ok(Vec::new());
+        }
         // Include disputed submissions. Filtering by target or finished state here
         // could silently hide an additional input when comparing the whole set.
         let mut query = self.db.prepare(
@@ -225,7 +232,8 @@ impl StoreSession<'_> {
         host: &WakeTarget,
     ) -> Result<Value> {
         target(host)?;
-        let mut query = self.db.prepare("SELECT w.message_id FROM wake_dispatches w JOIN messages m ON m.id=w.message_id WHERE w.agent=?1 AND json_extract(w.payload,'$.direct.finished')=0 ORDER BY w.claimed_at,w.message_id")?;
+        let mut query = self.db.prepare("SELECT w.message_id FROM wake_dispatches w JOIN messages m ON m.id=w.message_id WHERE w.agent=?1 AND json_extract(w.payload,'$.direct.finished')=0
+            AND NOT EXISTS(SELECT 1 FROM restore_fenced_wakes f WHERE f.message=w.message_id) ORDER BY w.claimed_at,w.message_id")?;
         let mut pending = Vec::new();
         for id in query.query_map([&who.id], |r| r.get::<_, String>(0))? {
             let id = id?;

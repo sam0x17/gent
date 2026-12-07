@@ -1,4 +1,6 @@
 use super::*;
+use gent_protocol::babysitter::{ChatOrigin, ForegroundInput, ForegroundInputs};
+use gent_protocol::notifications::Failure;
 use gent_protocol::wake::WakeTarget;
 
 fn fence(pair: &Pair, index: usize, restored: bool) -> Result<()> {
@@ -30,6 +32,151 @@ fn status(pair: &mut Pair, side: usize, message: &str) -> Result<Value> {
             message_id: message.to_owned(),
         },
     )
+}
+
+// Use the native adapter's store operations. The synthetic host reports the
+// observed turn; WakeDirectObserve writes the actual acknowledgment and journal.
+fn submitted_input(pair: &mut Pair, thread: Uuid, at: i64) -> Result<(String, ForegroundInputs)> {
+    let message: String = serde_json::from_value(pair.send(vec![])?["message_id"].clone())?;
+    pair.pump();
+    pair.stores[1]
+        .db
+        .execute("UPDATE request_clock SET floor=?1", [at])?;
+    let turn = Uuid::new_v4();
+    let client = Uuid::new_v4();
+    let target = WakeTarget::Codex {
+        thread_id: thread.to_string(),
+    };
+    let claim = pair.agent(
+        1,
+        AgentOp::WakeDirectClaim {
+            message_id: message.clone(),
+            attempt_id: client.to_string(),
+            target: target.clone(),
+            explicit_reply_prompt: true,
+            reply_prompt_version: Some(gent_protocol::wake::PromptFormat::VERSION),
+        },
+    )?;
+    assert_eq!(claim["may_submit"], true);
+    pair.agent(
+        1,
+        AgentOp::WakeDirectObserve {
+            message_id: message.clone(),
+            attempt_id: client.to_string(),
+            target,
+            turn_id: turn.to_string(),
+        },
+    )?;
+    let claimed = claim["record"]["claimed_at"].as_i64().unwrap();
+    Ok((
+        message,
+        ForegroundInputs {
+            thread,
+            turn,
+            started_at: claimed - 2,
+            inputs: vec![ForegroundInput {
+                client,
+                sha256: serde_json::from_value(claim["record"]["direct"]["input_hash"].clone())?,
+                received_at_ms: claimed * 1000,
+            }],
+        },
+    ))
+}
+
+#[tokio::test]
+async fn restore_fence_denies_native_retries_from_acked_wakes_and_preserves_fresh_inputs()
+-> Result<()> {
+    for kind in ["direct", "mixed", "goal"] {
+        let mut pair = Pair::new().await;
+        config::set_ordinary_babysitter_enabled(pair.homes[1].path(), true)?;
+        let thread = Uuid::new_v4();
+        let at = now() + 10;
+        let (message, old) = submitted_input(&mut pair, thread, at)?;
+        let (_, unclaimed) = submitted_input(&mut pair, thread, at + 6)?;
+        let claim = |mut proof: ForegroundInputs, failed_at| {
+            let turn = proof.turn;
+            let reason = Failure::ToolSchema;
+            if kind == "goal" {
+                return AgentOp::BabysitterClaim {
+                    goal: "a".repeat(64),
+                    turn,
+                    failed_at,
+                    reason,
+                };
+            }
+            let origin = if kind == "mixed" {
+                proof.inputs.insert(
+                    0,
+                    ForegroundInput {
+                        client: Uuid::new_v4(),
+                        sha256: "f".repeat(64),
+                        received_at_ms: proof.started_at * 1000,
+                    },
+                );
+                ChatOrigin::ForegroundInputs(proof)
+            } else {
+                ChatOrigin::DirectHandoff {
+                    item: Uuid::new_v4(),
+                    proof,
+                }
+            };
+            AgentOp::BabysitterChatClaim {
+                turn,
+                failed_at,
+                reason,
+                origin,
+            }
+        };
+        let check = |attempt| {
+            if kind == "goal" {
+                AgentOp::BabysitterCheck { attempt }
+            } else {
+                AgentOp::BabysitterChatCheck { attempt }
+            }
+        };
+        let wake = OwnerOp::WakeShow {
+            message_id: message.clone(),
+        };
+        let journal = pair.owner(1, wake.clone())?;
+        assert_eq!(journal["state"], "submitted");
+        // A healthy counterpart can still use its own acknowledged wake.
+        fence(&pair, 1, false)?;
+        pair.stores[1]
+            .db
+            .execute("UPDATE request_clock SET floor=?1", [at + 8])?;
+        let attempt = serde_json::from_value(pair.agent(1, claim(old, at + 8))?["claim"].clone())
+            .with_context(|| format!("{kind} pre-fence reservation"))?;
+        fence(&pair, 1, true)?;
+        pair.reopen(1);
+        assert_eq!(pair.owner(1, wake)?, journal);
+        let delivery = status(&mut pair, 1, &message)?;
+        assert_eq!(delivery["state"], "delivered");
+        assert_eq!(delivery["recipient_acknowledged"], true);
+        assert_eq!(pair.agent(1, check(attempt))?["eligible"], false, "{kind}");
+        // Both the handoff cooldown and the goal backoff are 15 seconds.
+        // Exercise the stale turn after either would have allowed a fresh claim.
+        pair.stores[1]
+            .db
+            .execute("UPDATE request_clock SET floor=?1", [at + 26])?;
+        assert!(
+            pair.agent(1, claim(unclaimed, at + 8))?["claim"].is_null(),
+            "{kind}"
+        );
+        let db = &pair.stores[1].db;
+        assert!(db.prepare("SELECT 1 FROM restore_fenced_wakes f JOIN network_links l
+            ON l.peer=f.peer AND l.outgoing=f.outgoing AND l.incoming=f.incoming WHERE f.message=?1")?
+            .exists([&message])?);
+        let (_, fresh) = submitted_input(&mut pair, thread, at + 30)?;
+        fence(&pair, 1, true)?;
+        pair.stores[1]
+            .db
+            .execute("UPDATE request_clock SET floor=?1", [at + 48])?;
+        let attempt =
+            serde_json::from_value(pair.agent(1, claim(fresh, at + 32))?["claim"].clone())
+                .with_context(|| format!("{kind} post-fence reservation"))?;
+        assert_eq!(pair.agent(1, check(attempt))?["eligible"], true, "{kind}");
+    }
+    Ok(())
 }
 
 #[tokio::test]

@@ -22,7 +22,6 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
       CREATE TABLE IF NOT EXISTS network_rejections(message TEXT PRIMARY KEY);")?;
     db.execute_batch("CREATE INDEX IF NOT EXISTS messages_exchange_sender ON messages(json_extract(payload,'$.exchange_id'),sender);")?;
     retention::schema(db)?;
-    restore::schema(db)?;
     Ok(())
 }
 
