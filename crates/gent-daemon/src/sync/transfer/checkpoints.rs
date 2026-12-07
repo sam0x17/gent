@@ -14,6 +14,7 @@ pub(in crate::sync) struct State {
     covered_next: u64,
     more: bool,
     legacy_recheck: Option<Instant>,
+    witness_upload: Option<(u64, Instant)>,
     direct_after: Option<Instant>,
     direct_retired: Option<(Receipt, JoinHandle<Result<Retirement>>)>,
 }
@@ -31,6 +32,32 @@ impl State {
         self.published == Some((receipt.sequence(), receipt.digest()))
     }
 
+    pub(super) fn publication_unknown(&self) -> bool {
+        self.published.is_none()
+    }
+
+    /// A verified reader receipt survives payload retirement on the writer.
+    /// Legacy relays can omit the retirement floor; they still support storing
+    /// the original signed bytes at the checkpoint route.
+    pub(super) async fn restore_witness(
+        &mut self,
+        relay: &Relay,
+        receipt: &Receipt,
+        published: Option<u64>,
+    ) -> Result<()> {
+        if published.is_some_and(|sequence| sequence >= receipt.sequence()) {
+            return Ok(());
+        }
+        if self.witness_upload.is_some_and(|(sequence, at)| {
+            sequence == receipt.sequence() && at.elapsed() < LEGACY_RECHECK
+        }) {
+            return Ok(());
+        }
+        relay.put_checkpoint(receipt, false).await?;
+        self.witness_upload = Some((receipt.sequence(), Instant::now()));
+        Ok(())
+    }
+
     pub(super) fn retire_direct(&mut self, relay: &Relay, receipt: &Receipt) {
         if (self.matches(receipt) && !self.more)
             || self.direct_retired.is_some()
@@ -40,10 +67,16 @@ impl State {
         }
         let relay = relay.clone();
         let signed = receipt.clone();
+        let needs_witness = !self.matches(receipt);
         self.direct_after = Some(Instant::now() + DIRECT_INTERVAL);
         self.direct_retired = Some((
             receipt.clone(),
-            tokio::spawn(async move { relay.put_checkpoint(&signed, true).await }),
+            tokio::spawn(async move {
+                if needs_witness {
+                    relay.put_checkpoint(&signed, false).await?;
+                }
+                relay.put_checkpoint(&signed, true).await
+            }),
         ));
     }
 

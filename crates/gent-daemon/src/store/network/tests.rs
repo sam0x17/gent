@@ -22,6 +22,10 @@ mod group_administration_tests;
 mod helper_tests;
 #[path = "hosted_tests.rs"]
 mod hosted_tests;
+#[path = "../link_repair/tests.rs"]
+mod link_repair_tests;
+#[path = "../mesh/cutover_tests.rs"]
+mod mesh_repair_cutover;
 #[path = "node_invite_tests.rs"]
 mod node_invite_tests;
 #[path = "owner_handoff_tests.rs"]
@@ -32,10 +36,14 @@ mod presence_tests;
 mod queue_tests;
 #[path = "registration_tests.rs"]
 mod registration_tests;
+#[path = "restore_tests.rs"]
+mod restore_tests;
 #[path = "retention_tests.rs"]
 mod retention_tests;
 #[path = "retries.rs"]
 mod retries;
+#[path = "rollback_tests.rs"]
+mod rollback_tests;
 #[path = "rpc_fixture.rs"]
 mod rpc_fixture;
 #[path = "secret_handoff_tests.rs"]

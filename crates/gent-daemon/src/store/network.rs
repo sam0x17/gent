@@ -7,6 +7,7 @@ use gent_crypto::{SignedLegacyAgentBinding, scoped_id};
 use uuid::Uuid;
 
 mod queue;
+pub(in crate::store) mod restore;
 pub(super) mod retention;
 #[cfg(test)]
 mod tests;
@@ -21,6 +22,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
       CREATE TABLE IF NOT EXISTS network_rejections(message TEXT PRIMARY KEY);")?;
     db.execute_batch("CREATE INDEX IF NOT EXISTS messages_exchange_sender ON messages(json_extract(payload,'$.exchange_id'),sender);")?;
     retention::schema(db)?;
+    restore::schema(db)?;
     Ok(())
 }
 
@@ -267,6 +269,9 @@ impl StoreSession<'_> {
         request: &str,
         message: &Message,
     ) -> Result<()> {
+        if restore::uncertain(self.db, &message.id)? {
+            return Ok(());
+        }
         self.queue(
             peer,
             id,
@@ -755,6 +760,26 @@ impl Store {
         incoming: &[u8],
         legacy: &[SignedLegacyAgentBinding],
     ) -> Result<()> {
+        self.install_link(peer, outgoing, incoming, legacy, false)
+    }
+
+    pub(in crate::store) fn install_mesh_link(
+        &mut self,
+        peer: &str,
+        outgoing: &[u8],
+        incoming: &[u8],
+    ) -> Result<()> {
+        self.install_link(peer, outgoing, incoming, &[], true)
+    }
+
+    fn install_link(
+        &mut self,
+        peer: &str,
+        outgoing: &[u8],
+        incoming: &[u8],
+        legacy: &[SignedLegacyAgentBinding],
+        allow_repair: bool,
+    ) -> Result<()> {
         let tx = self.db.unchecked_transaction()?;
         let state = self.identity.state(&tx)?;
         let key = state
@@ -803,11 +828,27 @@ impl Store {
             )
             .optional()?
         {
-            ensure!(
-                saved_out == outgoing && saved_in == incoming && saved_key == key,
-                "peer already has different data streams"
-            );
+            if saved_out != outgoing || saved_in != incoming || saved_key != key {
+                ensure!(allow_repair, "peer already has different data streams");
+                super::mesh::cutover::install(
+                    &self.network_session(&tx, state.clone()),
+                    peer,
+                    &key,
+                    outgoing,
+                    incoming,
+                )?;
+                tx.commit()?;
+                self.sync_wakeup.notify_one();
+                return Ok(());
+            }
         } else {
+            if allow_repair {
+                ensure!(
+                    !tx.prepare_cached("SELECT 1 FROM data_link_repairs WHERE peer=?1")?
+                        .exists([peer])?,
+                    "repair requires the original installed pair"
+                );
+            }
             tx.execute(
                 "INSERT INTO network_links VALUES(?1,?2,?3,?4)",
                 params![peer, key.as_slice(), outgoing, incoming],
@@ -850,7 +891,8 @@ impl Store {
         }
         let mut streams = Vec::new();
         let mut query = self.db.prepare(
-            "SELECT peer,peer_key,outgoing,incoming FROM network_links ORDER BY peer LIMIT 1024",
+            "SELECT peer,peer_key,outgoing,incoming FROM network_links
+             WHERE peer NOT IN (SELECT peer FROM current_data_link_incidents) AND peer NOT IN (SELECT peer FROM pending_mesh_repairs) ORDER BY peer LIMIT 1024",
         )?;
         for row in query.query_map([], |r| {
             Ok((
@@ -889,10 +931,11 @@ impl Store {
     ) -> Result<String> {
         self.require_node_delivery()?;
         let column = if outgoing { "outgoing" } else { "incoming" };
-        let (peer, key): (String, Vec<u8>) = db.query_row(
-            &format!("SELECT peer,peer_key FROM network_links WHERE {column}=?1"),
+        let (peer, key, blocked): (String, Vec<u8>, bool) = db.query_row(
+            &format!("SELECT peer,peer_key,(EXISTS(SELECT 1 FROM current_data_link_incidents WHERE peer=l.peer) OR EXISTS(SELECT 1 FROM pending_mesh_repairs WHERE peer=l.peer))
+                FROM network_links l WHERE {column}=?1"),
             [group],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
         let state = self.identity.state(db)?;
         ensure!(
@@ -900,6 +943,7 @@ impl Store {
             "node messaging is suspended"
         );
         active_peer(&state, &peer, &key, now())?;
+        ensure!(!blocked, "signed rollback evidence blocks this data link");
         Ok(peer)
     }
     pub(crate) fn data_prepare(&mut self, group: &[u8]) -> Result<()> {

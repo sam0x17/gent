@@ -441,7 +441,7 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_message_status",
-            "Inspect a message sent or received by this registration. Queued means Gent has accepted it and has no recipient acknowledgment yet. Keep the accepted message ID; resending would create a second message.",
+            "Inspect a message sent or received by this registration. Queued means Gent accepted it and is waiting for the recipient acknowledgment. Indeterminate means a restore interrupted delivery tracking. Keep the original ID and check the outcome with the recipient before repeating the request.",
             json!({"message_id":{"type":"string","format":"uuid"}}),
             vec!["message_id"],
         ),

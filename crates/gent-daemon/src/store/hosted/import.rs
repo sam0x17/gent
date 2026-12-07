@@ -137,6 +137,9 @@ pub(super) fn import(
             copy(parent_tx, &snapshot, table, child_id)
                 .with_context(|| format!("hosted migration table {table}"))?;
         }
+        if snapshot.table_exists(None, "restore_uncertain_messages")? {
+            copy(parent_tx, &snapshot, "restore_uncertain_messages", child_id)?;
+        }
         if snapshot.table_exists(None, "chat_message_dates")? {
             copy(parent_tx, &snapshot, "chat_message_dates", child_id)?;
         } else {

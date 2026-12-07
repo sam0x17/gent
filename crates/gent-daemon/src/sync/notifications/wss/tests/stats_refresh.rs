@@ -50,9 +50,9 @@ pub(crate) async fn exercise_stats_refresh(
     let [a, b] = stores;
     let id = |s: &SharedStore| Uuid::parse_str(s.lock().unwrap().local_node_id()).unwrap();
     let (aid, bid) = (id(&a), id(&b));
-    let watch = |s: &SharedStore| Wss::new(s.lock().unwrap().sync_health.stats.clone());
+    let watch = |s: &SharedStore| Wss::new(&s.lock().unwrap().sync_health);
     let (aw, bw) = (watch(&a), watch(&b));
-    let (mut ac, mut bc) = (Connection::open(&aw), Connection::open(&bw));
+    let (mut ac, mut bc) = (Connection::open(&aw, true), Connection::open(&bw, true));
     let socket = Socket {
         store: a.clone(),
         requests: Arc::new(Semaphore::new(2)),

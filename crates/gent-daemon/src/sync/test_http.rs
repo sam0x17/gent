@@ -2,6 +2,33 @@
 use super::*;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 type Requests = Vec<(String, Vec<u8>)>;
+#[derive(Default)]
+pub(crate) struct Reconciliation(transfer::State);
+
+impl Reconciliation {
+    pub(crate) async fn run(
+        &mut self,
+        store: SharedStore,
+        relay: &Relay,
+        entry: Stream,
+    ) -> Result<Option<u64>> {
+        let (health, wakeup) = {
+            let s = store.lock().unwrap();
+            (s.sync_health.clone(), s.sync_wakeup.clone())
+        };
+        let scoped = relay.for_stream(store.clone(), entry.clone()).await?;
+        transfer::run(
+            store,
+            scoped,
+            entry,
+            health,
+            &mut transfer::Prepared::new(wakeup),
+            &mut self.0,
+        )
+        .await
+    }
+}
+
 pub(crate) async fn server(responses: Vec<(u16, Vec<u8>)>) -> (Relay, JoinHandle<Requests>) {
     server_with_headers(
         responses

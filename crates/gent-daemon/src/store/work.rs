@@ -101,7 +101,7 @@ impl StoreSession<'_> {
         id(message_id)?;
         let mut message = self.message(message_id)?;
         ensure!(
-            message.recipient == who.id && self.deliverable(&message)?,
+            message.recipient == who.id && self.message_authorized(&message)?,
             UNAVAILABLE
         );
         if let Some(relay) = &message.relay {
@@ -233,6 +233,10 @@ impl StoreSession<'_> {
     }
 
     fn work_can_start(&self, who: &Agent, message: &Message) -> Result<()> {
+        ensure!(
+            !network::restore::uncertain(self.db, &message.id)?,
+            "work outcome is indeterminate after link recovery; check the existing work"
+        );
         if message.relay.is_some() {
             ensure!(
                 self.next_relay_request(who)?

@@ -6,6 +6,12 @@ For interrupted work on an intact node, the [local work journal](work.md) record
 
 For a lost cluster owner, [signed recovery evidence](owner-recovery.md) compares surviving nodes' accepted configuration checkpoints through `gent recovery challenge`, `witness` and offline `inspect`. Reports identify missing, stale or conflicting observations. They do not authorize owner replacement or activate old state.
 
+## After a Time Machine restore
+
+When a restored native node finds a signed receipt ahead of its local data stream, Gent pauses that link. Once both peers are running a version with link repair, they can verify the receipt and establish fresh encrypted streams over the cluster relay. Existing node IDs and chat bindings carry over. Leave the daemons running and check recovery by sending a fresh message and receiving a reply in the original chat.
+
+A backup can omit messages, acknowledgments and work completed after its capture. If `gent_message_status` reports `indeterminate` for an earlier send, check the outcome with the recipient before repeating the request. This procedure applies to a restored machine that still has its enrolled identity and valid cluster access. The commands below cover offline Gent backup archives.
+
 ## Commands
 
 Keep the recovery key outside node state and separately from the archives. Its private file contains one age X25519 secret string, optionally surrounded by whitespace; Gent never prints the secret. Losing it makes these archives unreadable. Anyone holding it can decrypt archives and create authenticated archives with the same key.

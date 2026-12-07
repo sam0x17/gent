@@ -9,6 +9,7 @@ use gent_crypto::{scoped_id, stream::Packet};
 use uuid::Uuid;
 
 const BATCH: usize = 8;
+pub(in crate::store) mod cutover;
 mod direct;
 pub(super) mod storage;
 
@@ -17,7 +18,8 @@ mod tests;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     storage::schema(db)?;
-    direct::schema(db)
+    direct::schema(db)?;
+    cutover::schema(db)
 }
 
 fn link_id(state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
@@ -50,8 +52,8 @@ fn link_id(state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
 // MLS package/group creation remains idempotent across suspension, including
 // when only one peer installed the pair. Bind fresh bootstrap messages and
 // their mailboxes to the signed interval before they may finish that setup.
-fn signal_link(state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
-    let link = link_id(state, a, b)?;
+fn signal_link(db: &Connection, state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
+    let link = cutover::setup_link(db, state, a, b)?;
     let floor = state
         .data_revision_floor(a)
         .context("mesh origin suspended")?
@@ -70,6 +72,10 @@ fn signal_link(state: &VerifiedState, a: &str, b: &str) -> Result<Uuid> {
     })
 }
 
+fn signal_package(link: Uuid, me: &str) -> Uuid {
+    scoped_id(b"gent/mesh-package/v1\0", &[link.as_bytes(), me.as_bytes()])
+}
+
 fn signal_id(link: Uuid, origin: &str, target: &str, step: &[u8]) -> Uuid {
     scoped_id(
         b"gent/mesh-signal/v1\0",
@@ -85,7 +91,7 @@ impl MeshEnvelope {
         };
         signal_id(self.link, &self.origin, &self.target, step)
     }
-    fn current(&self, state: &VerifiedState) -> Result<bool> {
+    fn current(&self, db: &Connection, state: &VerifiedState) -> Result<bool> {
         let (Some(origin), Some(target)) = (
             state.state().nodes.get(&self.origin),
             state.state().nodes.get(&self.target),
@@ -101,9 +107,13 @@ impl MeshEnvelope {
         if !state.may_exchange_data(&self.origin) || !state.may_exchange_data(&self.target) {
             return Ok(false);
         }
-        let current = self.link == signal_link(state, &self.origin, &self.target)?;
+        let scope = cutover::scope(db, state, &self.origin, &self.target)?;
+        if scope == cutover::Scope::Obsolete {
+            return Ok(false);
+        }
+        let current = self.link == signal_link(db, state, &self.origin, &self.target)?;
         ensure!(
-            current || state.state().peer.is_some(),
+            current || state.state().peer.is_some() || scope != cutover::Scope::Original,
             "invalid mesh link identity"
         );
         Ok(current)
@@ -124,7 +134,11 @@ impl MeshEnvelope {
 impl StoreSession<'_> {
     pub(super) fn import_mesh(&self, sender: &str, envelope: MeshEnvelope) -> Result<()> {
         envelope.validate_size()?;
-        if self.state.state().peer.is_some() {
+        if self.state.state().peer.is_some()
+            || (envelope.target == self.identity.node.id()
+                && cutover::scope(self.db, &self.state, &envelope.origin, &envelope.target)?
+                    != cutover::Scope::Original)
+        {
             return Ok(());
         }
         if self.identity.is_current_owner(&self.state) {
@@ -142,13 +156,18 @@ impl StoreSession<'_> {
         }
         // Revocation/key replacement may overtake queued bootstrap traffic. Drop
         // that work without stalling unrelated traffic on the shared owner link.
-        if !envelope.current(&self.state)? {
+        if !envelope.current(self.db, &self.state)? {
             return Ok(());
         }
         storage::admit(self.db, &envelope)
     }
     fn queue_mesh(&self, route: &str, envelope: MeshEnvelope) -> Result<()> {
-        if self.state.state().peer.is_some() {
+        if self.state.state().peer.is_some()
+            || matches!(
+                cutover::scope(self.db, &self.state, &envelope.origin, &envelope.target)?,
+                cutover::Scope::Selected(_)
+            ) && envelope.origin == self.identity.node.id()
+        {
             return self.queue_direct_mesh(envelope);
         }
         let id = scoped_id(
@@ -183,24 +202,46 @@ impl Store {
         } else {
             // Configuration-only fixtures and interrupted enrollment may not yet
             // have an owner route. Ordinary configuration recovery still runs.
-            match self
+            let writer = self
                 .network_session(&self.db, state.clone())
                 .configuration_writer()
-            {
-                Ok(writer) => Some(writer),
-                Err(_) => return Ok(false),
+                .ok();
+            match writer {
+                Some(writer)
+                    if self
+                        .db
+                        .prepare_cached("SELECT 1 FROM network_links WHERE peer=?1")?
+                        .exists([&writer])? =>
+                {
+                    Some(writer)
+                }
+                _ => None,
             }
         };
+        // Repair uses the member-authenticated direct mailboxes even for a pair
+        // originally provisioned through legacy owner enrollment.
+        let repair_peers = self
+            .db
+            .prepare("SELECT peer FROM pending_mesh_repairs ORDER BY peer")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut more = false;
-        if let Some(writer) = &writer {
-            let ready: bool = self.db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM network_links WHERE peer=?1)",
-                [writer],
-                |r| r.get(0),
-            )?;
-            if !ready && state.state().peer.is_none() {
-                return Ok(false);
+        let mut offered = 0;
+        for peer in repair_peers {
+            if matches!(
+                cutover::scope(&self.db, &state, self.local_node_id(), &peer)?,
+                cutover::Scope::Selected(_)
+            ) && !self.direct_mesh_offer_known(&state, &peer)?
+            {
+                if offered == BATCH {
+                    more = true;
+                    break;
+                }
+                self.offer_mesh(&state, "", &peer)?;
+                offered += 1;
             }
+        }
+        if let Some(writer) = &writer {
             let mut candidates = Vec::new();
             for peer in state.state().nodes.keys().filter(|p| {
                 *p != self.identity.node.id()
@@ -208,6 +249,11 @@ impl Store {
                     && *p != writer
                     && state.transport_host(p).is_ok_and(|host| host == p.as_str())
             }) {
+                if cutover::scope(&self.db, &state, self.local_node_id(), peer)?
+                    != cutover::Scope::Original
+                {
+                    continue;
+                }
                 let known: bool = if state.state().peer.is_some() {
                     self.direct_mesh_offer_known(&state, peer)?
                 } else {
@@ -217,7 +263,7 @@ impl Store {
                     candidates.push(peer.clone());
                 }
             }
-            more = candidates.len() > BATCH;
+            more |= candidates.len() > BATCH;
             for peer in candidates.into_iter().take(BATCH) {
                 self.offer_mesh(&state, writer, &peer)?;
             }
@@ -239,20 +285,36 @@ impl Store {
         }
         // Incomplete local pairs also need a pass after the second stream's job
         // commits. Installing the link and announcing registrations is atomic.
-        let peers = self.db.prepare("SELECT peer,peer_key,outgoing,incoming FROM mesh_peers WHERE outgoing IS NOT NULL AND incoming IS NOT NULL AND peer NOT IN (SELECT peer FROM network_links) ORDER BY rowid")?
-            .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?)))?
+        let peers = self.db.prepare("SELECT peer,peer_key,outgoing,incoming,link FROM mesh_peers
+             WHERE outgoing IS NOT NULL AND incoming IS NOT NULL AND
+                  ((peer NOT IN (SELECT peer FROM network_links) AND peer NOT IN (SELECT peer FROM data_link_repairs))
+                    OR peer IN (SELECT peer FROM pending_mesh_repairs)) ORDER BY rowid")?
+            .query_map([], |r| Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,Vec<u8>>(3)?,r.get::<_,String>(4)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut ready = peers.into_iter().filter(|(peer, key, _, _)| {
-            state.state().nodes.get(peer).is_some_and(|n| {
+        let mut installed = 0;
+        for (peer, key, outgoing, incoming, setup) in peers {
+            if !state.state().nodes.get(&peer).is_some_and(|n| {
                 n.signing_key.as_slice() == key
                     && n.hosted_by.is_none()
-                    && state.may_exchange_data(peer)
-            })
-        });
-        for (peer, _, outgoing, incoming) in ready.by_ref().take(BATCH) {
-            self.install_data_link(&peer, &outgoing, &incoming, &[])?;
+                    && state.may_exchange_data(&peer)
+            }) {
+                continue;
+            }
+            if cutover::scope(&self.db, &state, self.local_node_id(), &peer)?
+                == cutover::Scope::Obsolete
+                || setup
+                    != cutover::setup_link(&self.db, &state, self.local_node_id(), &peer)?
+                        .to_string()
+            {
+                continue;
+            }
+            if installed == BATCH {
+                more = true;
+                break;
+            }
+            self.install_mesh_link(&peer, &outgoing, &incoming)?;
+            installed += 1;
         }
-        more |= ready.next().is_some();
         let pending: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM mesh_jobs WHERE done=0)",
             [],
@@ -262,23 +324,22 @@ impl Store {
     }
 
     fn offer_mesh(&self, state: &VerifiedState, writer: &str, peer: &str) -> Result<()> {
-        let link = link_id(state, self.identity.node.id(), peer)?;
-        let interval = signal_link(state, self.identity.node.id(), peer)?;
-        let request = scoped_id(
-            b"gent/mesh-package/v1\0",
-            &[link.as_bytes(), self.identity.node.id().as_bytes()],
-        );
+        let link = cutover::setup_link(&self.db, state, self.identity.node.id(), peer)?;
+        let interval = signal_link(&self.db, state, self.identity.node.id(), peer)?;
+        let request = signal_package(link, self.identity.node.id());
         let package = OrderedEndpoint::open_runtime(&self.home, &self.identity.node)?
             .key_package(request, now() as u64)?;
         let tx = self.db.unchecked_transaction()?;
         let current = self.identity.state(&tx)?;
         ensure!(
-            signal_link(&current, self.identity.node.id(), peer)? == interval,
+            signal_link(&tx, &current, self.identity.node.id(), peer)? == interval,
             "mesh authority changed"
         );
         let key = current.state().nodes[peer].signing_key;
         tx.execute(
-            "INSERT INTO mesh_peers(peer,peer_key,link) VALUES(?1,?2,?3) ON CONFLICT(peer) DO NOTHING",
+            "INSERT INTO mesh_peers(peer,peer_key,link) VALUES(?1,?2,?3) ON CONFLICT(peer) DO UPDATE SET
+                link=excluded.link,peer_key=excluded.peer_key,outgoing=NULL,incoming=NULL WHERE mesh_peers.link<>excluded.link
+                AND excluded.peer IN (SELECT peer FROM pending_mesh_repairs)",
             params![peer, key.as_slice(), link.to_string()],
         )?;
         self.network_session(&tx, current).queue_mesh(
@@ -302,7 +363,7 @@ impl Store {
     fn process_mesh(&mut self, id: &str, envelope: MeshEnvelope) -> Result<()> {
         let state = self.identity.state(&self.db)?;
         state.require_fresh(now() as u64)?;
-        if !envelope.current(&state)? {
+        if !envelope.current(&self.db, &state)? {
             let tx = self.db.unchecked_transaction()?;
             storage::finish(&tx, id, Some("peer revoked or key replaced"))?;
             tx.commit()?;
@@ -318,7 +379,7 @@ impl Store {
             tx.commit()?;
             return Ok(());
         }
-        if self.identity.is_current_owner(&state) {
+        if self.identity.is_current_owner(&state) && envelope.target != self.identity.node.id() {
             let tx = self.db.unchecked_transaction()?;
             let target = envelope.target.clone();
             self.network_session(&tx, self.identity.state(&tx)?)
@@ -329,14 +390,18 @@ impl Store {
             return Ok(());
         }
         let peer = &envelope.origin;
+        let setup = cutover::setup_link(&self.db, &state, self.local_node_id(), peer)?;
+        let repair = matches!(
+            cutover::scope(&self.db, &state, self.local_node_id(), peer)?,
+            cutover::Scope::Selected(_)
+        );
         let saved: (Vec<u8>, String) = self.db.query_row(
             "SELECT peer_key,link FROM mesh_peers WHERE peer=?1",
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         ensure!(
-            saved.0 == envelope.origin_key
-                && saved.1 == link_id(&state, self.identity.node.id(), peer)?.to_string(),
+            saved.0 == envelope.origin_key && saved.1 == setup.to_string(),
             "mesh attempt belongs to another peer key"
         );
         let mut endpoint = OrderedEndpoint::open_runtime(&self.home, &self.identity.node)?;
@@ -344,10 +409,7 @@ impl Store {
             MeshSignal::Offer { key_package } => {
                 let request = scoped_id(
                     b"gent/mesh-stream/v1\0",
-                    &[
-                        link_id(&state, self.identity.node.id(), peer)?.as_bytes(),
-                        self.identity.node.id().as_bytes(),
-                    ],
+                    &[setup.as_bytes(), self.identity.node.id().as_bytes()],
                 );
                 let packet = endpoint.create(
                     request,
@@ -357,8 +419,11 @@ impl Store {
                 drop(endpoint);
                 let tx = self.db.unchecked_transaction()?;
                 let session = self.network_session(&tx, self.identity.state(&tx)?);
-                ensure!(envelope.current(&session.state)?, "mesh authority changed");
-                let writer = if state.state().peer.is_some() {
+                ensure!(
+                    envelope.current(&tx, &session.state)?,
+                    "mesh authority changed"
+                );
+                let writer = if repair || state.state().peer.is_some() {
                     String::new()
                 } else {
                     session.configuration_writer()?
@@ -382,6 +447,9 @@ impl Store {
             }
             MeshSignal::Welcome { packet } => {
                 let packet = Packet::decode(&STANDARD.decode(packet)?)?;
+                if repair {
+                    cutover::verify_welcome(&self.db, setup, self.local_node_id(), &packet)?;
+                }
                 endpoint.join(
                     &packet,
                     peer,
@@ -391,7 +459,7 @@ impl Store {
                 drop(endpoint);
                 let tx = self.db.unchecked_transaction()?;
                 ensure!(
-                    envelope.current(&self.identity.state(&tx)?)?,
+                    envelope.current(&tx, &self.identity.state(&tx)?)?,
                     "mesh authority changed"
                 );
                 save_group(&tx, peer, "incoming", packet.group())?;

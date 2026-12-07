@@ -22,12 +22,14 @@ pub(super) struct Listener {
     connected: Arc<AtomicBool>,
     task: JoinHandle<()>,
     stats_task: JoinHandle<()>,
+    repair_task: JoinHandle<()>,
 }
 impl Drop for Listener {
     fn drop(&mut self) {
         self.connected.store(false, Ordering::SeqCst);
         self.task.abort();
         self.stats_task.abort();
+        self.repair_task.abort();
     }
 }
 impl Listener {
@@ -39,10 +41,11 @@ impl Listener {
         hints: Arc<Hints>,
         health: Arc<Health>,
     ) -> Self {
-        let wss = wss::Wss::new(health.stats.clone());
+        let wss = wss::Wss::new(&health);
         health.set_wss(wss.metrics.clone());
         let route = wss.clone();
         let stats_task = tokio::spawn(wss.clone().stats_worker(store.clone()));
+        let repair_task = tokio::spawn(wss.clone().repair_worker(store.clone()));
         let flag = connected.clone();
         let task = tokio::spawn(async move {
             let mut delay = Duration::from_secs(1);
@@ -93,6 +96,7 @@ impl Listener {
             connected,
             task,
             stats_task,
+            repair_task,
             wss,
         }
     }
@@ -156,15 +160,20 @@ async fn listen(
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid push origin"))?;
-    let offered = scheme == "wss"
-        && super::local(store.clone(), |s| {
-            Ok(matches!(
-                s.direct_settings()?.direct,
-                crate::config::Direct::Auto
-            ))
-        })
-        .await
-        .unwrap_or(false);
+    let settings = super::local(store.clone(), |s| {
+        s.require_node_delivery()?;
+        s.configured_transport()
+    })
+    .await
+    .ok();
+    let peer_data = settings
+        .as_ref()
+        .is_some_and(|s| matches!(s.direct, crate::config::Direct::Auto));
+    // Mailbox-only peers can repair a rolled-back pair over the cloud watch.
+    // Their application traffic continues through the ordered mailboxes.
+    let secure = scheme == "wss"
+        || (crate::entitlements::FIXTURE_AUTHORITY && url.host_str() == Some("127.0.0.1"));
+    let offered = secure && (peer_data || (settings.is_some() && relay.service()));
     let (mut socket, negotiated, passive) =
         handshake::connect(relay, url.as_str(), offered, take_over, revision).await?;
     let mut peer: Option<wss::Connection> = None;
@@ -222,7 +231,7 @@ async fn listen(
                                 ready = true;
                                 version = notice.version;
                                 if version == 2 && negotiated {
-                                    peer = Some(wss::Connection::open(route));
+                                    peer = Some(wss::Connection::open(route, peer_data));
                                 }
                                 hints.set_passive(passive && version == 2);
                                 hints.subscription_changed.notify_one();

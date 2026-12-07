@@ -43,6 +43,7 @@ struct Observation {
 pub(crate) struct Health {
     pub(crate) connected: Arc<AtomicBool>,
     pub(crate) stats: Arc<StatsWatch>,
+    pub(crate) link_repair: Arc<tokio::sync::Notify>,
     pub(crate) verify_watch: tokio::sync::Notify,
     pub(crate) configuration_contact: tokio::sync::Notify,
     pass: Mutex<Pass>,

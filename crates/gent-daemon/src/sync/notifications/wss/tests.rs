@@ -6,7 +6,7 @@ use gent_protocol::transport_batch::Batch;
 #[tokio::test]
 async fn cooldown_is_bounded_per_peer_and_scoped_to_the_connection() {
     let wss = Wss::default();
-    let first = Connection::open(&wss);
+    let first = Connection::open(&wss, true);
     let old = wss.channel.lock().unwrap().clone().unwrap();
     let now = tokio::time::Instant::now();
     for id in 1..=MAX_PEERS as u128 + 1 {
@@ -17,7 +17,7 @@ async fn cooldown_is_bounded_per_peer_and_scoped_to_the_connection() {
     assert!(!old.available(peer, now));
     assert!(old.available(Uuid::from_u128(1000), now));
     drop(first);
-    let _next = Connection::open(&wss);
+    let _next = Connection::open(&wss, true);
     assert!(
         wss.channel
             .lock()
@@ -77,12 +77,24 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
     };
     let baseline = confirmed();
     let tx = Wss::default();
-    let mut rx = Connection::open(&Wss::default());
-    let mut socket = Connection::open(&tx);
+    let mut rx = Connection::open(&Wss::default(), true);
+    let mut socket = Connection::open(&tx, true);
     let delivery = attempt(&tx, sender, &stream);
     let push = socket.next_send().await.unwrap();
     let frame = Frame::decode(&push).unwrap();
     assert_eq!((frame.kind, frame.peer), (Kind::Push, b));
+    // A mailbox-only recipient can negotiate repair while declining data
+    // from an older sender that tries ordinary delivery on the same watch.
+    let mailbox_route = Wss::default();
+    let mut mailbox = Connection::open(&mailbox_route, false);
+    mailbox.received(&rewrite(&push, a), receiver).unwrap();
+    let declined = mailbox.next_send().await.unwrap();
+    let declined = Frame::decode(&declined).unwrap();
+    assert_eq!((declined.kind, declined.id), (Kind::Unavailable, frame.id));
+    assert_eq!(*mailbox_route.stats.routes.borrow(), 0);
+    drop(mailbox);
+    assert_eq!(baseline, confirmed());
+
     rx.received(&rewrite(&push, a), receiver).unwrap();
     let lost = rx.next_send().await.unwrap();
     assert_eq!(Frame::decode(&lost).unwrap().kind, Kind::Receipt);
@@ -96,7 +108,7 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
 
     // Recipient is unavailable on reconnect. New work for this peer skips
     // WSS immediately, and mailbox storage still needs the original ciphertext.
-    let mut socket = Connection::open(&tx);
+    let mut socket = Connection::open(&tx, true);
     let retry = attempt(&tx, sender, &stream);
     let again = socket.next_send().await.unwrap();
     let again = Frame::decode(&again).unwrap();
@@ -139,6 +151,7 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
             serde_json::to_vec(&serde_json::json!({"next":next, "checkpoint":null})).unwrap(),
         ),
         (204, vec![]),
+        (204, vec![]),
         (
             200,
             serde_json::to_vec(
@@ -162,7 +175,10 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
         Some(last)
     );
     let requests = requests.await.unwrap();
-    assert_eq!(Batch::decode(&requests[2].1).unwrap().packets(), canonical);
+    assert!(requests[1].0.contains("/checkpoint "));
+    assert_eq!(requests[1].1, baseline.encode().unwrap());
+    assert!(requests[2].0.contains("/retire "));
+    assert_eq!(Batch::decode(&requests[3].1).unwrap().packets(), canonical);
     assert_eq!(baseline, confirmed());
     assert_eq!(sender_observation()["last"]["evidence"], "mailbox_upload");
     assert_eq!(sender_observation()["last"]["sequence"], last);
@@ -170,7 +186,7 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
 
     // Deliver the retained batch again on a fresh watch. A receipt with the
     // right correlation from a third peer cannot complete the request.
-    let mut socket = Connection::open(&tx);
+    let mut socket = Connection::open(&tx, true);
     let streams = std::slice::from_ref(&stream);
     let work = sender.lock().unwrap().sync_pending_groups(streams).unwrap();
     assert!(!work.ready.contains(group));

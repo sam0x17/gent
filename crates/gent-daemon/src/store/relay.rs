@@ -243,7 +243,8 @@ impl StoreSession<'_> {
 
     fn relay_head(&self, target: &str) -> Result<Option<Message>> {
         loop {
-            let id: Option<String> = self.db.query_row("SELECT id FROM relay_turns WHERE target=?1 AND final_message IS NULL AND closed_reason IS NULL ORDER BY rowid LIMIT 1",
+            let id: Option<String> = self.db.query_row("SELECT id FROM relay_turns WHERE target=?1 AND final_message IS NULL AND closed_reason IS NULL
+                AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=relay_turns.id) ORDER BY rowid LIMIT 1",
                 [target], |r| r.get(0)).optional()?;
             let Some(id) = id else {
                 return Ok(None);
@@ -436,6 +437,8 @@ impl StoreSession<'_> {
             "blocked"
         } else if finished.is_some() {
             "completed"
+        } else if network::restore::uncertain(self.db, id)? {
+            "indeterminate"
         } else {
             "pending"
         };

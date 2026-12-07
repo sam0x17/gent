@@ -188,10 +188,11 @@ impl StoreSession<'_> {
             .transpose()?;
         let mut statement = self.db.prepare(
             "WITH eligible AS NOT MATERIALIZED (
-                SELECT m.* FROM messages m WHERE ?5 IS NULL OR EXISTS(
+                SELECT m.* FROM messages m WHERE NOT EXISTS(
+                    SELECT 1 FROM restore_uncertain_messages WHERE message=m.id) AND (?5 IS NULL OR EXISTS(
                     SELECT 1 FROM agents sender JOIN json_each(?5) f ON f.key=sender.node_id
                     LEFT JOIN message_admissions stamp ON stamp.message=m.id
-                    WHERE sender.id=m.sender AND COALESCE(stamp.revision,0)>=MAX(?6,f.value)))
+                    WHERE sender.id=m.sender AND COALESCE(stamp.revision,0)>=MAX(?6,f.value))))
              SELECT a.id,a.credential_hash,
                 EXISTS(SELECT 1 FROM eligible m WHERE m.recipient=a.id AND m.acknowledged=0
                     AND json_extract(m.payload,'$.expires_at')>?2
@@ -285,6 +286,7 @@ impl StoreSession<'_> {
         let mut statement = self.db.prepare(
             "SELECT m.payload FROM messages m
             WHERE m.recipient=?1 AND m.acknowledged=0
+            AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=m.id)
             AND NOT EXISTS(SELECT 1 FROM wake_dispatches w WHERE w.message_id=m.id)
             AND NOT EXISTS(SELECT 1 FROM direct_file_quiet_checkins q WHERE q.notice_id=m.id AND q.quiet_at<=?2)
             ORDER BY m.rowid",
@@ -416,11 +418,12 @@ impl StoreSession<'_> {
 
     pub(super) fn inbox_delivery(&self, agent: &str) -> Result<Value> {
         let (waiting, submitted, uncertain): (u64, u64, u64) = self.db.query_row(
-            "SELECT COUNT(CASE WHEN w.message_id IS NULL THEN 1 END),
-                COUNT(CASE WHEN json_extract(w.payload,'$.state')='submitted'
+            "SELECT COUNT(CASE WHEN u.message IS NULL AND w.message_id IS NULL THEN 1 END),
+                COUNT(CASE WHEN u.message IS NULL AND json_extract(w.payload,'$.state')='submitted'
                     AND json_extract(w.payload,'$.inbox_seen_at') IS NULL THEN 1 END),
-                COUNT(CASE WHEN json_extract(w.payload,'$.state')='uncertain' THEN 1 END)
+                COUNT(CASE WHEN u.message IS NOT NULL OR json_extract(w.payload,'$.state')='uncertain' THEN 1 END)
              FROM messages m LEFT JOIN wake_dispatches w ON w.message_id=m.id
+             LEFT JOIN restore_uncertain_messages u ON u.message=m.id
              WHERE m.recipient=?1 AND m.acknowledged=0 AND json_extract(m.payload,'$.expires_at')>?2",
             params![agent, self.timestamp], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
         let latest: Option<String> = self.db.query_row(

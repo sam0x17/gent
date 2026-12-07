@@ -57,6 +57,7 @@ pub(super) async fn run(
     if entry.outgoing {
         let mut remote = relay.state(&group).await?;
         let received = remote.receipt.take();
+        let published = received.as_ref().map(Receipt::sequence);
         let relay_next = remote.next;
         let g = group.clone();
         let (confirmed, first) = local(store.clone(), move |store| {
@@ -79,6 +80,9 @@ pub(super) async fn run(
         })
         .await?;
         if let Some(receipt) = confirmed {
+            if !entry.configuration {
+                state.restore_witness(&relay, &receipt, published).await?;
+            }
             // Only verified receiver evidence permits retirement. Restore it
             // before preparing packets so full queues can recover.
             let restore = remote.restore_floor(&receipt);
@@ -95,6 +99,18 @@ pub(super) async fn run(
         )
         .await;
     } else {
+        let initial = if !entry.configuration && state.publication_unknown() {
+            Some(relay.state(&group).await?)
+        } else {
+            None
+        };
+        if let Some(witness) = initial.as_ref().and_then(|r| r.receipt.clone()) {
+            let g = group.clone();
+            local(store.clone(), move |s| {
+                s.check_historical_reader_receipt(&g, &witness)
+            })
+            .await?;
+        }
         let g = group.clone();
         let (mut next, receipt) = local(store.clone(), move |store| {
             let next = if entry.configuration {
@@ -118,8 +134,37 @@ pub(super) async fn run(
                 // Bulk sweeps skip current streams before reaching this path.
                 // A legacy relay or a single idle stream still needs to detect
                 // loss of just the checkpoint, with no new packets or hints.
-                if was_published && relay.checkpoint(&group).await?.as_ref() != Some(&receipt) {
-                    state.publish(&relay, &receipt, false, true).await?;
+                if !entry.configuration || was_published {
+                    let (saved, relay_next) = if entry.configuration {
+                        (relay.checkpoint(&group).await?, next)
+                    } else {
+                        let remote = match initial {
+                            Some(remote) => remote,
+                            None => relay.state(&group).await?,
+                        };
+                        (remote.receipt, remote.next)
+                    };
+                    if saved.as_ref() != Some(&receipt) {
+                        if !entry.configuration
+                            && let Some(witness) = saved
+                        {
+                            let g = group.clone();
+                            local(store.clone(), move |s| {
+                                s.check_historical_reader_receipt(&g, &witness)
+                            })
+                            .await?;
+                        }
+                        if was_published {
+                            state.publish(&relay, &receipt, false, true).await?;
+                        }
+                    }
+                    // A passive reader can otherwise sleep indefinitely after
+                    // publishing its old head. A missing prefix schedules a
+                    // bounded retry; only a signed receipt can fence the link.
+                    ensure!(
+                        relay_next <= next,
+                        "mailbox prefix unavailable; waiting for signed reader checkpoint"
+                    );
                 }
             }
             for packet in packets {

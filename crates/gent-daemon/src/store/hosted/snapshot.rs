@@ -35,6 +35,7 @@ const TABLES: &[(&str, &str)] = &[
     ("file_imports", "agent IN wa"),
     ("message_file_proofs", "message IN wm"),
     ("network_rejections", "message IN wm"),
+    ("restore_uncertain_messages", "message IN wm"),
     ("agent_activity", "agent IN wp"),
     ("chat_message_dates", "agent IN wa"),
     ("recovered_sources", "target IN wa"),
@@ -208,6 +209,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
         if matches!(
             table,
             "dashboards"
+                | "restore_uncertain_messages"
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
@@ -228,6 +230,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
         if matches!(
             table,
             "dashboards"
+                | "restore_uncertain_messages"
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"
@@ -356,6 +359,7 @@ pub(in crate::store) fn restore(
         if matches!(
             table,
             "dashboards"
+                | "restore_uncertain_messages"
                 | "dashboard_times"
                 | "dashboard_publications"
                 | "dashboard_grants"

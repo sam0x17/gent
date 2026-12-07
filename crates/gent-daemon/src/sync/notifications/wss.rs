@@ -1,5 +1,7 @@
 //! Every request is scoped to one negotiated watch. Losing that watch drops
 //! its queued sends and receipt waiters. The durable MLS outbox owns retries.
+mod repair;
+
 use crate::sync::{
     SharedStore, Stream, direct::session, health::Health, local, transfer::Prepared,
 };
@@ -63,6 +65,7 @@ struct StatsRequest {
 }
 
 struct Route {
+    peer_data: bool,
     channel: mpsc::Sender<Request>,
     stats: mpsc::Sender<StatsRequest>,
     failed: Mutex<BTreeMap<Uuid, tokio::time::Instant>>,
@@ -90,13 +93,15 @@ impl Route {
 pub(in crate::sync) struct Wss {
     channel: Arc<Mutex<Option<Arc<Route>>>>,
     pub(super) metrics: Arc<Metrics>,
+    repair: Arc<tokio::sync::Notify>,
     stats: Arc<crate::sync::health::StatsWatch>,
 }
 
 impl Wss {
-    pub(super) fn new(stats: Arc<crate::sync::health::StatsWatch>) -> Self {
+    pub(super) fn new(health: &Health) -> Self {
         Self {
-            stats,
+            stats: health.stats.clone(),
+            repair: health.link_repair.clone(),
             ..Default::default()
         }
     }
@@ -114,7 +119,7 @@ impl Wss {
                     .lock()
                     .expect("peer watch lock poisoned")
                     .clone();
-                let Some(route) = route else {
+                let Some(route) = route.filter(|r| r.peer_data) else {
                     break;
                 };
                 let Ok(Some(sent)) = local(store.clone(), |s| s.next_stats_send()).await else {
@@ -188,7 +193,7 @@ impl Wss {
         })
         .await
         .ok()?;
-        if !route.available(peer, tokio::time::Instant::now()) {
+        if !route.peer_data || !route.available(peer, tokio::time::Instant::now()) {
             return None;
         }
         let channel = route.channel.clone();
@@ -270,19 +275,25 @@ pub(super) struct Connection {
     outgoing_stats: bool,
     receivers: JoinSet<Reply>,
     stats_receivers: JoinSet<Reply>,
+    repair_receivers: JoinSet<Reply>,
+    peer_data: bool,
 }
 
 impl Connection {
-    pub(super) fn open(route: &Wss) -> Self {
+    pub(super) fn open(route: &Wss, peer_data: bool) -> Self {
         let (tx, incoming) = mpsc::channel(CONCURRENT);
         let (stats, stats_incoming) = mpsc::channel(1);
         *route.channel.lock().expect("peer watch lock poisoned") = Some(Arc::new(Route {
+            peer_data,
             channel: tx,
             stats,
             failed: Mutex::default(),
         }));
-        route.stats.routes.send_modify(|n| *n += 1);
-        route.stats.tick.notify_one();
+        route.repair.notify_one();
+        if peer_data {
+            route.stats.routes.send_modify(|n| *n += 1);
+            route.stats.tick.notify_one();
+        }
         Self {
             route: route.clone(),
             incoming,
@@ -291,6 +302,8 @@ impl Connection {
             outgoing_stats: false,
             receivers: JoinSet::new(),
             stats_receivers: JoinSet::new(),
+            repair_receivers: JoinSet::new(),
+            peer_data,
         }
     }
 
@@ -308,6 +321,10 @@ impl Connection {
                 reply = self.stats_receivers.join_next(), if !self.stats_receivers.is_empty() => {
                     self.outgoing_stats = true;
                     return reply.context("stats receiver stopped")??.encode();
+                }
+                reply = self.repair_receivers.join_next(), if !self.repair_receivers.is_empty() => {
+                    self.outgoing_stats = false;
+                    return reply.context("repair receiver stopped")??.encode();
                 }
                 request = self.incoming.recv() => {
                     let request = request.context("peer watch closed")?;
@@ -379,7 +396,33 @@ impl Connection {
                 let store = store.clone();
                 let peer = frame.peer;
                 let id = frame.id;
-                if frame.payload.starts_with(crate::encrypted::stats::MAGIC) {
+                if frame.payload.starts_with(crate::store::link_repair::MAGIC) {
+                    if self.repair_receivers.is_empty()
+                        && frame.payload.len() <= crate::store::link_repair::MAX_WIRE_BYTES
+                    {
+                        let payload = frame.payload.to_vec();
+                        self.repair_receivers.spawn(async move {
+                            let receipt = local(store, move |s| {
+                                s.accept_repair_request(&peer.to_string(), &payload)
+                            })
+                            .await
+                            .ok();
+                            Reply { peer, id, receipt }
+                        });
+                    }
+                } else if !self.peer_data {
+                    // A peer with an older watch can try an ordinary push. Reply
+                    // promptly so its sender falls back to the regular mailbox.
+                    if self.receivers.len() < CONCURRENT {
+                        self.receivers.spawn(async move {
+                            Reply {
+                                peer,
+                                id,
+                                receipt: None,
+                            }
+                        });
+                    }
+                } else if frame.payload.starts_with(crate::encrypted::stats::MAGIC) {
                     // An optional or oversized push cannot consume messaging's
                     // receiver slots or tear down the shared watch.
                     if !self.stats_receivers.is_empty()
@@ -451,7 +494,9 @@ impl Drop for Connection {
             .lock()
             .expect("peer watch lock poisoned")
             .take();
-        self.route.stats.routes.send_modify(|n| *n -= 1);
+        if self.peer_data {
+            self.route.stats.routes.send_modify(|n| *n -= 1);
+        }
     }
 }
 

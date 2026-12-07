@@ -14,6 +14,20 @@ pub(crate) fn next(db: &Connection, group: &[u8]) -> Result<u64> {
         .unwrap_or(0))
 }
 
+#[derive(Debug)]
+pub(crate) struct ReceiptAhead {
+    pub(crate) head: u64,
+    pub(crate) digest: Digest,
+}
+
+impl std::fmt::Display for ReceiptAhead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("receipt is ahead of local stream")
+    }
+}
+
+impl std::error::Error for ReceiptAhead {}
+
 fn mode(db: &Connection, group: &[u8]) -> Result<Purpose> {
     match stream(db, group)?
         .context("unknown stream")?
@@ -132,7 +146,9 @@ impl OrderedEndpoint<'_> {
         self.inner.transact_mode(now, purpose == Purpose::Configuration, |session| {
             let (saved, key) = authorized_reader(session, receipt.group(), purpose, reader)?;
             receipt.verify(&key)?;
-            ensure!(receipt.sequence() <= saved.head, "receipt is ahead of local stream");
+            if receipt.sequence() > saved.head {
+                return Err(ReceiptAhead { head: saved.head, digest: saved.digest }.into());
+            }
             if let Some(previous) = SavedReceipt::load(session.db, receipt.group())? {
                 ensure!(previous.reader == reader && previous.key == key, "receipt reader pin changed");
                 if receipt.sequence() < previous.sequence {

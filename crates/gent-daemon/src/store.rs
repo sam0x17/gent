@@ -45,6 +45,7 @@ pub(crate) mod handoff;
 mod history;
 pub(crate) mod hosted;
 pub mod invitations;
+pub(crate) mod link_repair;
 mod mesh;
 mod network;
 pub mod node_invites;
@@ -56,6 +57,7 @@ mod recovered;
 mod relay;
 pub(crate) mod removals;
 mod requests;
+pub mod rollback;
 mod secret_handoff;
 #[cfg(test)]
 mod storage_tests;
@@ -179,6 +181,8 @@ impl Store {
             next_sequence INTEGER NOT NULL CHECK(next_sequence >= 0)
           );")?;
         network::schema(&db)?;
+        rollback::schema(&db)?;
+        link_repair::schema(&db)?;
         suspension::schema(&db)?;
         configuration::schema(&db)?;
         peer_configuration::schema(&db)?;
@@ -857,9 +861,15 @@ impl Store {
                 receipt.group() == group,
                 "checkpoint belongs to another stream"
             );
-            return endpoint
-                .confirm_and_get(receipt, &reader, now() as u64)
-                .map(|(receipt, advanced)| (Some(receipt), advanced));
+            let confirmed = endpoint.confirm_and_get(receipt, &reader, now() as u64);
+            if !configuration
+                && let Err(error) = &confirmed
+                && let Some(ahead) =
+                    error.downcast_ref::<encrypted::ordered::confirmation::ReceiptAhead>()
+            {
+                self.record_data_link_rollback(&reader, true, ahead.head, ahead.digest, receipt)?;
+            }
+            return confirmed.map(|(receipt, advanced)| (Some(receipt), advanced));
         }
         Ok((endpoint.confirmed_receipt(group, now() as u64)?, false))
     }
@@ -1771,7 +1781,8 @@ impl StoreSession<'_> {
             }
             AgentOp::Inbox | AgentOp::InboxWithHints => {
                 let with_hints = matches!(action, AgentOp::InboxWithHints);
-                let mut statement=self.db.prepare("SELECT payload,acknowledged FROM messages WHERE recipient=?1 AND acknowledged=0 ORDER BY rowid")?;
+                let mut statement=self.db.prepare("SELECT payload,acknowledged FROM messages m WHERE recipient=?1 AND acknowledged=0
+                    AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=m.id) ORDER BY rowid")?;
                 let rows = statement.query_map([&who.id], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
                 })?;
@@ -1809,7 +1820,7 @@ impl StoreSession<'_> {
                 );
                 let state = if message.expires_at <= self.timestamp {
                     "expired"
-                } else if !self.deliverable(&message)?
+                } else if !self.message_authorized(&message)?
                     || self.db.query_row(
                         "SELECT EXISTS(SELECT 1 FROM network_rejections WHERE message=?1)",
                         [&message.id],
@@ -1819,12 +1830,16 @@ impl StoreSession<'_> {
                     "revoked"
                 } else if message.acknowledged {
                     "delivered"
+                } else if network::restore::uncertain(self.db, &message.id)? {
+                    "indeterminate"
                 } else {
                     "queued"
                 };
                 let mut value = json!({"message_id":message.id,"state":state,"recipient_acknowledged":message.acknowledged});
                 if state == "queued" {
                     value["detail"] = "Gent accepted the message and is awaiting the recipient acknowledgment. The recipient may already have read it. Keep the original message ID.".into();
+                } else if state == "indeterminate" {
+                    value["detail"] = "This copy has no recipient acknowledgment for the message. The recipient may have acted before link recovery. Check the outcome using the original message ID before requesting new work.".into();
                 }
                 Ok(value)
             }
@@ -1871,6 +1886,11 @@ impl StoreSession<'_> {
         Ok(message)
     }
     fn deliverable(&self, message: &Message) -> Result<bool> {
+        Ok(!network::restore::uncertain(self.db, &message.id)?
+            && self.message_authorized(message)?)
+    }
+
+    fn message_authorized(&self, message: &Message) -> Result<bool> {
         if !self.web_message_ready(message)? {
             return Ok(false);
         }
@@ -1970,6 +1990,10 @@ impl StoreSession<'_> {
         let message_id = crate::messages::message_id(&sender.id, request_id)?;
         let timestamp = self.timestamp;
         let (exchange_id, created_at, expires_at) = if let Some(parent) = parent {
+            ensure!(
+                !network::restore::uncertain(self.db, &parent.id)?,
+                "parent message outcome is indeterminate after link recovery"
+            );
             ensure!(
                 !self.is_checkin(&parent.id)?,
                 "file transfer check-ins do not accept replies"

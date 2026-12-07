@@ -11,12 +11,13 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
 }
 
 fn current_outgoing_group(
+    db: &Connection,
     state: &VerifiedState,
     me: &str,
     peer: &str,
     group: &[u8],
 ) -> Result<bool> {
-    let link = signal_link(state, me, peer)?;
+    let link = signal_link(db, state, me, peer)?;
     Ok([b"offer".as_slice(), b"welcome"]
         .into_iter()
         .any(|step| signal_id(link, me, peer, step).as_bytes() == group))
@@ -25,7 +26,7 @@ fn current_outgoing_group(
 impl StoreSession<'_> {
     pub(super) fn queue_direct_mesh(&self, envelope: MeshEnvelope) -> Result<()> {
         ensure!(
-            envelope.origin == self.identity.node.id() && envelope.current(&self.state)?,
+            envelope.origin == self.identity.node.id() && envelope.current(self.db, &self.state)?,
             "invalid local mesh origin"
         );
         envelope.validate_size()?;
@@ -80,7 +81,7 @@ impl Store {
         peer: &str,
     ) -> Result<bool> {
         let me = self.local_node_id();
-        let link = signal_link(state, me, peer)?;
+        let link = signal_link(&self.db, state, me, peer)?;
         let offer = signal_id(link, me, peer, b"offer");
         let (current, earlier, linked): (bool, bool, bool) = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM mesh_direct_outbox WHERE id=?1),
@@ -91,13 +92,15 @@ impl Store {
         )?;
         // Pre-migration pairing links have no direct handshake. A link installed
         // on this side alone can still owe the other peer a fresh Welcome.
-        Ok(current || (linked && (!earlier || self.mesh_link_confirmed(peer)?)))
+        Ok(current
+            || (linked
+                && !cutover::pending(&self.db, peer)?
+                && (!earlier || self.mesh_link_confirmed(peer)?)))
     }
 
     pub(crate) fn direct_mesh_outgoing(&self) -> Result<Vec<Packet>> {
         let state = self.identity.state(&self.db)?;
-        if state.state().peer.is_none()
-            || !state.may_exchange_data(self.local_node_id())
+        if !state.may_exchange_data(self.local_node_id())
             || state.require_fresh(now() as u64).is_err()
         {
             return Ok(vec![]);
@@ -113,8 +116,10 @@ impl Store {
                 )?;
                 continue;
             }
-            if state.transport_host(&peer).is_ok_and(|host| host == peer)
-                && current_outgoing_group(&state, self.local_node_id(), &peer, &id)?
+            let scope = cutover::scope(&self.db, &state, self.local_node_id(), &peer)?;
+            if scope.direct(&state)
+                && state.transport_host(&peer).is_ok_and(|host| host == peer)
+                && current_outgoing_group(&self.db, &state, self.local_node_id(), &peer, &id)?
                 && !self.mesh_link_confirmed(&peer)?
             {
                 packets.push(Packet::decode(&bytes)?);
@@ -139,7 +144,9 @@ impl Store {
         let group: Option<Vec<u8>> = self
             .db
             .query_row(
-                "SELECT outgoing FROM network_links WHERE peer=?1",
+                "SELECT outgoing FROM network_links WHERE peer=?1
+                 AND NOT EXISTS (SELECT 1 FROM current_data_link_incidents WHERE peer=?1)
+                 AND NOT EXISTS (SELECT 1 FROM pending_mesh_repairs WHERE peer=?1)",
                 [peer],
                 |r| r.get(0),
             )
@@ -165,7 +172,13 @@ impl Store {
             .get(&peer)
             .context("mesh peer no longer enrolled")?;
         ensure!(
-            current_outgoing_group(&state, self.local_node_id(), &peer, receipt.group())?,
+            current_outgoing_group(
+                &self.db,
+                &state,
+                self.local_node_id(),
+                &peer,
+                receipt.group()
+            )?,
             "obsolete mesh receipt"
         );
         receipt.verify(&member.signing_key)?;
@@ -190,8 +203,7 @@ impl Store {
 
     pub(crate) fn direct_mesh_incoming(&self) -> Result<Vec<(String, Vec<u8>)>> {
         let state = self.identity.state(&self.db)?;
-        if state.state().peer.is_none()
-            || !state.may_exchange_data(self.local_node_id())
+        if !state.may_exchange_data(self.local_node_id())
             || state.require_fresh(now() as u64).is_err()
         {
             return Ok(vec![]);
@@ -202,8 +214,12 @@ impl Store {
                 && state.may_exchange_data(p)
                 && state.transport_host(p).is_ok_and(|host| host == p.as_str())
         }) {
+            let scope = cutover::scope(&self.db, &state, self.local_node_id(), origin)?;
+            if !scope.direct(&state) {
+                continue;
+            }
             let me = self.local_node_id();
-            let link = signal_link(&state, origin, me)?;
+            let link = signal_link(&self.db, &state, origin, me)?;
             let linked: bool = self.db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM network_links WHERE peer=?1)",
                 [origin],
@@ -236,7 +252,10 @@ impl Store {
                         |r| r.get(0),
                     )
                     .optional()?;
-                if published == Some(false) || (published.is_none() && (!linked || continuing)) {
+                if published == Some(false)
+                    || (published.is_none()
+                        && (!linked || continuing || cutover::pending(&self.db, origin)?))
+                {
                     groups.push((last.unwrap_or(0), origin.clone(), id.as_bytes().to_vec()));
                 }
             }
@@ -283,16 +302,32 @@ impl Store {
             state.may_exchange_data(peer) && state.may_exchange_data(self.local_node_id()),
             "mesh participant is suspended"
         );
+        let scope = cutover::scope(&tx, &state, self.local_node_id(), peer)?;
+        ensure!(
+            scope.direct(&state),
+            "direct mesh has no agreed repair generation"
+        );
         let body = crypto::open(&self.identity.node, &member.signing_key, packet)?;
         let envelope: MeshEnvelope = serde_json::from_slice(&body)?;
         envelope.validate_size()?;
         ensure!(
             envelope.origin == peer
                 && envelope.target == self.identity.node.id()
-                && envelope.current(&state)?
+                && envelope.current(&tx, &state)?
                 && envelope.id().as_bytes() == packet.group(),
             "direct mesh scope mismatch"
         );
+        if let MeshSignal::Welcome { packet } = &envelope.signal
+            && matches!(scope, cutover::Scope::Selected(_))
+        {
+            let setup = cutover::setup_link(&tx, &state, self.local_node_id(), peer)?;
+            cutover::verify_welcome(
+                &tx,
+                setup,
+                self.local_node_id(),
+                &Packet::decode(&STANDARD.decode(packet)?)?,
+            )?;
+        }
         storage::admit(&tx, &envelope)?;
         let receipt =
             self.identity
