@@ -2,12 +2,13 @@ use super::*;
 use gent_crypto::{Digest, stream::Receipt};
 
 fn snapshot(pair: &Pair, index: usize) -> Result<()> {
-    let home = pair.homes[index].path();
+    let backup = pair.homes[index].path().join("backup");
+    config::write_private(&backup, &[])?;
     pair.stores[index]
         .db
-        .execute("VACUUM INTO ?1", [home.join("backup").to_str().unwrap()])?;
+        .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])?;
     // Exercise opening a backup that predates repair state, including schema creation.
-    Connection::open(home.join("backup"))?.execute_batch(
+    Connection::open(backup)?.execute_batch(
         "DROP TRIGGER link_repair_installed;
          DROP VIEW pending_mesh_repairs;
          DROP TABLE data_link_repairs;
@@ -16,6 +17,8 @@ fn snapshot(pair: &Pair, index: usize) -> Result<()> {
          DROP TABLE link_repair_schedule;
          DROP VIEW current_data_link_incidents;
          DROP TABLE data_link_incidents;
+         DROP VIEW restore_fenced_wake_turns;
+         DROP TABLE restore_fenced_wakes;
          DROP TABLE restore_application_fences;
          DROP TABLE restore_uncertain_messages;",
     )?;
