@@ -50,6 +50,20 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
             [],
         )?;
     }
+    if !tx
+        .prepare("SELECT 1 FROM pragma_table_info('dashboard_sent') WHERE name='repair_group'")?
+        .exists([])?
+    {
+        // Older send cursors predate link repair. Only peers already on a
+        // committed successor may have lost a board covered by such a cursor.
+        tx.execute_batch(
+            "ALTER TABLE dashboard_sent ADD COLUMN repair_group BLOB;
+             INSERT OR IGNORE INTO presence_requests(peer)
+             SELECT l.peer FROM network_links l JOIN link_repair_ancestry a
+               ON a.peer=l.peer AND a.successor_out=l.outgoing AND a.successor_in=l.incoming
+             WHERE EXISTS(SELECT 1 FROM dashboard_sent s WHERE s.peer=l.peer);",
+        )?;
+    }
     if first_dashboard_schema {
         // Established pre-V9 links can be completely idle when this receiver
         // upgrades. Discover their capabilities once, even with no local board.
@@ -328,17 +342,36 @@ impl StoreSession<'_> {
             .collect();
         let version = self.wire_version(peer)?;
         let send_publications = version >= crate::messages::wire::PUBLICATION_VERSION;
-        let mut query=self.db.prepare("SELECT d.agent,d.revision,d.body,
-            EXISTS(SELECT 1 FROM network_events e WHERE e.id=s.event) AS pending, p.html, t.updated_at FROM dashboards d
-            LEFT JOIN dashboard_times t ON t.agent=d.agent AND t.revision=d.revision
-            LEFT JOIN dashboard_publications p ON ?4 AND p.agent=d.agent AND p.revision=d.revision
-            JOIN agents a ON a.id=d.agent LEFT JOIN dashboard_sent s ON s.peer=?1 AND s.agent=d.agent
-            WHERE a.node_id IN (SELECT value FROM json_each(?2)) AND a.revoked=0
-            AND (s.peer_key IS NOT ?3 OR d.revision>s.revision OR p.html IS NOT NULL AND s.publication=0)
-            ORDER BY pending,d.agent LIMIT 9")?;
+        // NULL retains the original watermark semantics on ordinary links.
+        // A completed cutover has a fresh, authenticated pair of MLS groups.
+        let repair_group: Option<Vec<u8>> = self.db.query_row(
+            "SELECT a.successor_out FROM network_links l LEFT JOIN link_repair_ancestry a
+               ON a.peer=l.peer AND a.successor_out=l.outgoing AND a.successor_in=l.incoming
+             WHERE l.peer=?1 AND l.peer_key=?2",
+            params![peer, key],
+            |r| r.get(0),
+        )?;
+        let mut query = self.db.prepare(
+            "SELECT d.agent,d.revision,d.body,e.id IS NOT NULL AS pending,p.html,t.updated_at,
+                CASE WHEN ?5 IS NOT NULL AND s.repair_group IS NOT ?5 AND s.peer_key=?3
+                       AND e.peer=?1 AND e.cancelled=0 THEN e.body END
+             FROM dashboards d LEFT JOIN dashboard_times t ON t.agent=d.agent AND t.revision=d.revision
+             LEFT JOIN dashboard_publications p ON ?4 AND p.agent=d.agent AND p.revision=d.revision
+             JOIN agents a ON a.id=d.agent LEFT JOIN dashboard_sent s ON s.peer=?1 AND s.agent=d.agent
+             LEFT JOIN network_events e ON e.id=s.event
+             WHERE a.node_id IN (SELECT value FROM json_each(?2)) AND a.revoked=0
+               AND (s.peer_key IS NOT ?3 OR s.repair_group IS NOT ?5 OR d.revision>s.revision OR p.html IS NOT NULL AND s.publication=0)
+             ORDER BY pending,d.agent LIMIT 9",
+        )?;
         let records = query
             .query_map(
-                params![peer, serde_json::to_string(&local)?, key, send_publications],
+                params![
+                    peer,
+                    serde_json::to_string(&local)?,
+                    key,
+                    send_publications,
+                    repair_group
+                ],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
@@ -347,16 +380,32 @@ impl StoreSession<'_> {
                         r.get::<_, bool>(3)?,
                         r.get::<_, Option<String>>(4)?,
                         r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, Option<Vec<u8>>>(6)?,
                     ))
                 },
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        for (index, (id, revision, body, pending, html, updated_at)) in
+        let mut deferred = false;
+        for (index, (id, revision, body, pending, html, updated_at, waiting_record)) in
             records.into_iter().enumerate()
         {
-            if index == 8 || pending {
-                self.defer_dashboard_sync(peer)?;
+            if index == 8 {
+                deferred = true;
                 break;
+            }
+            if pending {
+                // The first fence already retired the old queue. A still-valid
+                // event keeps its ID, progress and hosted durability gates.
+                if let Some(bytes) = waiting_record
+                    && self.queued_record_allowed(peer, &bytes)?
+                {
+                    self.db.execute(
+                        "UPDATE dashboard_sent SET repair_group=?3 WHERE peer=?1 AND agent=?2",
+                        params![peer, id, repair_group],
+                    )?;
+                }
+                deferred = true;
+                continue;
             }
             let published = html.is_some();
             let event = Event::Dashboard {
@@ -379,11 +428,20 @@ impl StoreSession<'_> {
                 if !error.is::<network::retention::QueueFull>() {
                     return Err(error);
                 }
-                self.defer_dashboard_sync(peer)?;
+                deferred = true;
                 break;
             }
-            self.db.execute("INSERT INTO dashboard_sent(peer,agent,revision,event,peer_key,publication) VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(peer,agent) DO UPDATE SET revision=excluded.revision,event=excluded.event,peer_key=excluded.peer_key,publication=excluded.publication",params![peer,id,revision,event_id.to_string(),key,published])?;
+            self.db.execute(
+                "INSERT INTO dashboard_sent(peer,agent,revision,event,peer_key,publication,repair_group)
+                 VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(peer,agent) DO UPDATE SET
+                   revision=excluded.revision,event=excluded.event,peer_key=excluded.peer_key,
+                   publication=excluded.publication,repair_group=excluded.repair_group",
+                params![peer,id,revision,event_id.to_string(),key,published,repair_group],
+            )?;
             self.db.execute_batch("RELEASE dashboard_event")?;
+        }
+        if deferred {
+            self.defer_dashboard_sync(peer)?;
         }
         Ok(())
     }

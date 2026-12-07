@@ -30,6 +30,8 @@ mod mesh_repair_cutover;
 mod node_invite_tests;
 #[path = "owner_handoff_tests.rs"]
 mod owner_handoff_tests;
+#[path = "../presence/replies/tests.rs"]
+mod presence_reply_tests;
 #[path = "presence_tests.rs"]
 mod presence_tests;
 #[path = "queue_tests.rs"]

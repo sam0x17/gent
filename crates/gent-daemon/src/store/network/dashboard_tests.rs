@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "dashboard_repair_tests.rs"]
+mod repair;
+
 #[tokio::test]
 async fn dashboard_pages_include_every_publisher_once() {
     let mut pair = Pair::new().await;

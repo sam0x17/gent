@@ -52,6 +52,7 @@ async fn negotiated_peers_reply_once_and_expired_capabilities_restore_compatibil
     let before = queued(&pair);
     request(&pair, Uuid::new_v4());
     assert_eq!(queued(&pair) - before, 1);
+    drain_one_way_and_confirm(&mut pair, 0).unwrap();
     advance(&pair, 0, 91);
     let before = queued(&pair);
     request(&pair, Uuid::new_v4());
@@ -276,12 +277,14 @@ async fn late_and_replayed_replies_cannot_supply_freshness() {
     advance(&pair, 0, 31);
     deliver_one_way(&mut pair, 1).unwrap();
     assert_eq!(remote(&mut pair, 0)["last_seen"], Value::Null);
+    drain_one_way_and_confirm(&mut pair, 1).unwrap();
     assert!(pair.stores[0].presence_tick().unwrap());
     let fresh = challenge(&pair, 0);
     assert_ne!(fresh, first);
     reply(&pair, 0, first).unwrap();
     assert_eq!(challenge(&pair, 0), fresh);
     pair.pump();
+    confirm_received(&pair, 1).unwrap();
     let observed = remote(&mut pair, 0);
     assert_eq!(observed["status"], "connected");
     advance(&pair, 0, 5);
@@ -300,6 +303,7 @@ async fn late_and_replayed_replies_cannot_supply_freshness() {
     assert_eq!(remote(&mut pair, 0)["last_seen"], observed["last_seen"]);
     pair.reopen(0);
     assert_eq!(remote(&mut pair, 0)["status"], "degraded");
+    drain_one_way_and_confirm(&mut pair, 1).unwrap();
     pair.stores[0].presence_tick().unwrap();
     pair.pump();
     assert_eq!(remote(&mut pair, 0)["status"], "connected");
@@ -343,11 +347,364 @@ async fn an_offline_peer_keeps_one_probe_across_time_and_restart_then_recovers()
     }
     assert_eq!(remote(&mut pair, 0)["status"], "disconnected");
     pair.pump();
+    confirm_received(&pair, 1).unwrap();
     assert_eq!(remote(&mut pair, 0)["last_seen"], Value::Null);
     assert!(pair.stores[0].presence_tick().unwrap());
     pair.pump();
     assert_eq!(remote(&mut pair, 0)["status"], "connected");
     assert_eq!(count(&pair, 0, "node_presence"), 1);
+}
+
+#[tokio::test]
+async fn unconfirmed_probe_survives_restart_then_a_confirmed_request_allows_replacement()
+-> Result<()> {
+    for legacy in [false, true] {
+        let mut pair = Pair::new().await;
+        let group = pair.group();
+        assert!(pair.stores[0].presence_tick()?);
+        let old = challenge(&pair, 0);
+        let (event, mut body): (String, Vec<u8>) =
+            pair.stores[0]
+                .db
+                .query_row("SELECT id,body FROM network_events", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })?;
+        let event = Uuid::parse_str(&event)?;
+        // Use JSON whitespace to exercise two real ordered fragments without
+        // creating a large directory. Confirm the first before encrypting the tail.
+        body.resize(FRAGMENT_BYTES + 1, b' ');
+        pair.stores[0].db.execute(
+            "UPDATE network_events SET body=?1 WHERE id=?2",
+            params![body, event.to_string()],
+        )?;
+        deliver_one_way(&mut pair, 0)?;
+        let prefix = pair.stores[1].transport_receipt(&group, false)?;
+        pair.stores[0].transport_confirm(&group, false, Some(&prefix))?;
+        let offset: usize = pair.stores[0].db.query_row(
+            "SELECT offset FROM network_events WHERE id=?1",
+            [event.to_string()],
+            |r| r.get(0),
+        )?;
+        assert_eq!(offset, FRAGMENT_BYTES);
+        let legacy_id = messages::packet_id(event, offset, false);
+        if legacy {
+            // An older writer may have committed this deterministic MLS request
+            // just before its cursor update. Resume it through data_prepare.
+            let frame = Frame::Part {
+                version: 1,
+                id: event,
+                digest: Sha256::digest(&body).into(),
+                total: body.len(),
+                offset,
+                data: STANDARD.encode(&body[offset..]),
+            };
+            let store = &pair.stores[0];
+            OrderedEndpoint::open_runtime(&store.home, &store.identity.node)?.send(
+                &group,
+                legacy_id,
+                &serde_json::to_vec(&frame)?,
+                now() as u64,
+            )?;
+        }
+        pair.stores[0].data_prepare(&group)?;
+        assert_eq!(count(&pair, 0, "network_events"), 0);
+        let next = pair.stores[1].data_next(&group)?;
+        let packet = pair.stores[0].data_outgoing(&group, next)?.unwrap();
+        for _ in 0..2 {
+            advance(&pair, 0, 121);
+            advance(&pair, 1, 121);
+            pair.reopen(0);
+            assert!(!pair.stores[0].presence_tick()?);
+            assert_eq!(challenge(&pair, 0), old);
+            assert_eq!(count(&pair, 0, "network_events"), 0);
+            assert_eq!(pair.stores[0].data_outgoing(&group, next)?.unwrap(), packet);
+            assert!(pair.stores[0].data_outgoing(&group, next + 1)?.is_none());
+        }
+        // Deliver the request and return only the signed transport checkpoint.
+        // Hold the application proof on the peer until after nonce replacement.
+        pair.stores[1].data_receive(&packet)?;
+        let receipt = pair.stores[1].transport_receipt(&group, false)?;
+        assert_eq!(receipt.sequence(), packet.sequence());
+        pair.stores[0].transport_confirm(&group, false, Some(&receipt))?;
+        if legacy {
+            assert!(
+                pair.stores[0]
+                    .db
+                    .prepare("SELECT 1 FROM stream_outbox WHERE id=?1 AND sequence=?2")?
+                    .exists(params![legacy_id.to_string(), receipt.sequence()])?
+            );
+        }
+        // Other queued and unconfirmed records for this same peer must not
+        // keep the missing proof alive.
+        pair.send(vec![])?;
+        pair.stores[0].data_prepare(&group)?;
+        pair.send(vec![])?;
+        advance(&pair, 0, 31);
+        advance(&pair, 1, 31);
+        assert!(pair.stores[0].presence_tick()?);
+        let fresh = challenge(&pair, 0);
+        assert_ne!(fresh, old);
+        deliver_one_way(&mut pair, 1)?;
+        assert_eq!(challenge(&pair, 0), fresh);
+        assert_eq!(remote(&mut pair, 0)["wire_version"], 1);
+        assert_eq!(remote(&mut pair, 0)["last_seen"], Value::Null);
+        drain_one_way_and_confirm(&mut pair, 1)?;
+        assert_eq!(challenge(&pair, 0), fresh);
+        pair.pump();
+        let node = remote(&mut pair, 0);
+        assert_eq!(
+            node["wire_version"],
+            crate::messages::wire::CURRENT_CAPABILITY
+        );
+        assert_eq!(node["status"], "connected");
+    }
+    Ok(())
+}
+
+fn replacement_stream(writer: &Store, reader: &Store) -> Result<Vec<u8>> {
+    let at = now() as u64;
+    let mut rx = OrderedEndpoint::open_runtime(&reader.home, &reader.identity.node)?;
+    let package = rx.key_package(Uuid::new_v4(), at)?;
+    let mut tx = OrderedEndpoint::open_runtime(&writer.home, &writer.identity.node)?;
+    let welcome = tx.create(Uuid::new_v4(), &[(reader.local_node_id(), &package)], at)?;
+    rx.join(
+        &welcome,
+        writer.local_node_id(),
+        &[writer.local_node_id(), reader.local_node_id()],
+        at,
+    )?;
+    Ok(welcome.group().to_vec())
+}
+
+fn confirm_received(pair: &Pair, from: usize) -> Result<()> {
+    let group: Vec<u8> =
+        pair.stores[from]
+            .db
+            .query_row("SELECT outgoing FROM network_links", [], |r| r.get(0))?;
+    let receipt = pair.stores[1 - from].transport_receipt(&group, false)?;
+    pair.stores[from].transport_confirm(&group, false, Some(&receipt))?;
+    Ok(())
+}
+
+fn drain_one_way_and_confirm(pair: &mut Pair, from: usize) -> Result<()> {
+    for _ in 0..100 {
+        if count(pair, from, "network_events") == 0 {
+            return confirm_received(pair, from);
+        }
+        deliver_one_way(pair, from)?;
+    }
+    anyhow::bail!("presence fixture failed to drain the reply stream")
+}
+
+// A pre-coalescing responder handles every nonce, even with its preceding
+// replies still queued. Remove only the new tracking on the disposable peer.
+fn deliver_to_legacy_responder(pair: &mut Pair) -> Result<()> {
+    pair.stores[1].db.execute(
+        "DELETE FROM presence_reply_batches WHERE peer=?1",
+        [pair.stores[0].local_node_id()],
+    )?;
+    deliver_one_way(pair, 0)?;
+    confirm_received(pair, 0)
+}
+
+fn lose_queued_replies(pair: &Pair) -> Result<usize> {
+    Ok(pair.stores[1].db.execute(
+        "DELETE FROM network_events WHERE peer=?1
+        AND json_extract(body,'$.event.kind')='presence' AND json_extract(body,'$.event.reply')=1",
+        [pair.stores[0].local_node_id()],
+    )?)
+}
+
+fn elapse(pair: &Pair, seconds: i64) {
+    for i in 0..2 {
+        advance(pair, i, seconds);
+    }
+}
+
+#[tokio::test]
+async fn confirmed_probes_to_a_legacy_peer_spend_one_retry_per_return_head() -> Result<()> {
+    let mut pair = Pair::new().await;
+    let opener = pair.send(vec![])?["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    pair.pump();
+    assert!(pair.stores[0].presence_tick()?);
+    let original = challenge(&pair, 0);
+    deliver_to_legacy_responder(&mut pair)?;
+    let batch = count(&pair, 1, "network_events");
+    assert_eq!(batch as usize, crate::messages::wire::NEGOTIATED.len() + 2);
+    // Upgrade an installed link that already has a confirmed, unanswered probe.
+    pair.stores[0]
+        .db
+        .execute_batch("DROP TABLE presence_probe_budget")?;
+    pair.reopen(0);
+    elapse(&pair, 121);
+    assert!(pair.stores[0].presence_tick()?);
+    let speculative = challenge(&pair, 0);
+    assert_ne!(original, speculative);
+    deliver_to_legacy_responder(&mut pair)?;
+    for _ in 0..3 {
+        elapse(&pair, 180);
+        pair.reopen(0);
+        confirm_received(&pair, 0)?;
+        owner(&mut pair, 0, OwnerOp::RefreshNodes)?;
+        assert!(!pair.stores[0].presence_tick()?);
+        assert_eq!(challenge(&pair, 0), speculative);
+        assert_eq!(count(&pair, 0, "network_events"), 0);
+        assert_eq!(count(&pair, 1, "network_events"), 2 * batch);
+    }
+
+    // Both reply batches were lost. A normal encrypted chat reply advances
+    // the authenticated return head without providing any capability proof.
+    assert_eq!(lose_queued_replies(&pair)? as u64, 2 * batch);
+    let ordinary = pair.agent(
+        1,
+        AgentOp::Reply {
+            message_id: opener,
+            request_id: Uuid::now_v7().to_string(),
+            text: "return path".into(),
+            files: vec![],
+            file_ids: vec![],
+        },
+    )?;
+    deliver_one_way(&mut pair, 1)?;
+    assert!(
+        pair.agent(0, AgentOp::Inbox)?
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == ordinary["message_id"])
+    );
+    assert_eq!(remote(&mut pair, 0)["wire_version"], 1);
+    elapse(&pair, 31);
+    assert!(pair.stores[0].presence_tick()?);
+    let resumed = challenge(&pair, 0);
+    assert_ne!(resumed, speculative);
+    deliver_to_legacy_responder(&mut pair)?;
+    assert_eq!(lose_queued_replies(&pair)? as u64, batch);
+    elapse(&pair, 121);
+    assert!(!pair.stores[0].presence_tick()?);
+    assert_eq!(challenge(&pair, 0), resumed);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_matching_proof_rearms_the_next_healthy_probes_retry_budget() -> Result<()> {
+    let mut pair = Pair::new().await;
+    assert!(pair.stores[0].presence_tick()?);
+    deliver_to_legacy_responder(&mut pair)?;
+    assert!(lose_queued_replies(&pair)? > 0);
+    elapse(&pair, 120);
+    assert!(pair.stores[0].presence_tick()?);
+    deliver_to_legacy_responder(&mut pair)?;
+    pair.pump();
+    assert_eq!(remote(&mut pair, 0)["status"], "connected");
+    elapse(&pair, 31);
+    owner(&mut pair, 0, OwnerOp::RefreshNodes)?;
+    let healthy = challenge(&pair, 0);
+    assert!(
+        pair.stores[0]
+            .db
+            .prepare("SELECT 1 FROM presence_probe_budget WHERE spent_head IS NULL")?
+            .exists([])?
+    );
+    deliver_to_legacy_responder(&mut pair)?;
+    assert!(lose_queued_replies(&pair)? > 0);
+    elapse(&pair, 120);
+    assert!(pair.stores[0].presence_tick()?);
+    assert_ne!(challenge(&pair, 0), healthy);
+    deliver_to_legacy_responder(&mut pair)?;
+    assert!(lose_queued_replies(&pair)? > 0);
+    elapse(&pair, 120);
+    assert!(!pair.stores[0].presence_tick()?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn stranded_probe_on_a_repaired_link_is_replaced_atomically_after_120_seconds() -> Result<()>
+{
+    let mut pair = Pair::new().await;
+    assert!(pair.stores[0].presence_tick()?);
+    deliver_to_legacy_responder(&mut pair)?;
+    assert!(lose_queued_replies(&pair)? > 0);
+    elapse(&pair, 120);
+    assert!(pair.stores[0].presence_tick()?);
+    let old = challenge(&pair, 0);
+    let retired = pair.group();
+    let next = pair.stores[1].data_next(&retired)?;
+    pair.stores[0].data_prepare(&retired)?;
+    let packet = pair.stores[0].data_outgoing(&retired, next)?.unwrap();
+    // Model an already completed cutover. Both new directions are real MLS
+    // streams for these nodes. The abandoned request stays in its original group.
+    let outgoing = replacement_stream(&pair.stores[0], &pair.stores[1])?;
+    let incoming = replacement_stream(&pair.stores[1], &pair.stores[0])?;
+    for (i, (out, inc)) in [(&outgoing, &incoming), (&incoming, &outgoing)]
+        .into_iter()
+        .enumerate()
+    {
+        assert_eq!(
+            pair.stores[i].db.execute(
+                "UPDATE network_links SET outgoing=?1,incoming=?2",
+                params![out, inc]
+            )?,
+            1
+        );
+        pair.reopen(i);
+    }
+    let db = &pair.stores[0].db;
+    assert!(
+        db.prepare(
+            "SELECT 1 FROM stream_outbox o JOIN transport_requests t USING(id)
+        WHERE o.group_id=?1 AND o.sequence=?2 AND length(o.packet)>0"
+        )?
+        .exists(params![retired, packet.sequence()])?
+    );
+    db.execute(
+        "UPDATE request_clock SET floor=(SELECT issued_at+119 FROM node_presence)",
+        [],
+    )?;
+    assert!(!pair.stores[0].presence_tick()?);
+    assert_eq!(challenge(&pair, 0), old);
+    advance(&pair, 0, 1);
+    // Abort the evidence write after enqueue. Both changes must roll back.
+    pair.stores[0].db.execute_batch(
+        "CREATE TRIGGER fail_replacement BEFORE UPDATE OF challenge ON node_presence
+         BEGIN SELECT RAISE(ABORT,'replacement interrupted'); END;",
+    )?;
+    let error = pair.stores[0].presence_tick().unwrap_err();
+    assert!(format!("{error:#}").contains("replacement interrupted"));
+    assert_eq!(challenge(&pair, 0), old);
+    assert_eq!(count(&pair, 0, "network_events"), 0);
+    assert!(
+        pair.stores[0]
+            .db
+            .prepare(
+                "SELECT 1 FROM presence_probe_budget
+        WHERE outgoing=?1 AND spent_head IS NOT NULL"
+            )?
+            .exists([&retired])?
+    );
+    pair.stores[0]
+        .db
+        .execute_batch("DROP TRIGGER fail_replacement")?;
+    pair.reopen(0);
+    assert!(pair.stores[0].presence_tick()?);
+    assert_ne!(challenge(&pair, 0), old);
+    assert_eq!(count(&pair, 0, "network_events"), 1);
+    // The old pair had spent its credit. The first probe on the replacement
+    // pair can still recover from a lost reply without any return traffic.
+    deliver_to_legacy_responder(&mut pair)?;
+    assert!(lose_queued_replies(&pair)? > 0);
+    elapse(&pair, 120);
+    assert!(pair.stores[0].presence_tick()?);
+    deliver_to_legacy_responder(&mut pair)?;
+    pair.pump();
+    assert_eq!(
+        remote(&mut pair, 0)["wire_version"],
+        crate::messages::wire::CURRENT_CAPABILITY
+    );
+    Ok(())
 }
 
 #[tokio::test]

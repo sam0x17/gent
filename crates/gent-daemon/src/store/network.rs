@@ -1173,6 +1173,8 @@ impl Store {
                             &record.event,
                             record.authority.revision,
                         )? {
+                            let presence_reply =
+                                matches!(record.event, Event::Presence { reply: true, .. });
                             if !session.obsolete_web_event(
                                 &peer,
                                 &record.event,
@@ -1181,7 +1183,10 @@ impl Store {
                                 session.import_record(&peer, id, record.event)?;
                             }
                             if let Some(snapshot) = record.directory {
-                                session.confirm_wire_version(&peer, record.version)?;
+                                // Only a fresh matching challenge can establish a reply's capability.
+                                if !presence_reply {
+                                    session.confirm_wire_version(&peer, record.version)?;
+                                }
                                 session.receive_directory_snapshot(&peer, snapshot)?;
                             }
                         }

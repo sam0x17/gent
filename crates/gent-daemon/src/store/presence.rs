@@ -5,8 +5,12 @@ use crate::messages::Event;
 use gent_crypto::{PublicKey, scoped_id};
 use uuid::Uuid;
 
+mod replies;
+mod retry;
+
 const INTERVAL: i64 = 30;
 const RESPONSE_WINDOW: i64 = 30;
+const RETRY_AFTER: i64 = 120;
 const FRESHNESS: i64 = 90;
 const BATCH: usize = 32;
 pub(super) const RETRY_RETENTION: i64 = 120;
@@ -27,7 +31,8 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
          CREATE TABLE IF NOT EXISTS presence_requests (
            peer TEXT PRIMARY KEY REFERENCES network_links(peer) ON DELETE CASCADE);",
     )?;
-    Ok(())
+    retry::schema(db)?;
+    replies::schema(db)
 }
 
 struct Evidence {
@@ -96,6 +101,37 @@ fn event_id(peer: &str, challenge: Uuid, reply: bool) -> Uuid {
 }
 
 impl StoreSession<'_> {
+    /// Keep a probe while reliable delivery can still carry it. A request in a
+    /// retired stream cannot deliver on the replacement link.
+    fn probe_in_transit(&self, peer: &str, group: &[u8], challenge: Uuid) -> Result<bool> {
+        let event = event_id(peer, challenge, false);
+        let id = event.to_string();
+        if self
+            .db
+            .prepare_cached("SELECT 1 FROM network_events WHERE peer=?1 AND id=?2")?
+            .exists(params![peer, id])?
+        {
+            return Ok(true);
+        }
+        // Old transport packets used deterministic fragment IDs. Check these
+        // alongside allocated IDs so even a partially acknowledged old probe
+        // keeps its nonce. Lookups are indexed and bounded by one record.
+        let legacy: Vec<String> = (0..crate::messages::MAX_RECORD_BYTES)
+            .step_by(crate::messages::FRAGMENT_BYTES)
+            .map(|offset| crate::messages::packet_id(event, offset, false).to_string())
+            .collect();
+        Ok(self
+            .db
+            .prepare_cached(
+                "WITH ids(id) AS (SELECT id FROM transport_requests WHERE group_id=?1 AND event=?2
+                             UNION ALL SELECT value FROM json_each(?3))
+             SELECT 1 FROM ids CROSS JOIN stream_outbox o ON o.id=ids.id
+             WHERE o.group_id=?1 AND o.sequence>COALESCE(
+                 (SELECT sequence FROM stream_confirmed WHERE group_id=?1),-1)",
+            )?
+            .exists(params![group, id, serde_json::to_string(&legacy)?])?)
+    }
+
     pub(super) fn presence_receive(&self, peer: &str, challenge: Uuid, reply: bool) -> Result<()> {
         validate(challenge)?;
         let key = self
@@ -121,57 +157,7 @@ impl StoreSession<'_> {
             {
                 self.db.execute("INSERT OR IGNORE INTO presence_requests VALUES(?1)", [peer])?;
             }
-            if self.wire_version(peer)? == crate::messages::wire::CURRENT_CAPABILITY {
-                // A freshly negotiated peer understands this single proof,
-                // which confirms presence, wire version and activity together.
-                // Unknown/expired peers still receive every compatible reply.
-                let supported =
-                    wire::acknowledgement(challenge, crate::messages::wire::CURRENT_CAPABILITY);
-                return self.queue(
-                    peer,
-                    event_id(peer, supported, true),
-                    Event::Presence {
-                        challenge: supported,
-                        reply: true,
-                    },
-                    None,
-                );
-            }
-            // Send supported codecs newest first. Older peers ignore proofs
-            // they do not recognize, then consume their own supported reply.
-            for &version in crate::messages::wire::NEGOTIATED.iter().rev() {
-                let supported = wire::acknowledgement(challenge, version);
-                self.queue(
-                    peer,
-                    event_id(peer, supported, true),
-                    Event::Presence {
-                        challenge: supported,
-                        reply: true,
-                    },
-                    None,
-                )?;
-            }
-            // This queues only node control traffic. It never creates an agent
-            // message, receipt, registration update or host-input submission.
-            let supported = activity::acknowledgement(challenge);
-            self.queue(
-                peer,
-                event_id(peer, supported, true),
-                Event::Presence {
-                    challenge: supported,
-                    reply: true,
-                },
-                None,
-            )?;
-            return self.queue(
-                peer,
-                event_id(peer, challenge, true),
-                Event::Presence {
-                    challenge,
-                    reply: true,
-                },
-                None,
-            );
+            return replies::receive(self, peer, challenge);
         }
         let Some(saved) = evidence(self.db, peer)? else {
             return Ok(());
@@ -312,17 +298,20 @@ impl StoreSession<'_> {
         // A direct transfer can outlive the signed capability needed to advertise
         // a replacement endpoint. Keep probing its peer through the final ack.
         let peers = self.db.prepare(
-            "SELECT l.peer,l.peer_key FROM network_links l LEFT JOIN node_presence p ON p.peer=l.peer
-             WHERE p.challenge IS NULL AND (p.next_probe_at IS NULL OR p.next_probe_at<=?1)
-             AND (p.peer IS NULL OR p.next_probe_at=0 OR p.failed_at IS NOT NULL OR
+            "SELECT l.peer,l.peer_key,l.outgoing FROM network_links l LEFT JOIN node_presence p ON p.peer=l.peer
+             WHERE (p.next_probe_at IS NULL OR p.next_probe_at<=?1)
+             AND NOT EXISTS(SELECT 1 FROM pending_mesh_repairs m WHERE m.peer=l.peer)
+             AND NOT EXISTS(SELECT 1 FROM current_data_link_incidents i WHERE i.peer=l.peer)
+             AND ((p.challenge IS NOT NULL AND p.issued_at<=?2) OR
+                  (p.challenge IS NULL AND (p.peer IS NULL OR p.next_probe_at=0 OR p.failed_at IS NOT NULL OR
                   EXISTS(SELECT 1 FROM presence_requests r WHERE r.peer=l.peer) OR
                   EXISTS(SELECT 1 FROM direct_file_transfers t WHERE t.peer=l.peer AND t.deadline>?1
-                         AND (t.state IN ('offered','accepted') OR t.pending_ack=1)))
+                         AND (t.state IN ('offered','accepted') OR t.pending_ack=1)))))
              ORDER BY COALESCE(p.next_probe_at,0),l.peer",
-        )?.query_map([self.timestamp], |r| Ok((r.get::<_, String>(0)?, r.get::<_, PublicKey>(1)?)))?
+        )?.query_map(params![self.timestamp, self.timestamp - RETRY_AFTER], |r| Ok((r.get::<_, String>(0)?, r.get::<_, PublicKey>(1)?, r.get::<_, Vec<u8>>(2)?)))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut queued = 0;
-        for (peer, key) in peers {
+        for (peer, key, outgoing) in peers {
             if peer == self.identity.node.id()
                 || !self.state.may_exchange_data(&peer)
                 || !self
@@ -337,11 +326,22 @@ impl StoreSession<'_> {
                 continue;
             }
             // Validate saved evidence even when SQL says this peer is due.
-            if let Some(saved) = evidence(self.db, &peer)? {
-                ensure!(
-                    saved.key == key && saved.challenge.is_none(),
-                    "presence peer changed"
-                );
+            let saved = evidence(self.db, &peer)?;
+            ensure!(
+                saved.as_ref().is_none_or(|s| s.key == key),
+                "presence peer changed"
+            );
+            let pending = saved.and_then(|s| s.challenge);
+            let in_transit = match pending {
+                Some(nonce) => self.probe_in_transit(&peer, &outgoing, nonce)?,
+                None => false,
+            };
+            if in_transit || !retry::reserve(self.db, &peer, pending.is_some())? {
+                self.db.execute(
+                    "UPDATE node_presence SET next_probe_at=?1 WHERE peer=?2",
+                    params![self.timestamp + INTERVAL, peer],
+                )?;
+                continue;
             }
             let challenge = Uuid::new_v4();
             self.queue(
@@ -356,6 +356,7 @@ impl StoreSession<'_> {
             self.db.execute(
                 "INSERT INTO node_presence(peer,peer_key,challenge,issued_at,next_probe_at)
                  VALUES(?1,?2,?3,?4,?4) ON CONFLICT(peer) DO UPDATE SET
+                 failed_at=CASE WHEN node_presence.challenge IS NOT NULL THEN excluded.issued_at ELSE node_presence.failed_at END,
                  challenge=excluded.challenge,issued_at=excluded.issued_at,next_probe_at=excluded.next_probe_at",
                 params![peer, key, challenge.to_string(), self.timestamp],
             )?;
@@ -476,7 +477,8 @@ impl Store {
         }
         let mut session = self.network_session(&tx, state);
         session.timestamp = timestamp;
-        let queued = session.queue_presence()?;
+        let replies = replies::flush(&session)?;
+        let queued = session.queue_presence()? || replies;
         tx.commit()?;
         if queued {
             self.sync_wakeup.notify_one();

@@ -15,6 +15,21 @@ fn queued(pair: &Pair, id: &str) -> Value {
     serde_json::from_slice(&queued_bytes(pair, id)).unwrap()
 }
 
+fn negotiate_and_confirm(pair: &mut Pair) -> Result<()> {
+    super::directory_push_tests::negotiate(pair);
+    // A subsequent probe can start its reply batch once the reader has
+    // confirmed delivery of the first batch on that direction.
+    for from in 0..2 {
+        let group: Vec<u8> =
+            pair.stores[from]
+                .db
+                .query_row("SELECT outgoing FROM network_links", [], |r| r.get(0))?;
+        let receipt = pair.stores[1 - from].transport_receipt(&group, false)?;
+        pair.stores[from].transport_confirm(&group, false, Some(&receipt))?;
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn compression_follows_the_queued_peer_version_and_reduces_mls_ciphertext() {
     let mut pair = Pair::new().await;
@@ -60,7 +75,7 @@ async fn compression_follows_the_queued_peer_version_and_reduces_mls_ciphertext(
 #[tokio::test]
 async fn connected_v4_peers_upgrade_without_old_envelopes_overwriting_capabilities() {
     let mut pair = Pair::new().await;
-    super::directory_push_tests::negotiate(&mut pair);
+    negotiate_and_confirm(&mut pair).unwrap();
     for store in &pair.stores {
         store
             .db
@@ -100,6 +115,101 @@ async fn connected_v4_peers_upgrade_without_old_envelopes_overwriting_capabiliti
         queued(&pair, sent["message_id"].as_str().unwrap())["version"],
         crate::messages::wire::MESSAGE_DATES_VERSION
     );
+}
+
+#[tokio::test]
+async fn delayed_versioned_presence_reply_syncs_directory_without_refreshing_capability()
+-> Result<()> {
+    let mut pair = Pair::new().await;
+    negotiate_and_confirm(&mut pair)?;
+    let peer = pair.stores[1].local_node_id().to_owned();
+    let requester = pair.stores[0].local_node_id().to_owned();
+    let incoming: Vec<u8> = pair.stores[1].db.query_row(
+        "SELECT outgoing FROM network_links WHERE peer=?1",
+        [&requester],
+        |r| r.get(0),
+    )?;
+    let evidence = |store: &Store| {
+        store.db.query_row(
+            "SELECT w.version,w.confirmed_at,p.verified_at,p.challenge FROM wire_peers w
+             JOIN node_presence p USING(peer) WHERE w.peer=?1",
+            [&peer],
+            |r| {
+                Ok((
+                    r.get::<_, u8>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+    };
+    let (version, confirmed, seen, _) = evidence(&pair.stores[0])?;
+    assert_eq!(version, messages::wire::CURRENT_CAPABILITY);
+    for store in &pair.stores {
+        store
+            .db
+            .execute("UPDATE request_clock SET floor=floor+31", [])?;
+    }
+    pair.owner(0, OwnerOp::RefreshNodes)?;
+    let old = evidence(&pair.stores[0])?.3.unwrap();
+    let outgoing = pair.group();
+    let next = pair.stores[1].data_next(&outgoing)?;
+    pair.stores[0].data_prepare(&outgoing)?;
+    let request = pair.stores[0].data_outgoing(&outgoing, next)?.unwrap();
+    pair.stores[1].data_receive(&request)?;
+    let receipt = pair.stores[1].transport_receipt(&outgoing, false)?;
+    assert_eq!(receipt.sequence(), request.sequence());
+    pair.stores[0].transport_confirm(&outgoing, false, Some(&receipt))?;
+
+    // Hold the actual ordered reply, including its authenticated directory snapshot.
+    let responder = &pair.stores[1];
+    let reply_id = queue::next_id(&responder.db, &requester)?.unwrap();
+    let body: Vec<u8> = responder.db.query_row(
+        "SELECT body FROM network_events WHERE id=?1",
+        [reply_id],
+        |r| r.get(0),
+    )?;
+    let reply: Record = serde_json::from_slice(&body)?;
+    assert_eq!(reply.version, messages::wire::MESSAGE_DATES_VERSION);
+    assert!(reply.directory.is_some());
+    assert!(
+        matches!(reply.event, Event::Presence { challenge, reply: true }
+        if challenge == wire::acknowledgement(Uuid::parse_str(&old)?, version))
+    );
+    let next = pair.stores[0].data_next(&incoming)?;
+    pair.stores[1].data_prepare(&incoming)?;
+    let delayed = pair.stores[1].data_outgoing(&incoming, next)?.unwrap();
+
+    for store in &pair.stores {
+        store
+            .db
+            .execute("UPDATE request_clock SET floor=floor+121", [])?;
+    }
+    assert!(pair.stores[0].presence_tick()?);
+    let current = evidence(&pair.stores[0])?.3.unwrap();
+    assert_ne!(current, old);
+    pair.stores[0].data_receive(&delayed)?;
+    assert_eq!(
+        evidence(&pair.stores[0])?,
+        (version, confirmed, seen, Some(current))
+    );
+    let directory_verified: i64 = pair.stores[0].db.query_row(
+        "SELECT verified_at FROM directory_push WHERE peer=?1",
+        [&peer],
+        |r| r.get(0),
+    )?;
+    assert!(directory_verified >= confirmed + 120);
+
+    let receipt = pair.stores[0].transport_receipt(&incoming, false)?;
+    assert_eq!(receipt.sequence(), delayed.sequence());
+    pair.stores[1].transport_confirm(&incoming, false, Some(&receipt))?;
+    pair.pump();
+    let (negotiated, new_confirmation, new_seen, pending) = evidence(&pair.stores[0])?;
+    assert_eq!(negotiated, version);
+    assert!(new_confirmation >= directory_verified && new_seen >= directory_verified);
+    assert!(pending.is_none());
+    Ok(())
 }
 
 #[tokio::test]

@@ -139,6 +139,12 @@ pub(in crate::store) fn install(
         changed == 1 && outgoing != incoming,
         "repair generation or installed pair changed"
     );
+    // An idle peer can have dashboards to replay even with no chat traffic
+    // to trigger capability negotiation on the replacement streams.
+    db.execute(
+        "INSERT OR IGNORE INTO presence_requests(peer) VALUES(?1)",
+        [peer],
+    )?;
     // Rebuild only this peer's registration inventory. The first fence on
     // the old pair already captured its queue. New chat events must survive.
     for sql in [
