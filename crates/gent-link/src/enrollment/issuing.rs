@@ -153,9 +153,21 @@ pub async fn add(home: &Path, args: AddArgs) -> Result<Value> {
             invitation_id: offer.id.clone(),
             created_at: offer.issued_at,
             capsule,
+            abbreviation: None,
         });
-        storage::write(&path, &saved)?;
     }
+    // Persist the randomized label packet before the first PUT, also when
+    // resuming a live, previously registered invitation from an older issuer.
+    let registration = saved.registration.as_mut().expect("saved registration");
+    if registration.abbreviation.is_none() && code.names().is_some() {
+        registration.abbreviation = Some(code.abbreviation(
+            &account.account_id,
+            &registration.cluster_id,
+            &registration.invitation_id,
+            registration.created_at,
+        )?);
+    }
+    storage::write(&path, &saved)?;
     let registration = saved.registration.as_ref().expect("saved registration");
     let service = auth::Service::open(home).await?;
     ensure!(

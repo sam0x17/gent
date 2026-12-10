@@ -2,7 +2,7 @@ use super::*;
 use gent_daemon::store::Store;
 
 #[test]
-fn interactive_code_accepts_bare_codes_and_printed_join_commands() {
+fn code_input_accepts_a_token_or_the_printed_join_command() {
     for invitation in [
         Code::generate().unwrap(),
         Code::named("test cluster", "node.one").unwrap(),
@@ -12,7 +12,7 @@ fn interactive_code_accepts_bare_codes_and_printed_join_commands() {
             code.to_string(),
             format!("  gent  cluster\tjoin {}  \r\n", code.as_str()),
         ] {
-            assert_eq!(parse_prompt_code(&input).unwrap().id(), invitation.id());
+            assert_eq!(parse_code_input(&input).unwrap().id(), invitation.id());
         }
         for input in [
             "gent cluster join".to_string(),
@@ -23,11 +23,39 @@ fn interactive_code_accepts_bare_codes_and_printed_join_commands() {
             format!("gent cluster join '{}'", code.as_str()),
             "gent cluster join invalid".to_string(),
         ] {
-            let err = parse_prompt_code(&input)
+            let err = parse_code_input(&input)
                 .err()
                 .expect("invalid prompt input");
             assert!(!err.to_string().contains(code.as_str()));
         }
+    }
+}
+
+#[test]
+fn join_accepts_a_dash_leading_secret_and_keeps_join_options() {
+    use clap::Parser;
+
+    let secret = format!("--{}", "A".repeat(41));
+    let command = format!("gent cluster join {secret}");
+    for input in [&secret, &command] {
+        let cli = crate::Cli::try_parse_from([
+            "gent",
+            "cluster",
+            "join",
+            "--no-daemon",
+            input,
+            "--no-input",
+        ])
+        .unwrap();
+        let Some(crate::Command::Cluster {
+            command: Some(crate::ClusterCommand::Join(args)),
+        }) = cli.command
+        else {
+            panic!("expected cluster join");
+        };
+        assert!(args.code_route().unwrap() && args.no_daemon && args.no_input);
+        let code = parse_code_input(args.cluster.as_deref().unwrap()).unwrap();
+        assert_eq!(code.expose().as_str(), secret);
     }
 }
 

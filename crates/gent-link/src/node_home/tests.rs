@@ -130,14 +130,18 @@ async fn a_new_join_code_is_rejected_before_login_or_network_access() {
     let home = dir.path().join("node");
     config::initialize(&home, "personal").unwrap();
     let before = fs::read(config::path(&home)).unwrap();
-    let code = gent_crypto::pairing::Code::generate().unwrap();
-    let error = crate::enrollment::join(
-        &home,
-        crate::pairing::JoinArgs::code(Some(code.expose().to_string())),
-    )
-    .await
-    .unwrap_err();
-    assert!(error.to_string().contains("already enrolled"));
-    assert!(!home.join("auth").exists());
-    assert_eq!(fs::read(config::path(&home)).unwrap(), before);
+    let legacy = gent_crypto::pairing::Code::generate().unwrap().expose();
+    let named = gent_crypto::pairing::Code::named("personal", "laptop")
+        .unwrap()
+        .expose();
+    let (_, secret) = named.rsplit_once('.').unwrap();
+    for code in [legacy.as_str(), named.as_str(), secret] {
+        let error =
+            crate::enrollment::join(&home, crate::pairing::JoinArgs::code(Some(code.to_owned())))
+                .await
+                .unwrap_err();
+        assert!(error.to_string().contains("already enrolled"));
+        assert!(!home.join("auth").exists());
+        assert_eq!(fs::read(config::path(&home)).unwrap(), before);
+    }
 }

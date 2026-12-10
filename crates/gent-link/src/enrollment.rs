@@ -28,7 +28,7 @@ pub(crate) fn prompt_code() -> Result<Code> {
         io::stdin().is_terminal() && io::stderr().is_terminal(),
         "enter a node invitation code, or use --code-file PRIVATE_FILE"
     );
-    eprint!("Paste the node invitation code or the full gent cluster join command: ");
+    eprint!("Paste the join command, invitation code, or 43-character secret: ");
     io::stderr().flush()?;
     let mut input = Zeroizing::new(String::new());
     io::stdin().lock().take(1025).read_line(&mut input)?;
@@ -36,11 +36,13 @@ pub(crate) fn prompt_code() -> Result<Code> {
         input.len() <= 1024 && input.ends_with('\n'),
         "invalid or incomplete pairing input"
     );
-    parse_prompt_code(&input)
+    parse_code_input(&input)
 }
 
-fn parse_prompt_code(line: &str) -> Result<Code> {
-    let words: Vec<_> = line.split_ascii_whitespace().collect();
+fn parse_code_input(input: &str) -> Result<Code> {
+    let input = input.trim();
+    ensure!(input.len() <= 1024, "pairing input is too long");
+    let words: Vec<_> = input.split_ascii_whitespace().collect();
     match words.as_slice() {
         [code] | ["gent", "cluster", "join", code] => Code::parse(code),
         _ => anyhow::bail!("expected a node invitation code or gent cluster join CODE"),

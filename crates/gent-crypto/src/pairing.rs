@@ -10,11 +10,18 @@ use chacha20poly1305::{
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+mod abbreviation;
 mod names;
+
+enum Form {
+    Legacy,
+    Named(String, String),
+    Abbreviated,
+}
 
 pub struct Code {
     secret: Zeroizing<[u8; 32]>,
-    names: Option<(String, String)>,
+    form: Form,
 }
 
 impl Code {
@@ -24,7 +31,7 @@ impl Code {
             .map_err(|_| anyhow::anyhow!("pairing randomness unavailable"))?;
         Ok(Self {
             secret,
-            names: None,
+            form: Form::Legacy,
         })
     }
 
@@ -32,65 +39,69 @@ impl Code {
         names::validate(cluster)?;
         names::validate(node)?;
         let mut code = Self::generate()?;
-        code.names = Some((cluster.into(), node.into()));
+        code.form = Form::Named(cluster.into(), node.into());
         Ok(code)
     }
 
     pub fn names(&self) -> Option<(&str, &str)> {
-        self.names
-            .as_ref()
-            .map(|(cluster, node)| (cluster.as_str(), node.as_str()))
+        match &self.form {
+            Form::Named(cluster, node) => Some((cluster, node)),
+            _ => None,
+        }
     }
 
     pub fn parse(value: &str) -> Result<Self> {
         ensure!(value.len() <= 1024, "invalid pairing code");
-        let (names, raw) = if let Some(raw) = value.strip_prefix("gent2-") {
+        // A complete base64url secret can itself start with either prefix.
+        let (form, raw) = if value.len() == 43 {
+            (Form::Abbreviated, value)
+        } else if let Some(raw) = value.strip_prefix("gent2-") {
             let mut parts = raw.split('.');
             let cluster = names::decode(parts.next().unwrap_or_default())?;
             let node = names::decode(parts.next().unwrap_or_default())?;
             let secret = parts.next().unwrap_or_default();
             ensure!(parts.next().is_none(), "invalid pairing code");
-            (Some((cluster, node)), secret)
+            (Form::Named(cluster, node), secret)
         } else {
             (
-                None,
+                Form::Legacy,
                 value
                     .strip_prefix("gent1-")
                     .ok_or_else(|| anyhow::anyhow!("invalid pairing code"))?,
             )
         };
         ensure!(raw.len() == 43, "invalid pairing code");
-        let bytes = Zeroizing::new(
-            URL_SAFE_NO_PAD
-                .decode(raw)
-                .map_err(|_| anyhow::anyhow!("invalid pairing code"))?,
-        );
         let mut secret = Zeroizing::new([0; 32]);
-        ensure!(
-            bytes.len() == 32 && URL_SAFE_NO_PAD.encode(bytes.as_slice()) == raw,
-            "invalid pairing code"
-        );
-        secret.copy_from_slice(&bytes);
-        Ok(Self { secret, names })
+        // URL_SAFE_NO_PAD rejects padding and nonzero unused trailing bits.
+        let length = URL_SAFE_NO_PAD
+            .decode_slice(raw, secret.as_mut_slice())
+            .map_err(|_| anyhow::anyhow!("invalid pairing code"))?;
+        ensure!(length == secret.len(), "invalid pairing code");
+        Ok(Self { secret, form })
     }
 
     pub fn expose(&self) -> Zeroizing<String> {
-        let secret = URL_SAFE_NO_PAD.encode(self.secret.as_slice());
-        Zeroizing::new(match &self.names {
-            Some((cluster, node)) => format!(
-                "gent2-{}.{}.{secret}",
+        let secret = Zeroizing::new(URL_SAFE_NO_PAD.encode(self.secret.as_slice()));
+        Zeroizing::new(match &self.form {
+            Form::Named(cluster, node) => format!(
+                "gent2-{}.{}.{}",
                 names::encode(cluster),
-                names::encode(node)
+                names::encode(node),
+                secret.as_str(),
             ),
-            None => format!("gent1-{secret}"),
+            Form::Legacy => format!("gent1-{}", secret.as_str()),
+            Form::Abbreviated => return secret,
         })
     }
 
     pub fn id(&self) -> String {
+        if self.is_abbreviated() {
+            return self.abbreviated_id();
+        }
         let mut hash = Sha256::new();
-        if let Some(names) = &self.names {
+        if let Some(names) = self.names() {
             hash.update(b"gent/pairing-lookup/v2\0");
-            hash.update(serde_json::to_vec(names).expect("string tuple"));
+            hash.update(serde_json::to_vec(&names).expect("string tuple"));
         } else {
             hash.update(b"gent/pairing-lookup/v1\0");
         }
@@ -107,7 +118,7 @@ impl Code {
 
     fn context(&self, account: &str, cluster: &str, created: u64, response: bool) -> Vec<u8> {
         // All variable fields are length-framed by JSON; direction prevents reflection.
-        if let Some(names) = &self.names {
+        if let Some(names) = self.names() {
             return serde_json::to_vec(&(
                 "gent/pairing-capsule/v2",
                 self.id(),
@@ -138,6 +149,14 @@ impl Code {
         response: bool,
         plaintext: &[u8],
     ) -> Result<String> {
+        ensure!(!self.is_abbreviated(), "resolve invitation labels first");
+        self.encrypt(
+            &self.context(account, cluster, created, response),
+            plaintext,
+        )
+    }
+
+    fn encrypt(&self, aad: &[u8], plaintext: &[u8]) -> Result<String> {
         ensure!(
             plaintext.len() <= 192 * 1024 - 28,
             "pairing capsule too large"
@@ -147,13 +166,12 @@ impl Code {
             .map_err(|_| anyhow::anyhow!("pairing randomness unavailable"))?;
         let key = self.key();
         let cipher = ChaCha20Poly1305::new((&*key).into());
-        let aad = self.context(account, cluster, created, response);
         let ciphertext = cipher
             .encrypt(
                 (&nonce).into(),
                 Payload {
                     msg: plaintext,
-                    aad: &aad,
+                    aad,
                 },
             )
             .map_err(|_| anyhow::anyhow!("pairing encryption failed"))?;
@@ -168,6 +186,11 @@ impl Code {
         response: bool,
         value: &str,
     ) -> Result<Zeroizing<Vec<u8>>> {
+        ensure!(!self.is_abbreviated(), "resolve invitation labels first");
+        self.decrypt(&self.context(account, cluster, created, response), value)
+    }
+
+    fn decrypt(&self, aad: &[u8], value: &str) -> Result<Zeroizing<Vec<u8>>> {
         ensure!(
             value.len() <= gent_protocol::service::pairing::MAX_CAPSULE,
             "pairing capsule too large"
@@ -178,13 +201,12 @@ impl Code {
         ensure!(bytes.len() >= 28, "invalid pairing capsule");
         let key = self.key();
         let cipher = ChaCha20Poly1305::new((&*key).into());
-        let aad = self.context(account, cluster, created, response);
         cipher
             .decrypt(
                 bytes[..12].into(),
                 Payload {
                     msg: &bytes[12..],
-                    aad: &aad,
+                    aad,
                 },
             )
             .map(Zeroizing::new)

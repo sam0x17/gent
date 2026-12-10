@@ -20,7 +20,8 @@ use tokio::{
     after_help = "Run gent node add NAME on an existing cluster node, then gent cluster join CODE on the new machine.\nPrivate-file and trusted SSH enrollment remain available through --invite-file and --via."
 )]
 pub struct JoinArgs {
-    /// One-time node invitation code; a cluster UUID only with --via.
+    /// One-time node invitation code or quoted join command. With --via, use a cluster UUID.
+    #[arg(allow_hyphen_values = true)]
     pub(crate) cluster: Option<String>,
     /// SSH destination of an existing owner node (for example sam@studio).
     #[arg(long, conflicts_with = "invite_file")]

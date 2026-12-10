@@ -90,7 +90,11 @@ Codes look like `gent2-personal.laptop.SECRET`: the cluster and node names are v
 
 If a join is interrupted, run `gent cluster join` again. It resumes the saved invitation, key and stream setup. Once the code expires, run `gent node add NAME` on an existing node and pass the fresh code to `gent cluster join CODE` on the joining machine. If membership was already committed, the owner binds the continuation to that exact node key. A second machine cannot take its place by reusing its name. Keep `~/.gent` and `~/.gent.joining`; a timeout does not require `gent node reset`.
 
-For scripts, use `gent node add NAME --code-out PRIVATE_FILE` and `gent cluster join --code-file PRIVATE_FILE`. With no pending join, `gent cluster join` prompts for a code instead of putting it in shell history. JSON output omits the code. Add `--no-input` to prohibit login and all setup prompts while using an existing account session. `--no-daemon` limits joining to enrollment when a separate manager controls the daemon. Private retry state lives under `auth/enrollment/`.
+You can paste the printed join command, the full code, or the entire 43-character secret after the last dot into the invitation-code prompt. The short form works when the issuer and joining client support it. For invitations issued by older clients, use the full code.
+
+If a new machine accepts the full code and reports `invalid invitation file` after sign-in, check the joining client's revision with `gent version`. The crates.io 0.2.24 client predates the signed suspension information that newer clusters can include in an invitation. Install from the issuer's release channel and retry. For Stable, run `cargo install --locked --git https://github.com/sam0x17/gent.git --tag stable --force gent-link`. For Beta, use `--branch beta` in place of `--tag stable`. Generate a fresh invitation on the issuing node if the original expired.
+
+For scripts, use `gent node add NAME --code-out PRIVATE_FILE` and `gent cluster join --code-file PRIVATE_FILE`. The code file accepts the same inputs as the prompt. The `--invite-file` option takes the signed invitation file created by `gent cluster invite`. With no pending join, `gent cluster join` prompts for a code instead of putting it in shell history. JSON output omits the code. Add `--no-input` to prohibit login and all setup prompts while using an existing account session. `--no-daemon` limits joining to enrollment when a separate manager controls the daemon. Private retry state lives under `auth/enrollment/`.
 
 ## Re-enroll an existing machine
 

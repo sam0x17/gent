@@ -77,14 +77,14 @@ async fn join_inner(home: &Path, mut args: crate::pairing::JoinArgs) -> Result<V
         None
     } else {
         let code = match (&args.cluster, &args.code_file) {
-            (Some(code), None) => Code::parse(code.trim())?,
+            (Some(code), None) => parse_code_input(code)?,
             (None, Some(file)) => {
                 let raw = Zeroizing::new(
                     storage::private(file)?
                         .text
                         .context("code file is missing")?,
                 );
-                Code::parse(raw.trim())?
+                parse_code_input(&raw)?
             }
             (None, None) => {
                 ensure!(
@@ -98,7 +98,10 @@ async fn join_inner(home: &Path, mut args: crate::pairing::JoinArgs) -> Result<V
         Some(code)
     };
     let directory = home.join("auth/enrollment");
-    let file = match (&code, resume) {
+    let code = code
+        .map(|code| storage::cached_code(&directory, code))
+        .transpose()?;
+    let mut file = match (&code, resume) {
         (Some(code), _) => directory.join(format!("{}.gent-invite", code.id())),
         (None, Some((file, _))) => file,
         _ => unreachable!("code or saved invitation selected"),
@@ -129,17 +132,24 @@ async fn join_inner(home: &Path, mut args: crate::pairing::JoinArgs) -> Result<V
     }
     let _lock = managed_file::lock(&directory.join("joining.lock"))?;
     let service = auth::Service::open(home).await?;
+    // Only authenticated labels can select a new invitation cache file.
+    let (code, resolved) = match code {
+        Some(code) if code.is_abbreviated() => {
+            let (code, record) = service.pairing_resolve(code).await?;
+            file = directory.join(format!("{}.gent-invite", code.id()));
+            (Some(code), Some(record))
+        }
+        code => (code, None),
+    };
     let snapshot = storage::private(&file)?;
     if snapshot.text.is_none() {
         let code = code
             .as_ref()
             .context("saved invitation is missing; enter its original code")?;
-        let record = service.pairing_read(&code.id()).await.context("node invitation unavailable; check the code or run gent node add NAME on the existing node for a fresh invitation")?;
-        ensure!(
-            record.created_at <= auth::now()?.saturating_add(60)
-                && record.expires_at > auth::now()?,
-            "node invitation expired or is from the future"
-        );
+        let record = match resolved {
+            Some(record) => record,
+            None => service.pairing_read(&code.id()).await.context("node invitation unavailable; check the code or run gent node add NAME on the existing node for a fresh invitation")?,
+        };
         let bytes = code.open(
             &service.session.account_id,
             &record.cluster_id,
@@ -176,6 +186,9 @@ async fn join_inner(home: &Path, mut args: crate::pairing::JoinArgs) -> Result<V
         );
     }
     service.check_invitation_service(&offer.service)?;
+    if let Some(code) = &code {
+        storage::remember_labels(&directory, code)?;
+    }
     let journal = directory.join("pending-join.json");
     let snapshot = storage::private(&journal)?;
     if let Some(text) = &snapshot.text {
