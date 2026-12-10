@@ -1005,7 +1005,7 @@ dependencies = [
 
 [[package]]
 name = "gent-desktop"
-version = "0.2.24"
+version = "0.2.25"
 dependencies = [
  "cc",
  "pkg-config",
