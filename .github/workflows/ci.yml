@@ -45,7 +45,7 @@ jobs:
           tar --extract --gzip --file "$RUNNER_TEMP/actionlint.tar.gz" \
             --directory "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -color
-          shellcheck scripts/check.sh
+          shellcheck scripts/check.sh scripts/test_invitation_compat.sh
       - name: Cache downloaded dependencies
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -56,6 +56,8 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-${{ env.RUSTUP_TOOLCHAIN }}-
       - name: Check client
         run: scripts/check.sh
+      - name: Verify signed invitations in both directions with the previous Stable client
+        run: scripts/test_invitation_compat.sh
       - name: Exercise the Claude Code goal recovery plugin with a synthetic host
         run: cargo test --locked -p gent-link babysitter_installed_plugin_and_native_transcript -- --ignored
 
