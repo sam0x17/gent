@@ -521,8 +521,16 @@ fn secret_decode<T: Serialize + DeserializeOwned>(bytes: &[u8]) -> Result<T> {
         bytes.len() <= MAX_INVITATION_BYTES,
         "invitation file too large"
     );
-    let value: T =
-        serde_json::from_slice(bytes).map_err(|_| anyhow::anyhow!("invalid invitation file"))?;
+    let value: T = serde_json::from_slice(bytes).map_err(|error| {
+        // Serde errors can quote private field names and values.
+        if error.is_data() {
+            anyhow::anyhow!(
+                "invalid invitation file structure. Compare the issuing and joining builds with `gent version`"
+            )
+        } else {
+            anyhow::anyhow!("invalid invitation file")
+        }
+    })?;
     ensure!(
         *secret_encode(&value)? == bytes,
         "invitation file must use canonical JSON"

@@ -169,17 +169,82 @@ fn invitation_storage_preserves_keys_and_rejects_conflicts_without_echoing_secre
     changed["private"][0] = json!(changed["private"][0].as_u64().unwrap() ^ 8);
     assert!(OwnerInvitation::decode(&serde_jcs::to_vec(&changed).unwrap()).is_err());
     let mut changed: Value = serde_json::from_slice(&file).unwrap();
+    assert!(
+        changed["offer"]["offer"]
+            .get("suspension_generation")
+            .is_none()
+    );
+    assert_eq!(joining.offer().offer.suspension_generation, 0);
     changed["routing"][0] = json!(changed["routing"][0].as_u64().unwrap() ^ 1);
     assert!(Invitation::decode(&serde_jcs::to_vec(&changed).unwrap()).is_err());
     changed["psk"] = json!("secret-that-must-never-appear-in-an-error");
     let error = Invitation::decode(&serde_jcs::to_vec(&changed).unwrap())
         .err()
         .unwrap();
-    assert_eq!(error.to_string(), "invalid invitation file");
+    assert!(!format!("{error:#}").contains("secret-that-must-never-appear-in-an-error"));
+    let truncated = Invitation::decode(&file[..file.len() - 1]).err().unwrap();
+    assert_eq!(truncated.to_string(), "invalid invitation file");
     assert!(Invitation::decode(&vec![b' '; MAX_INVITATION_BYTES + 1]).is_err());
     assert!(Invitation::decode(&[file.as_slice(), b"\n"].concat()).is_err());
     assert!(Invitation::decode(&owner_bytes).is_err());
     assert!(OwnerInvitation::decode(&file).is_err());
+}
+
+#[test]
+fn named_capsule_opens_before_the_reader_checks_the_signed_offer_schema() {
+    use crate::pairing::Code;
+
+    let (owner, issuer, mut state, _) = fixture();
+    let other = NodeIdentity::generate().unwrap();
+    let request = other
+        .request_enrollment(state.anchor(), state.checkpoint(), "other", NOW)
+        .unwrap();
+    let enrolled = state
+        .enroll(&owner, &request, request.fingerprint().unwrap(), NOW)
+        .unwrap();
+    state.apply_chain(&[enrolled], NOW).unwrap();
+    let suspended = state
+        .set_node_suspended(&owner, other.id(), true, NOW)
+        .unwrap();
+    state.apply_chain(&[suspended], NOW).unwrap();
+    let name = "laptop";
+    let mut opts = options();
+    opts.purpose = Purpose::NamedNode {
+        name: name.into(),
+        inviter: issuer.id().into(),
+        continuation: None,
+    };
+    let issued = OwnerInvitation::issue(&owner, &state, &issuer, opts, NOW).unwrap();
+    let invite = issued.invitation();
+    let account = &invite.offer().offer.service.account_id;
+    let cluster = &state.anchor().cluster_id;
+    let code = Code::named("private cluster", name).unwrap();
+    let reader = Code::parse(&code.expose()).unwrap();
+    let open_capsule = |bytes: &[u8]| {
+        let capsule = code.seal(account, cluster, NOW, true, bytes).unwrap();
+        reader.open(account, cluster, NOW, true, &capsule).unwrap()
+    };
+
+    let bytes = open_capsule(&invite.encode().unwrap());
+    let decoded = Invitation::decode(&bytes).unwrap();
+    assert_eq!(decoded.offer(), invite.offer());
+    assert_eq!(
+        decoded.offer().offer.suspension_generation,
+        state.checkpoint().revision
+    );
+    let mut file: Value = serde_json::from_slice(&bytes).unwrap();
+    let offer = &mut file["offer"]["offer"];
+
+    // A newer issuer can sign a field the reader does not understand.
+    offer["test_future_field"] = json!(1);
+    let signature = owner
+        .0
+        .sign(&signing_input(OFFER_DOMAIN, offer, MAX_OFFER_BYTES).unwrap());
+    file["offer"]["signature"] = json!(signature.to_bytes().as_slice());
+    let bytes = open_capsule(&serde_jcs::to_vec(&file).unwrap());
+    let error = Invitation::decode(&bytes).err().unwrap();
+    assert!(error.to_string().contains("gent version"));
+    assert!(!format!("{error:#}").contains("test_future_field"));
 }
 
 #[test]
