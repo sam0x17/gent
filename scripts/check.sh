@@ -54,6 +54,7 @@ CARGO_PROFILE_TEST_OPT_LEVEL=1 \
     CARGO_PROFILE_TEST_OVERFLOW_CHECKS=true \
     RUST_TEST_THREADS="${RUST_TEST_THREADS:-2}" \
     cargo test --workspace --locked
+bash scripts/test_invitation_compat.sh
 cargo build -p gent-link --bin gent --locked
 
 # Respect Cargo's selected target directory, including absolute overrides.
