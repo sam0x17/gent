@@ -5,6 +5,7 @@ mod codex;
 pub(in crate::integration) use claude::fresh as fresh_claude;
 pub(super) use claude::recovery as claude_recovery;
 pub(super) use codex::connect_or_start;
+pub(crate) use codex::endpoint_absent;
 mod process;
 use super::{Host, install};
 use anyhow::{Context, Result, ensure};
@@ -31,6 +32,39 @@ async fn probe(socket: &Path) -> Result<Value> {
     tokio::time::timeout(Duration::from_secs(3), crate::wake::codex::inspect(socket))
         .await
         .context("Codex did not respond to the live probe")?
+}
+
+pub(crate) fn terminal_profile<'a>(home: &Path, socket: &'a Path) -> Result<&'a Path> {
+    let directory = socket
+        .parent()
+        .and_then(Path::parent)
+        .context("missing Codex profile")?;
+    let (_, expected) = install::codex_runtime_target(home, Some(directory.into()), true)?;
+    ensure!(
+        expected == socket,
+        "standalone chat requires its managed default socket"
+    );
+    Ok(directory)
+}
+
+/// A registered terminal that has incoming work may repair only its installed
+/// default endpoint. Custom sockets continue to be managed by their owner.
+pub(crate) async fn ensure_terminal_endpoint(
+    home: &Path,
+    socket: &Path,
+    binary: &Path,
+) -> Result<()> {
+    let directory = terminal_profile(home, socket)?;
+    let verify = || terminal_profile(home, socket).map(|_| ());
+    connect_or_start(
+        directory,
+        socket,
+        Some(binary),
+        || std::future::ready(verify()),
+        || probe(socket),
+    )
+    .await?;
+    verify()
 }
 
 pub(crate) async fn status(

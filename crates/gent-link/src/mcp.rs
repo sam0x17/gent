@@ -661,6 +661,7 @@ impl ServerHandler for GentMcp {
                 .as_ref()
                 .is_none_or(|a| !a.contains_key("name"));
         let mut registration_name = crate::integration::naming::Source::Title(None);
+        let mut codex_wake = None;
         let mut host_files = None;
         let mut remote_conversation = None;
         let credential = match &self.credentials {
@@ -731,6 +732,9 @@ impl ServerHandler for GentMcp {
                 let resolved = bindings
                     .credential(client, &meta, &call.name, &arguments)
                     .and_then(|credential| {
+                        if matches!(operation, "identity" | "register") {
+                            codex_wake = bindings.codex_wake_target(&meta);
+                        }
                         if needs_name {
                             registration_name =
                                 bindings.registration_name(&meta, &credential, &arguments)?;
@@ -951,6 +955,11 @@ impl ServerHandler for GentMcp {
         Ok(match result {
             Ok(mut value) => {
                 crate::chats::expose(&mut value);
+                if let Some((thread, socket)) = codex_wake {
+                    value["codex_wake"] =
+                        crate::wake::codex::diagnose_thread(&self.home, socket.as_deref(), &thread)
+                            .await;
+                }
                 if matches!(self.credentials, Credentials::Remote(_))
                     && matches!(
                         operation,
@@ -1055,11 +1064,11 @@ pub async fn run(
         let Credentials::Host(bindings) = &credentials else {
             unreachable!()
         };
-        Some(crate::wake::codex::Runner::start(
-            home.clone(),
-            socket,
-            bindings.clone(),
-        )?)
+        let watcher =
+            crate::wake::codex::Runner::start(home.clone(), socket.clone(), bindings.clone())?;
+        let terminal =
+            crate::wake::codex::standalone::watch(home.clone(), socket, bindings.clone());
+        Some((watcher, terminal))
     } else {
         None
     };

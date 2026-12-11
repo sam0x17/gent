@@ -43,17 +43,27 @@ def main():
                 assert daemon.poll() is None and time.monotonic() < deadline
                 time.sleep(.05)
             codex = connect('codex')
-            a, b = {'threadId': 'thread-a', 'sessionId': 'same-root'}, {'threadId': 'thread-b', 'sessionId': 'same-root'}
-            aid = codex.call('gent_register', {'name': 'a', 'provider': 'codex'}, meta=a)[0]['agent']['id']
+            a, b = {'threadId': str(uuid.uuid4()), 'sessionId': 'same-root'}, {'threadId': 'thread-b', 'sessionId': 'same-root'}
+            registered = codex.call('gent_register', {'name': 'a', 'provider': 'codex'}, meta=a)[0]
+            assert registered['codex_wake']['state'] == 'socket_unavailable'
+            assert registered['codex_wake']['thread_id'] == a['threadId']
+            assert codex.call('gent_identity', meta=a)[0]['codex_wake'] == registered['codex_wake']
+            aid = registered['agent']['id']
             bid = codex.call('gent_register', {'name': 'b', 'provider': 'codex'}, meta=b)[0]['agent']['id']
             assert aid != bid
-            codex.call('gent_identity', {'threadId': 'thread-a'}, error=True, meta=b)
+            codex.call('gent_identity', {'threadId': a['threadId']}, error=True, meta=b)
             codex.call('gent_identity', error=True, meta={'sessionId': 'same-root'})
             assert codex.call('gent_identity', meta=b)[0]['agent']['id'] == bid
             duplicate = connect('codex')
             duplicate.call('gent_identity', error=True, meta=a)
             duplicate.close()
             codex.close()
+            polling = Client(base + ['mcp', 'serve', '--host', 'codex'], client_name='codex-mcp-client')
+            clients.append(polling)
+            manual = polling.call('gent_identity', meta=a)[0]
+            assert manual['agent']['id'] == aid and manual['codex_wake']['state'] == 'socket_not_configured'
+            assert polling.call('gent_inbox', meta=a)[0] == []
+            polling.close()
             codex = connect('codex')
             assert codex.call('gent_identity', meta=a)[0]['agent']['id'] == aid
 
@@ -74,6 +84,7 @@ def main():
 
             claude.call('gent_identity', error=True, meta={'claudecode/toolUseId': 'no-hook'})
             old = call('chat-old', 'gent_register', {'name': 'old', 'provider': 'claude-code'})['agent']['id']
+            assert 'codex_wake' not in call('chat-old', 'gent_identity')
             new = call('chat-new', 'gent_register', {'name': 'new', 'provider': 'claude-code'})['agent']['id']
             child = call('chat-old', 'gent_register', {'name': 'child', 'provider': 'claude-code'}, agent='child')['agent']['id']
             assert len({aid, bid, old, new, child}) == 5

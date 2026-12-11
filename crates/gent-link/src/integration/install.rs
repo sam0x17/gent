@@ -882,7 +882,7 @@ fn delivery_next(host: Host, status: &Value) -> &'static str {
             "Reload VS Code and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start custom socket servers separately. The VS Code route is experimental. Call a Gent tool in that chat and verify delivery before leaving it unattended."
         }
         Host::Codex => {
-            "Run gent integration start codex, then open or resume the chat using codex --remote unix:// (custom sockets must be started and selected separately). For VS Code, install with --vscode and reload the editor. An embedded chat is not attached automatically. Check gent integration status codex --live, then verify delivery in the intended chat."
+            "Open Codex and call gent_identity in the chat. On the managed default socket Gent can deliver to the same terminal after first sign-in. Alternatively, run gent integration start codex and use codex --remote unix://. Start and select custom sockets separately. For VS Code, install with --vscode and reload the editor. Verify a message and reply in the intended chat."
         }
         Host::ClaudeCode => {
             "Restart Claude Code or reload its VS Code extension, then call a Gent tool in the intended chat. Keep it running and allow the required Gent tools. Verify delivery before leaving it unattended; installing the plugin alone does not prove it is loaded."

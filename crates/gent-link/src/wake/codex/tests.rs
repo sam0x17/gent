@@ -212,6 +212,129 @@ async fn server_approval_requests_are_never_answered() {
 mod babysit;
 
 #[tokio::test]
+async fn wake_diagnostic_reads_only_metadata_for_the_callers_exact_thread() {
+    let thread = uuid::Uuid::now_v7().to_string();
+    let other = uuid::Uuid::now_v7().to_string();
+    for (id, status, direct, expected) in [
+        (&thread, "idle", true, "ready"),
+        (&thread, "active", true, "ready"),
+        (&thread, "notLoaded", true, "thread_not_loaded"),
+        (&thread, "idle", false, "direct_input_unavailable"),
+        (&thread, "systemError", true, "thread_unverified"),
+        (&other, "active", true, "thread_unverified"),
+    ] {
+        let reply = json!({"thread":{"id":id,"status":{"type":status},
+            "canAcceptDirectInput":direct,"preview":"private host text"}});
+        let f = Fixture::respond(move |_| Some(reply.clone()));
+        let report = diagnose_thread(f._root.path(), Some(&f.path), &thread).await;
+        assert_eq!(report["state"], expected);
+        assert_eq!(report["thread_id"], thread);
+        assert!(!report.to_string().contains("private host text"));
+        assert!(!report.to_string().contains(&other));
+        if status == "notLoaded" {
+            assert!(
+                report["guidance"]
+                    .as_str()
+                    .unwrap()
+                    .contains("codex resume")
+            );
+        }
+        let calls = f.requests.lock().unwrap();
+        assert_eq!(
+            calls
+                .iter()
+                .map(|c| c["method"].as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["initialize", "initialized", "thread/read"]
+        );
+        assert_eq!(
+            calls[2]["params"],
+            json!({"threadId":thread,"includeTurns":false})
+        );
+    }
+}
+
+#[tokio::test]
+async fn wake_diagnostic_reports_standalone_eligibility_only_for_the_bound_cli() {
+    let thread = uuid::Uuid::now_v7().to_string();
+    let other = uuid::Uuid::now_v7().to_string();
+    for (id, source, ephemeral, managed, expected, checks) in [
+        (&thread, "cli", false, true, "eligible_unverified", 1),
+        (&thread, "cli", false, false, "thread_not_loaded", 1),
+        (&thread, "cli", true, true, "thread_not_loaded", 0),
+        (&thread, "vscode", false, true, "thread_not_loaded", 0),
+        (&other, "cli", false, true, "thread_unverified", 0),
+    ] {
+        let reply = json!({"thread":{"id":id,"source":source,"ephemeral":ephemeral,
+            "status":{"type":"notLoaded"},"canAcceptDirectInput":false}});
+        let f = Fixture::respond(move |_| Some(reply.clone()));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let checked = calls.clone();
+        let report = diagnostic::diagnose(Some(&f.path), &thread, move |_| {
+            checked.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            managed
+        })
+        .await;
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), checks);
+        assert_eq!(report["state"], expected);
+        assert_eq!(report["thread_id"], thread);
+        if expected == "eligible_unverified" {
+            assert_eq!(report["route"], "standalone_queue");
+            let guidance = report["guidance"].as_str().unwrap();
+            assert!(guidance.contains("Leave this Codex CLI chat open"));
+            assert!(!guidance.contains("gent_inbox") && !guidance.contains("resume"));
+        } else {
+            assert!(report.get("route").is_none());
+        }
+        let requests = f.requests.lock().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2]["method"], "thread/read");
+        assert_eq!(
+            requests[2]["params"],
+            json!({"threadId":thread,"includeTurns":false})
+        );
+    }
+}
+
+#[tokio::test]
+async fn wake_diagnostic_handles_missing_or_stalled_socket_and_opaque_thread_ids() {
+    let root = tempfile::tempdir_in("/tmp").unwrap();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let socket = root.path().join("server.sock");
+    let thread = uuid::Uuid::now_v7().to_string();
+    assert_eq!(
+        diagnose_thread(root.path(), None, &thread).await["state"],
+        "socket_not_configured"
+    );
+    assert_eq!(
+        diagnose_thread(root.path(), Some(&socket), &thread).await["state"],
+        "socket_unavailable"
+    );
+    let opaque = diagnose_thread(root.path(), Some(&socket), "private-opaque-id").await;
+    assert_eq!(opaque["state"], "thread_id_unavailable");
+    assert!(!opaque.to_string().contains("private-opaque-id"));
+    let managed = || diagnostic::diagnose(Some(&socket), &thread, |_| true);
+    let absent = managed().await;
+    assert_eq!(absent["state"], "eligible_unverified");
+    assert_eq!(absent["route"], "standalone_queue");
+    assert!(!socket.exists());
+    // Refused connections also qualify, but an unsafe or unresponsive
+    // endpoint must never be treated as an absent managed server.
+    drop(UnixListener::bind(&socket).unwrap());
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(managed().await["state"], "eligible_unverified");
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+    assert_eq!(managed().await["state"], "socket_unavailable");
+    std::fs::remove_file(&socket).unwrap();
+    let _stalled = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let report = tokio::time::timeout(Duration::from_secs(3), managed())
+        .await
+        .expect("whole probe must respect its deadline");
+    assert_eq!(report["state"], "probe_timed_out");
+}
+
+#[tokio::test]
 async fn system_error_needs_a_recognized_latest_terminal_failure_and_empty_queue() -> Result<()> {
     for case in [
         "eligible",

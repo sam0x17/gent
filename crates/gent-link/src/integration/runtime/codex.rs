@@ -20,7 +20,7 @@ pub(in crate::integration) struct NativeStart {
     app_server_version: Option<String>,
 }
 
-fn endpoint_absent(error: &anyhow::Error) -> bool {
+pub(crate) fn endpoint_absent(error: &anyhow::Error) -> bool {
     error.chain().any(|cause| {
         cause
             .downcast_ref::<std::io::Error>()

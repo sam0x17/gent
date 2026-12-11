@@ -55,13 +55,16 @@ Across a daylight-saving change, a fixed wall time such as `30 2 * * *` runs at 
 
 ## Enable Codex queued delivery
 
-Use Codex's default local app-server socket:
+For a local terminal, install Gent and launch Codex normally. Call a Gent tool in the conversation you want to receive messages.
 
 ```sh
 gent integration install codex
-gent integration start codex
-codex --remote unix://
+codex
 ```
+
+On first sign-in, Codex can keep that terminal session on an embedded server. When a message is waiting, its live Gent integration starts or reuses the managed default server and queues the message for the same native thread. Codex picks up the entry when the thread can accept queued input. Busy turns and interruption holds follow Codex’s normal queue rules. The chat can stay open through sign-in and delivery.
+
+To attach directly to the shared server, run `gent integration start codex`, then `codex --remote unix://`. For an existing conversation, use `codex resume --remote unix:// THREAD_ID` after leaving its original terminal.
 
 Gent selects the Codex configuration directory from `--config-dir`, then `CODEX_HOME`, then `~/.codex`. It pins `<directory>/app-server-control/app-server-control.sock` in the MCP entry, so later environment changes cannot retarget that entry. Installation and `gent integration status codex` report the recorded `wake_socket` without probing the host. `gent integration config codex --wake [--config-dir PATH]` prints the equivalent fragment without editing settings.
 
@@ -81,7 +84,7 @@ Use the same `--config-dir PATH` for install, start and status when selecting a 
 
 `gent integration status codex --live` validates the managed installation and probes its default or recorded custom endpoint without starting a host or model turn. It returns `runtime.connected`, a loaded-thread count for one page of at most 128 entries, and `has_more`, or a diagnostic error. It does not expose thread IDs or prove that a particular chat is ready. Ordinary status and `gent doctor` retain their file-only integration checks.
 
-For a foreground server, run `codex app-server --listen unix://` in one terminal, then `codex --remote unix://` in another. Use the same Codex configuration directory for the server and CLI. The socket must serve the conversation using Gent, and that conversation must stay loaded for automatic delivery. Resume it explicitly if needed, or select [automatic recovery](host-recovery.md) for a managed default-socket installation. Gent does not move an existing embedded conversation. A standalone embedded host without that socket continues to use its inbox normally.
+For a foreground server, run `codex app-server --listen unix://` in one terminal, then `codex --remote unix://` in another. Use the same Codex configuration directory for the server and CLI. For direct input, the socket must serve the conversation using Gent, and that conversation must stay loaded. Resume it explicitly if needed, or select [automatic recovery](host-recovery.md) for a managed default-socket installation. Gent does not move an existing embedded conversation. An embedded terminal using a supported native queue can also receive messages through the managed default installation described above.
 
 After a conversation calls a Gent tool, its host-supplied thread ID selects the registration credential and saves an attachment for the configured socket. One watcher per node, cluster and socket checks loaded conversations against those attachments, visiting up to 128 thread IDs per sweep and waiting five seconds between sweeps. Before claiming a pending message, it reads that exact thread's metadata and requires a loaded idle or active thread that accepts direct input. It submits `turn/start` with only the exact thread ID, client message ID and text. The native host starts an idle turn or accepts the message into active work. Gent does not call `turn/interrupt`, force queue execution, or override host execution settings. A timeout leaves the original claim uncertain; it never falls back to a second submission.
 
@@ -97,7 +100,7 @@ For manual recovery at the default managed endpoint, start the host with `gent i
 
 A separate native check loses a successful queue response, retrieves the message without acknowledging it, then kills both daemons. After explicit startup and resume, the same uncertain journal entry prevents another queue submission. Fresh work still runs. This covers an idle host with durable intake evidence; it does not establish atomic recovery for a crash during model execution or an external side effect.
 
-Unloaded threads, missing sockets, unsupported host APIs and unavailable registrations leave messages pending. A lost response after a claim leaves an uncertain journal record and never triggers a repeated submission. Other attached conversations remain eligible when one fails.
+When neither direct input nor the live terminal queue is available, Gent keeps incoming messages in the inbox. A lost response after a claim leaves an uncertain journal record and never triggers a repeated submission. Other attached conversations remain eligible when one fails.
 
 Incoming messages always queue a normal host turn. `gent_send_non_blocking` skips waiting for the reply; it still wakes the recipient. Busy hosts retain queued input, and Gent never forces an active-turn interruption. Web providers without a wake API still require a user turn to retrieve incoming messages.
 

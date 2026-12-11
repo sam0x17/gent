@@ -360,6 +360,7 @@ fn lock(path: &Path) -> Result<File> {
 
 struct Binding {
     credential: String,
+    codex_thread: Option<String>,
     _opened: crate::mcp::binding::Opened,
 }
 impl Binding {
@@ -367,6 +368,7 @@ impl Binding {
         let opened = crate::mcp::binding::open(path, cfg, true)?;
         Ok(Self {
             credential: opened.credential.clone(),
+            codex_thread: None,
             _opened: opened,
         })
     }
@@ -417,6 +419,7 @@ impl Bindings {
             let binding = Binding::open(&self.folder.join(format!("{key}.key")), &self.cfg)?;
             self.active.insert(key.clone(), binding);
         }
+        let binding = self.active.get_mut(&key).expect("host binding was opened");
         if self.host == Host::Codex
             && let Some(thread) = meta.get("threadId").and_then(Value::as_str)
             && wake::valid_thread(thread)
@@ -425,11 +428,34 @@ impl Bindings {
                 &self.folder,
                 &self.cfg,
                 thread,
-                &self.active[&key].credential,
+                &binding.credential,
                 self.wake_endpoint.as_deref(),
             )?;
+            if self.wake_endpoint.is_some() && binding.codex_thread.is_none() {
+                binding.codex_thread = Some(thread.to_owned());
+            }
         }
-        Ok(self.active[&key].credential.clone())
+        Ok(binding.credential.clone())
+    }
+
+    /// Only threads authenticated on this still-open MCP connection are eligible
+    /// for standalone delivery. A saved registration does not establish a live TUI.
+    pub(crate) fn terminal_threads(&self) -> Vec<String> {
+        self.active
+            .values()
+            .filter_map(|binding| binding.codex_thread.clone())
+            .collect()
+    }
+
+    /// Called after credential() has authenticated this call's host metadata.
+    pub(crate) fn codex_wake_target(&self, meta: &Value) -> Option<(String, Option<PathBuf>)> {
+        if self.host != Host::Codex {
+            return None;
+        }
+        Some((
+            meta["threadId"].as_str()?.to_owned(),
+            self.wake_endpoint.clone(),
+        ))
     }
 
     fn ticket(&self, meta: &Value, tool: &str, arguments: &Value) -> Result<Ticket> {

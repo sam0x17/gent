@@ -75,6 +75,9 @@ getrandom.workspace = true
 [build-dependencies]
 serde_json.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
+
 [dev-dependencies]
 gent-daemon = { workspace = true, features = ["test-entitlements"] }
 rcgen = "0.14"

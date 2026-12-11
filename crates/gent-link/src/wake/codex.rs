@@ -22,10 +22,13 @@ const RPC_TIMEOUT: Duration = Duration::from_secs(10);
 mod babysit;
 mod daemon;
 pub(crate) use daemon::maintain_babysitter;
+mod diagnostic;
+pub(crate) use diagnostic::diagnose_thread;
 mod direct;
 pub(crate) mod fresh;
 mod ordinary;
 pub(crate) mod recovery;
+pub(crate) mod standalone;
 
 /// Owner diagnostic only. Initialization and a bounded list never load a thread
 /// or submit input; returning a count avoids exporting unrelated conversation IDs.
@@ -234,20 +237,56 @@ async fn dispatch(
     credential: &str,
     recipient: Option<&str>,
 ) -> Result<()> {
+    dispatch_input(home, registry, thread, credential, Route::Direct(recipient)).await
+}
+
+/// The runner has verified the managed default endpoint and the live local CLI binding.
+pub(super) async fn dispatch_standalone(
+    home: &Path,
+    registry: &Registry,
+    thread: &str,
+    credential: &str,
+) -> Result<()> {
+    dispatch_input(
+        home,
+        registry,
+        thread,
+        credential,
+        Route::Standalone(standalone::managed_terminal),
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Route<'a> {
+    Direct(Option<&'a str>),
+    /// Recheck the caller's live terminal and managed opt-in after asynchronous host reads.
+    Standalone(fn(&Path, &Path) -> bool),
+}
+
+async fn dispatch_input(
+    home: &Path,
+    registry: &Registry,
+    thread: &str,
+    credential: &str,
+    route: Route<'_>,
+) -> Result<()> {
     let socket = &registry.endpoint;
     // The attached wake owner still collects receipts and relay replies. Catch-up
     // handles only new pending messages on a host state that older owners declined.
-    let recovery = if recipient.is_some() {
-        Ok(())
-    } else {
-        direct::collect(home, socket, thread, credential, None).await
+    let recovery = match route {
+        Route::Direct(Some(_)) => Ok(()),
+        Route::Direct(None) => direct::collect(home, socket, thread, credential, None).await,
+        Route::Standalone(_) => collect_standalone(home, registry, thread, credential).await,
     };
     // Registration may still be in flight. Revoked or otherwise unavailable
     // agents leave the pending path without any external host operation.
     let Ok(pending) = agent(home, credential, AgentOp::WakePending).await else {
         return Ok(());
     };
-    if recipient.is_some_and(|id| pending["agent"] != id) {
+    if let Route::Direct(Some(id)) = route
+        && pending["agent"] != id
+    {
         return Ok(());
     }
     let format = gent_protocol::wake::PromptFormat::negotiate(&pending);
@@ -258,14 +297,29 @@ async fn dispatch(
         return recovery;
     }
     let mut host = Host::connect(socket).await?;
-    let Some(ready) = host.input_ready(thread).await? else {
+    let Some(ready) = host.ready_for(thread, route).await? else {
         return Ok(());
     };
-    if recipient.is_some()
+    let catch_up = matches!(route, Route::Direct(Some(_)));
+    if catch_up
         && (ready == InputReady::Normal
             || !crate::integration::refresh::codex_sockets(home)?.contains(socket))
     {
         return Ok(());
+    }
+    if let Route::Standalone(still_live) = route {
+        // The queue need not be empty. Probe one entry for protocol support
+        // before the durable claim, without walking other queued inputs.
+        let page = host
+            .rpc("thread/queue/list", json!({"threadId":thread,"limit":1}))
+            .await?;
+        ensure!(
+            page["data"].as_array().is_some_and(|data| data.len() <= 1),
+            "invalid Codex queue page"
+        );
+        if !still_live(home, socket) {
+            return recovery;
+        }
     }
     // One claim per agent per sweep. The daemon enforces durable budgets.
     let message = pending[0]["message_id"]
@@ -291,10 +345,9 @@ async fn dispatch(
     // Any cancellation, error or lost response beyond the committed claim
     // leaves evidence. No external submission is retried here.
     if ready != InputReady::Normal
-        && (host.input_ready(thread).await? != Some(ready)
+        && (host.ready_for(thread, route).await?.as_ref() != Some(&ready)
             || registry.credential(thread)?.as_deref() != Some(credential)
-            || (recipient.is_some()
-                && !crate::integration::refresh::codex_sockets(home)?.contains(socket)))
+            || (catch_up && !crate::integration::refresh::codex_sockets(home)?.contains(socket)))
     {
         return Ok(());
     }
@@ -316,7 +369,15 @@ async fn dispatch(
     let delivery: gent_protocol::wake::WakeDelivery =
         serde_json::from_value(checked["delivery"].clone())?;
     let prompt = super::claimed_prompt(&delivery, &checked)?;
-    let submission = host.submit(thread, &attempt, &prompt).await?;
+    let submission = match route {
+        Route::Standalone(still_live) => {
+            if !still_live(home, socket) {
+                return recovery;
+            }
+            host.enqueue(thread, &attempt, &prompt).await?
+        }
+        Route::Direct(_) => host.submit(thread, &attempt, &prompt).await?,
+    };
     agent(
         home,
         credential,
@@ -328,6 +389,35 @@ async fn dispatch(
     )
     .await?;
     recovery
+}
+
+async fn collect_standalone(
+    home: &Path,
+    registry: &Registry,
+    thread: &str,
+    credential: &str,
+) -> Result<()> {
+    let target = WakeTarget::Codex {
+        thread_id: thread.into(),
+    };
+    let records = agent(home, credential, AgentOp::WakeDirectPending { target }).await?;
+    if records["pending"]
+        .as_array()
+        .context("invalid direct wake list")?
+        .is_empty()
+    {
+        return Ok(());
+    }
+    // A queue ID can differ from the eventual turn ID. The attached collector
+    // already matches the stable client ID and prompt hash in persisted history.
+    // Leave loaded threads to their attached sweep.
+    let socket = &registry.endpoint;
+    let mut host = Host::connect(socket).await?;
+    if host.standalone_thread(thread).await? {
+        drop(host);
+        return direct::collect(home, socket, thread, credential, None).await;
+    }
+    Ok(())
 }
 
 /// Authenticate a local endpoint before any protocol data is sent.
@@ -368,6 +458,7 @@ pub(crate) async fn connect_socket(
 #[derive(PartialEq)]
 enum InputReady {
     Normal,
+    StandaloneQueue,
     ProviderFailure {
         turn: uuid::Uuid,
         completed: i64,
@@ -493,15 +584,22 @@ impl Host {
         })?
     }
 
-    async fn input_ready(&mut self, thread: &str) -> Result<Option<InputReady>> {
-        let value = self
+    async fn thread_metadata(&mut self, thread: &str) -> Result<Value> {
+        let mut value = self
             .rpc(
                 "thread/read",
                 json!({"threadId":thread,"includeTurns":false}),
             )
             .await?;
-        let metadata = &value["thread"];
-        ensure!(metadata["id"] == thread, "Codex returned another thread");
+        ensure!(
+            value["thread"]["id"] == thread,
+            "Codex returned another thread"
+        );
+        Ok(value["thread"].take())
+    }
+
+    async fn input_ready(&mut self, thread: &str) -> Result<Option<InputReady>> {
+        let metadata = self.thread_metadata(thread).await?;
         if metadata["canAcceptDirectInput"] != true {
             return Ok(None);
         }
@@ -554,6 +652,41 @@ impl Host {
         )
     }
 
+    async fn standalone_thread(&mut self, thread: &str) -> Result<bool> {
+        let metadata = self.thread_metadata(thread).await?;
+        Ok(Self::standalone_candidate(&metadata))
+    }
+
+    fn standalone_candidate(metadata: &Value) -> bool {
+        metadata["status"]["type"] == "notLoaded"
+            && metadata["source"] == "cli"
+            && metadata["ephemeral"] == false
+    }
+
+    async fn ready_for(&mut self, thread: &str, route: Route<'_>) -> Result<Option<InputReady>> {
+        match route {
+            Route::Direct(_) => self.input_ready(thread).await,
+            Route::Standalone(_) => Ok(self
+                .standalone_thread(thread)
+                .await?
+                .then_some(InputReady::StandaloneQueue)),
+        }
+    }
+
+    async fn enqueue(&mut self, thread: &str, attempt: &str, prompt: &str) -> Result<String> {
+        let result = self.rpc("thread/queue/add", json!({
+            "threadId":thread, "clientUserMessageId":attempt, "input":[{"type":"text","text":prompt}]
+        })).await?;
+        let queued = &result["queuedSubmission"];
+        ensure!(
+            queued["clientUserMessageId"] == attempt
+                && matches!(queued["input"].as_array().map(Vec::as_slice),
+                Some([item]) if item["type"] == "text" && item["text"] == prompt),
+            "Codex returned another queued input"
+        );
+        Self::submission_id(&queued["id"])
+    }
+
     async fn submit(&mut self, thread: &str, attempt: &str, prompt: &str) -> Result<String> {
         // Ordinary native input starts an idle turn or appends to an active
         // one. Do not park it in the next-turn queue, interrupt work, or change
@@ -565,12 +698,13 @@ impl Host {
             "input":[{"type":"text","text":prompt}]}),
             )
             .await?;
-        let id = result["turn"]["id"]
-            .as_str()
-            .context("missing host turn ID")?;
-        let parsed = uuid::Uuid::parse_str(id)?;
+        Self::submission_id(&result["turn"]["id"])
+    }
+
+    fn submission_id(value: &Value) -> Result<String> {
+        let id = value.as_str().context("missing host submission ID")?;
         ensure!(
-            !parsed.is_nil() && parsed.to_string() == id,
+            crate::integration::wake::valid_thread(id),
             "invalid host submission ID"
         );
         Ok(id.into())
