@@ -12,16 +12,27 @@ pub(super) struct InboxPage {
     pub file_checkin_ids: BTreeSet<String>,
 }
 
-pub(super) async fn inbox(home: &Path, credential: String) -> anyhow::Result<InboxPage> {
+pub(super) async fn inbox(
+    home: &Path,
+    credential: String,
+    message: Option<&Value>,
+) -> anyhow::Result<InboxPage> {
+    let action = match message {
+        Some(value) => AgentOp::InboxMessageWithHints {
+            message_id: serde_json::from_value(value.clone())
+                .map_err(|_| anyhow::anyhow!("invalid inbox message ID"))?,
+        },
+        None => AgentOp::InboxWithHints,
+    };
     let request = Request::Agent {
         credential: credential.clone(),
-        action: AgentOp::InboxWithHints,
+        action,
     };
     match gent_daemon::request(home, request).await {
         Ok(page) => Ok(serde_json::from_value(page)?),
         // Older native daemons return exactly this when request decoding fails,
         // before dispatch. An ambiguous transport error must not repeat a read.
-        Err(error) if error.to_string() == "invalid request" => {
+        Err(error) if message.is_none() && error.to_string() == "invalid request" => {
             let messages = gent_daemon::request(
                 home,
                 Request::Agent {

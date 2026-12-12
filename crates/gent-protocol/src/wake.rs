@@ -202,12 +202,39 @@ impl WakeDelivery {
         self.prompt_for(PromptFormat::ReplyExpectation)
     }
 
+    /// Quip external mail accepts at most 64 KiB of UTF-8 and excludes NUL.
+    /// Keep the complete message and its attachments in the recipient's inbox.
+    pub fn host_prompt(&self, target: &WakeTarget, format: PromptFormat) -> String {
+        let prompt = self.prompt_for(format);
+        if matches!(target, WakeTarget::Quip { .. }) && !quip_accepts_body(&prompt) {
+            self.quip_inbox_prompt()
+        } else {
+            prompt
+        }
+    }
+
+    pub fn quip_inbox_prompt(&self) -> String {
+        format!(
+            "Call gent_inbox with message_id {} to read this message from sender {}. The result contains the full message, any attachments, and the instructions for responding.",
+            self.message.id, self.message.sender
+        )
+    }
+
     /// Recover the exact input bound at claim time, including after binary
     /// replacement. Recognition does not create another submission right.
     pub fn recorded_prompt(
         &self,
+        target: &WakeTarget,
         matches: impl Fn(&str) -> bool,
     ) -> Option<(PromptFormat, String)> {
+        if let WakeTarget::Quip { .. } = target {
+            // A later rename may let a previously oversized header fit. A retry
+            // must still use the inbox reference originally accepted by Quip.
+            let prompt = self.quip_inbox_prompt();
+            if matches(&prompt) {
+                return Some((PromptFormat::ReplyExpectation, prompt));
+            }
+        }
         [
             PromptFormat::ReplyExpectation,
             PromptFormat::ExplicitReply,
@@ -217,7 +244,9 @@ impl WakeDelivery {
         .into_iter()
         .find_map(|format| {
             let prompt = self.prompt_for(format);
-            matches(&prompt).then_some((format, prompt))
+            let supported =
+                !matches!(target, WakeTarget::Quip { .. }) || quip_accepts_body(&prompt);
+            (supported && matches(&prompt)).then_some((format, prompt))
         })
     }
 
@@ -274,6 +303,10 @@ impl WakeDelivery {
     }
 }
 
+fn quip_accepts_body(body: &str) -> bool {
+    body.len() <= 65_536 && !body.contains('\0')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -324,6 +357,9 @@ mod tests {
 
     #[test]
     fn historical_native_headers_preserve_every_message_kind() {
+        let target = WakeTarget::Codex {
+            thread_id: "thread".into(),
+        };
         let mut delivery: WakeDelivery = serde_json::from_value(json!({
             "message":{"id":"message","exchange_id":"exchange","sender":"s","recipient":"t",
                 "text":"  body\n","reply_to":null,"created_at":1,"expires_at":2,
@@ -399,14 +435,21 @@ mod tests {
                 );
                 assert_eq!(delivery.prompt_for(format), expected);
                 assert_eq!(
-                    delivery.recorded_prompt(|p| p == expected).unwrap().1,
+                    delivery
+                        .recorded_prompt(&target, |p| p == expected)
+                        .unwrap()
+                        .1,
                     expected
                 );
                 if instruction == verbatim {
                     assert_eq!(delivery.prompt(), expected);
                 }
             }
-            assert!(delivery.recorded_prompt(|p| p == "changed body").is_none());
+            assert!(
+                delivery
+                    .recorded_prompt(&target, |p| p == "changed body")
+                    .is_none()
+            );
         }
     }
 }

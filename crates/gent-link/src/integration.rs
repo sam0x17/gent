@@ -257,7 +257,7 @@ fn render_configuration(home: &Path, binary: &Path, host: Host) -> Result<Value>
             Ok(json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args}}}))
         }
         Host::Quip => Ok(json!({"host":host,"mcp":{"servers":{"gent":{
-            "transport":"stdio","scope":"chat","executable":binary,"cwd":home,"args":args,
+            "transport":"stdio","connection_scope":"chat","executable":binary,"cwd":home,"args":args,
             "inherit_environment":["HOME","QUIP_SESSION_ID","QUIP_HOME","QUIP_CONFIG_HOME","QUIP_MCP_SCOPE"]
         }}}})),
         Host::ClaudeCode => {

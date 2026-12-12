@@ -51,12 +51,13 @@ async fn repeated_enable_and_refresh_during_scan_preserve_saved_results() {
 
 #[tokio::test]
 async fn quip_visibility_requires_registration_in_the_host_chat() {
-    let (_temp, home, cfg, _daemon) = fixture().await;
+    let (_temp, home, _, _daemon) = fixture().await;
     assert_eq!(
         status(&home).unwrap()["hosts"]["quip"]["status"],
         "registered_only"
     );
     configure(&home, true).unwrap();
+    let cfg = config::load(&home).unwrap();
     let id = uuid::Uuid::new_v4().to_string();
     let inventory = hosts::Inventory {
         chats: vec![],

@@ -513,6 +513,10 @@ pub enum AgentOp {
     Inbox,
     /// Same bounded inbox page, with separate local notification provenance.
     InboxWithHints,
+    /// Retrieve only this unacknowledged inbox entry, with the same visibility checks.
+    InboxMessageWithHints {
+        message_id: uuid::Uuid,
+    },
     /// Local host adapter operations; not exposed as model-callable MCP tools.
     WakePending,
     WakeClaim {

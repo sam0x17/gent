@@ -33,7 +33,7 @@ fn approval_follows_only_the_exact_owned_command_and_completed_record() {
         entry["args"],
         json!(["--home", spec.home, "mcp", "serve", "--host", "quip"])
     );
-    assert_eq!(entry["scope"], "chat");
+    assert_eq!(entry["connection_scope"], "chat");
     assert_eq!(
         entry["inherit_environment"],
         json!([
@@ -54,7 +54,10 @@ fn approval_follows_only_the_exact_owned_command_and_completed_record() {
     assert_eq!(get(&layout.server), approved);
     for (from, to) in [
         ("serve", "other"),
-        ("scope = \"chat\"", "scope = \"daemon\""),
+        (
+            "connection_scope = \"chat\"",
+            "connection_scope = \"daemon\"",
+        ),
         ("QUIP_SESSION_ID", "OTHER"),
     ] {
         let edited = approved.replace(from, to);

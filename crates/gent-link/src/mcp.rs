@@ -430,7 +430,11 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         (
             "gent_inbox",
             "Retrieve unacknowledged permitted messages, including file bytes. If you answer, call gent_reply with the incoming message's id, or gent_relay_respond with the request's relay.turn_id. A local answer alone is insufficient. Notifications need no answer. Present received relay responses verbatim. Repeat reads retain the same IDs; acknowledge after retrieval.",
-            json!({}),
+            if native_stdio {
+                json!({"message_id":{"type":"string","format":"uuid","description":"Read just this unacknowledged message. Other inbox entries stay unread."}})
+            } else {
+                json!({})
+            },
             vec![],
         ),
         (
@@ -893,10 +897,12 @@ impl ServerHandler for GentMcp {
         let mut file_checkin_ids = std::collections::BTreeSet::new();
         let result = if operation == "inbox" && !matches!(self.credentials, Credentials::Remote(_))
         {
-            receiving::inbox(&self.home, credential).await.map(|page| {
-                file_checkin_ids = page.file_checkin_ids;
-                page.messages
-            })
+            receiving::inbox(&self.home, credential, arguments.get("message_id"))
+                .await
+                .map(|page| {
+                    file_checkin_ids = page.file_checkin_ids;
+                    page.messages
+                })
         } else if matches!(operation, "relay_wait" | "wait" | "send" | "relay_send") {
             let remote = match &self.credentials {
                 Credentials::Remote(registry) => Some(relay_wait::Remote {

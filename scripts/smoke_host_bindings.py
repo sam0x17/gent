@@ -53,8 +53,10 @@ def quip_bindings(base, folder, clients, codex, codex_meta):
     message = codex.call('gent_send_non_blocking', {'recipient': identity['id'],
                          'request_id': codex.request_id(meta=codex_meta),
                          'text': 'Quip binding test'}, meta=codex_meta)[0]['message_id']
-    assert other.call('gent_inbox')[0] == []
-    assert [item['id'] for item in first.call('gent_inbox')[0]] == [message]
+    assert other.call('gent_inbox', {'message_id': message})[0] == []
+    first.call('gent_inbox', {'message_id': 'unknown'}, error=True)
+    assert first.call('gent_inbox', {'message_id': str(uuid.uuid4())})[0] == []
+    assert [item['id'] for item in first.call('gent_inbox', {'message_id': message})[0]] == [message]
     reply = first.call('gent_reply', {'message_id': message, 'request_id': first.request_id(),
                                       'text': 'Quip reply'})[0]['message_id']
     assert any(item['id'] == reply for item in codex.call('gent_inbox', meta=codex_meta)[0])

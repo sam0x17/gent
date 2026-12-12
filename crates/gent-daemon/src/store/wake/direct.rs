@@ -202,7 +202,7 @@ impl StoreSession<'_> {
             .to_owned();
         let delivery = self.direct_delivery(&record.target, source)?;
         record.direct = Some(DirectWake {
-            input_hash: hash(&delivery.prompt_for(format)),
+            input_hash: hash(&delivery.host_prompt(&record.target, format)),
             reply_request_id: request,
             turn_id: None,
             finished: false,
@@ -244,7 +244,7 @@ impl StoreSession<'_> {
         let delivery = self.direct_delivery(&record.target, message)?;
         let direct = record.direct.as_ref().context(UNAVAILABLE)?;
         Ok(delivery
-            .recorded_prompt(|p| hash(p) == direct.input_hash)
+            .recorded_prompt(&record.target, |p| hash(p) == direct.input_hash)
             .map(|(format, _)| (delivery, format)))
     }
 

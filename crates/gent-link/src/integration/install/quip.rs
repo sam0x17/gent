@@ -234,7 +234,7 @@ pub(super) fn edit(
     settings.set(after.as_ref(), remove_default)
 }
 
-// Older Quip parsers reject scope even on disabled entries, invalidating the
+// Older Quip parsers reject connection_scope even on disabled entries, invalidating the
 // entire MCP table. Ask the selected CLI to parse only a synthetic profile.
 pub(super) fn check_support(spec: &Spec) -> Result<()> {
     let binary = super::super::executable::resolve(Host::Quip)?;

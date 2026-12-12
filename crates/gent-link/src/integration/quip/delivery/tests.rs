@@ -26,7 +26,14 @@ async fn daemon_probe_requires_the_profiles_live_private_socket() -> Result<()> 
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     check_socket(&profile).await?;
     drop(daemon);
-    assert!(check_socket(&profile).await.is_err());
+    // Concurrently spawning processes can briefly hold a copy of the
+    // listening fd between fork and exec. The stale socket file stays put.
+    timeout(Duration::from_secs(2), async {
+        while check_socket(&profile).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -271,6 +278,21 @@ async fn worker(root: &Path) -> Result<()> {
     )
     .await?;
     let delivery: WakeDelivery = serde_json::from_value(read["delivery"].clone())?;
+    let mut named = delivery.clone();
+    for suffix in ['"', '<', '>', '&', '\\', '`', '\n', '\u{85}'] {
+        named.sender.name = format!("team{suffix}");
+        assert_eq!(origin_label(&named, &named.prompt()), named.message.sender);
+    }
+    for name in [String::new(), "é".repeat(65)] {
+        named.sender.name = name;
+        assert_eq!(origin_label(&named, &named.prompt()), named.message.sender);
+    }
+    named.sender.name = "é".repeat(64);
+    assert_eq!(origin_label(&named, &named.prompt()), named.sender.name);
+    assert_eq!(
+        origin_label(&named, &named.quip_inbox_prompt()),
+        named.message.sender
+    );
     let binary = executable::resolve(Host::Quip)?;
     let mut expired = delivery.clone();
     expired.message.expires_at = 0;

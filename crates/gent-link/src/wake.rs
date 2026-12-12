@@ -14,11 +14,15 @@ pub(crate) fn claimed_prompt(
     response: &Value,
 ) -> Result<String> {
     use sha2::{Digest, Sha256};
+    let target = serde_json::from_value(response["record"]["target"].clone())
+        .context("missing or invalid native delivery target")?;
     let digest = response["record"]["direct"]["input_hash"]
         .as_str()
         .context("missing direct input hash")?;
     delivery
-        .recorded_prompt(|p| format!("{:x}", Sha256::digest(p.as_bytes())) == digest)
+        .recorded_prompt(&target, |p| {
+            format!("{:x}", Sha256::digest(p.as_bytes())) == digest
+        })
         .map(|(_, prompt)| prompt)
         .context("native delivery does not match the claimed input")
 }

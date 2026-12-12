@@ -1780,11 +1780,21 @@ impl StoreSession<'_> {
                     },
                 )
             }
-            AgentOp::Inbox | AgentOp::InboxWithHints => {
-                let with_hints = matches!(action, AgentOp::InboxWithHints);
-                let mut statement=self.db.prepare("SELECT payload,acknowledged FROM messages m WHERE recipient=?1 AND acknowledged=0
-                    AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=m.id) ORDER BY rowid")?;
-                let rows = statement.query_map([&who.id], |r| {
+            AgentOp::Inbox | AgentOp::InboxWithHints | AgentOp::InboxMessageWithHints { .. } => {
+                let with_hints = !matches!(action, AgentOp::Inbox);
+                let id = match action {
+                    AgentOp::InboxMessageWithHints { message_id } => Some(message_id.to_string()),
+                    _ => None,
+                };
+                let mut sql = String::from("SELECT payload,acknowledged FROM messages m WHERE recipient=?1 AND acknowledged=0
+                    AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=m.id)");
+                if id.is_some() {
+                    sql.push_str(" AND m.id=?2");
+                }
+                sql.push_str(" ORDER BY rowid");
+                let mut statement = self.db.prepare(&sql)?;
+                let params = std::iter::once(who.id.as_str()).chain(id.as_deref());
+                let rows = statement.query_map(rusqlite::params_from_iter(params), |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?))
                 })?;
                 let mut inbox = Vec::new();

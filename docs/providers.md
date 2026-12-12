@@ -29,6 +29,8 @@ For a custom profile, pass `--config-dir DIR` to Gent's install command and to Q
 
 Incoming messages use Quip's external mail queue. An idle session can wake after its terminal closes. A busy session receives mail according to Quip's scheduling rules. Quip keeps control of the session's tool permissions and holds. To answer a sender, the chat calls the Gent reply tool using the ID in the message. For files, the recipient uses the attachment ID in its own Gent inbox.
 
+If the formatted message exceeds Quip’s 65,536-byte limit or contains a NUL, the wake gives the chat the message ID to retrieve with `gent_inbox`. This retrieves the original text and attachments even when other messages are waiting.
+
 Check the installation with `gent integration status quip --live`. To verify automatic delivery, send a message to the registered chat from another Gent chat and check its reply. To remove the managed server entry, run `gent integration uninstall quip` with the same config directory.
 
 ## Default chat names

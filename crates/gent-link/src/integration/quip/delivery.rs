@@ -211,15 +211,7 @@ async fn deliver(
         delivery.message.relay.as_ref().is_some_and(|r| {
             matches!(r.kind, RelayMessageKind::Request | RelayMessageKind::Cancel)
         });
-    // A file check-in's canonical header omits the mutable sender label.
-    // Keep the external envelope stable across a rename and retry.
-    let from = if delivery.message.relay.is_none()
-        && prompt == delivery.prompt_for(PromptFormat::FileCheckin)
-    {
-        &delivery.message.sender
-    } else {
-        &delivery.sender.name
-    };
+    let from = origin_label(delivery, prompt);
     // Supply a complete, anonymous stdin before spawning. Even a crash in Gent
     // cannot give Quip a truncated body under the permanent deduplication ID.
     let mut input = tempfile::tempfile_in(home)?;
@@ -262,6 +254,25 @@ async fn deliver(
     )
     .await?;
     Ok(true)
+}
+
+fn origin_label<'a>(delivery: &'a WakeDelivery, prompt: &str) -> &'a str {
+    let label = &delivery.sender.name;
+    let allowed = (1..=128).contains(&label.len())
+        && !label
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '<' | '>' | '&' | '\\' | '`'));
+    // Inbox references and file check-ins have no display name in their
+    // claimed bytes. Their envelope must also survive a rename on retry.
+    if !allowed
+        || prompt == delivery.quip_inbox_prompt()
+        || (delivery.message.relay.is_none()
+            && prompt == delivery.prompt_for(PromptFormat::FileCheckin))
+    {
+        &delivery.message.sender
+    } else {
+        label
+    }
 }
 
 #[derive(Deserialize)]

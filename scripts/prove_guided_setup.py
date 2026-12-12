@@ -124,7 +124,7 @@ _, state_opt, state, config_opt, config, *cmd = sys.argv
 assert (state_opt, config_opt, cmd) == ("--state-dir", "--config-dir", ["mcp", "list"])
 assert Path(state).parent == Path(config).parent == Path.cwd() and not Path(state).exists()
 entry = tomllib.loads((Path(config) / "settings.toml").read_text())["mcp"]["servers"]["gent"]
-assert entry["scope"] == "chat" and entry["enabled"] is False
+assert entry["connection_scope"] == "chat" and entry["enabled"] is False
 """)
         quip.chmod(0o700)
         env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]

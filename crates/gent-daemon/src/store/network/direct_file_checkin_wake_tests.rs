@@ -120,7 +120,7 @@ async fn direct_file_checkins_preserve_claimed_prompts_and_quiet_old_progress() 
         )?;
         assert_eq!(read["eligible"], true);
         let delivery: WakeDelivery = serde_json::from_value(read["delivery"].clone())?;
-        assert!(delivery.recorded_prompt(|p| p == prompt).is_some());
+        assert!(delivery.recorded_prompt(&target, |p| p == prompt).is_some());
         assert_eq!(
             read["record"]["direct"]["input_hash"],
             crate::store::hash(&prompt)

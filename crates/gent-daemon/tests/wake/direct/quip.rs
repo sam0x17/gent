@@ -19,6 +19,88 @@ fn quip_relay(f: &mut Fixture) -> Direct {
 }
 
 #[test]
+fn quip_inbox_wake_preserves_the_original_text_files_and_claim_after_restart() {
+    use gent_protocol::wake::PromptFormat;
+    use sha2::{Digest, Sha256};
+
+    for body in ["é".repeat(MAX_TEXT_BYTES / 2), "first\0last".into()] {
+        let mut f = Fixture::new();
+        let other = f.send();
+        let sent = ok(f.agent(
+            0,
+            AgentOp::RequestReply {
+                recipient: f.agents[1].clone(),
+                request_id: Uuid::now_v7().to_string(),
+                text: body.clone(),
+                files: vec![FilePart {
+                    name: "note.txt".into(),
+                    media_type: "text/plain".into(),
+                    data_base64: "aGk=".into(),
+                }],
+                file_ids: vec![],
+            },
+        ));
+        let id = sent["message_id"].as_str().unwrap();
+        let session = WakeTarget::Quip {
+            session_id: Uuid::new_v4().to_string(),
+        };
+        let attempt = Uuid::new_v4().to_string();
+        let format = PromptFormat::ReplyExpectation;
+        let claim = ok(f.agent(1, format.claim(id, &attempt, session.clone())));
+        let mail: WakeDelivery = serde_json::from_value(claim["delivery"].clone()).unwrap();
+        let input = mail.host_prompt(&session, format);
+        assert!(input.contains(&format!("gent_inbox with message_id {id}")));
+        assert!(input.contains(&f.agents[0]) && !input.contains(&body));
+        assert_eq!(
+            claim["record"]["direct"]["input_hash"],
+            format!("{:x}", Sha256::digest(input.as_bytes()))
+        );
+        assert_eq!(
+            mail.recorded_prompt(&session, |p| p == input).unwrap().1,
+            input
+        );
+        assert!(
+            mail.recorded_prompt(&session, |p| p == mail.prompt())
+                .is_none()
+        );
+        f.store = Store::open(f.home.path()).unwrap();
+        assert_eq!(
+            ok(f.agent(
+                1,
+                AgentOp::WakeDirectRead {
+                    message_id: id.into(),
+                    attempt_id: attempt,
+                    target: session,
+                }
+            ))["eligible"],
+            true
+        );
+        let select = AgentOp::InboxMessageWithHints {
+            message_id: id.parse().unwrap(),
+        };
+        assert_eq!(ok(f.agent(2, select.clone()))["messages"], json!([]));
+        let inbox = ok(f.agent(1, select.clone()));
+        let entries = inbox["messages"].as_array().unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0]["id"], id);
+        assert_eq!(entries[0]["text"], body);
+        assert_eq!(entries[0]["relay"]["kind"], "request");
+        assert_eq!(entries[0]["files"][0]["data_base64"], "aGk=");
+        assert_eq!(
+            ok(f.agent(1, AgentOp::WakePending))["pending"][0]["message_id"],
+            other
+        );
+        ok(f.agent(
+            1,
+            AgentOp::Ack {
+                message_id: id.into(),
+            },
+        ));
+        assert_eq!(ok(f.agent(1, select))["messages"], json!([]));
+    }
+}
+
+#[test]
 fn quip_recovers_only_the_owned_session_attempt_and_original_payload() {
     let mut f = Fixture::new();
     let mut d = relay(&mut f, vec![]);

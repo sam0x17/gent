@@ -23,7 +23,7 @@ async fn answer(listener: &UnixListener, op: &str, response: Option<Response>) {
 #[tokio::test]
 async fn direct_file_checkins_inbox_keeps_message_array_and_retries_only_unsupported_calls() {
     let fixture = tempfile::tempdir().unwrap();
-    let reader = || inbox(fixture.path(), "native-fixture".into());
+    let reader = || inbox(fixture.path(), "native-fixture".into(), None);
     let listener = UnixListener::bind(fixture.path().join("daemon.sock")).unwrap();
     let messages = json!([{"id":"notice","text":"same text"},{"id":"ordinary","text":"same text"}]);
     let current = json!({"messages":messages,"file_checkin_ids":["notice"]});
@@ -49,6 +49,24 @@ async fn direct_file_checkins_inbox_keeps_message_array_and_retries_only_unsuppo
     });
     assert_eq!(legacy.as_ref().unwrap().messages, messages);
     assert!(legacy.unwrap().file_checkin_ids.is_empty());
+
+    let id = json!(uuid::Uuid::new_v4());
+    let (scoped, ()) = tokio::join!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            inbox(fixture.path(), "native-fixture".into(), Some(&id))
+        ),
+        answer(
+            &listener,
+            "inbox_message_with_hints",
+            Some(Response::Error("invalid request".into()))
+        )
+    );
+    assert!(
+        scoped
+            .expect("scoped inbox fell back to a full inbox read")
+            .is_err()
+    );
 
     // A failed response may follow an actual read. Repeating it could mark
     // newly arrived notices observed before the adapter displayed anything.
