@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "direct/quip.rs"]
+mod quip;
+
 struct Direct {
     message: String,
     attempt: String,

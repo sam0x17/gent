@@ -5,6 +5,14 @@ use gent_protocol::wake::{DirectTurnEvidence, DirectWake, PromptFormat, WakeDeli
 
 const MAX_PENDING: usize = 512;
 
+fn automatic_reply(target: &WakeTarget, message: &Message) -> bool {
+    !matches!(target, WakeTarget::Quip { .. })
+        && message
+            .relay
+            .as_ref()
+            .is_some_and(|r| r.kind == RelayMessageKind::Request)
+}
+
 impl StoreSession<'_> {
     /// A second dispatch reporting the same native turn, at submission or
     /// observation, makes attribution ambiguous even before it finishes.
@@ -123,11 +131,8 @@ impl StoreSession<'_> {
         Ok(record)
     }
 
-    fn direct_delivery(&self, mut message: Message) -> Result<WakeDelivery> {
-        let automatic_reply = message
-            .relay
-            .as_ref()
-            .is_some_and(|r| r.kind == RelayMessageKind::Request);
+    fn direct_delivery(&self, target: &WakeTarget, mut message: Message) -> Result<WakeDelivery> {
+        let automatic_reply = automatic_reply(target, &message);
         // File bytes stay in Gent; host wake bodies carry only attachment metadata.
         for file in &mut message.files {
             file.data_base64.clear();
@@ -147,6 +152,12 @@ impl StoreSession<'_> {
         host: WakeTarget,
         format: PromptFormat,
     ) -> Result<Value> {
+        // Quip replies through Gent tools. Even a claim with omitted format
+        // fields must bind a prompt that gives the explicit reply instruction.
+        let format = match (&host, format) {
+            (WakeTarget::Quip { .. }, PromptFormat::Legacy) => PromptFormat::ReplyExpectation,
+            _ => format,
+        };
         if format == PromptFormat::FileCheckin {
             ensure!(self.is_checkin(message)?, UNAVAILABLE);
         }
@@ -169,7 +180,8 @@ impl StoreSession<'_> {
                 "SELECT COUNT(*) FROM wake_dispatches w JOIN messages m ON m.id=w.message_id
                  WHERE w.agent=?1 AND json_extract(w.payload,'$.direct.finished')=0
                  AND json_extract(m.payload,'$.expires_at')>?2
-                 AND (json_extract(m.payload,'$.relay.kind')='request'
+                 AND ((json_extract(m.payload,'$.relay.kind')='request'
+                       AND json_extract(w.payload,'$.target.host')!='quip')
                       OR json_extract(w.payload,'$.inbox_seen_at') IS NULL)",
                 params![who.id, self.timestamp],
                 |r| r.get(0),
@@ -188,7 +200,7 @@ impl StoreSession<'_> {
             .as_str()
             .context("missing reply request ID")?
             .to_owned();
-        let delivery = self.direct_delivery(source)?;
+        let delivery = self.direct_delivery(&record.target, source)?;
         record.direct = Some(DirectWake {
             input_hash: hash(&delivery.prompt_for(format)),
             reply_request_id: request,
@@ -212,18 +224,61 @@ impl StoreSession<'_> {
         host: &WakeTarget,
     ) -> Result<Value> {
         let record = self.direct_record(who, message, attempt, host)?;
-        let mut result = self.wake_check(who, message, attempt, host)?;
-        if result["eligible"] == true {
-            let delivery = self.direct_delivery(self.message(message)?)?;
-            let input_hash = record.direct.unwrap().input_hash;
-            if let Some((format, _)) = delivery.recorded_prompt(|p| hash(p) == input_hash) {
-                result["delivery"] = json!(delivery);
-                result["explicit_reply_prompt"] = json!(format != PromptFormat::Legacy);
-            } else {
-                result["eligible"] = json!(false);
-            }
+        let delivery = self.eligible_direct_delivery(&record)?;
+        let mut result = json!({"record":record,"eligible":delivery.is_some()});
+        if let Some((delivery, format)) = delivery {
+            result["delivery"] = json!(delivery);
+            result["explicit_reply_prompt"] = json!(format != PromptFormat::Legacy);
         }
         Ok(result)
+    }
+
+    fn eligible_direct_delivery(
+        &self,
+        record: &WakeRecord,
+    ) -> Result<Option<(WakeDelivery, PromptFormat)>> {
+        let message = self.message(&record.message_id)?;
+        if !self.wake_eligible(record, &message)? {
+            return Ok(None);
+        }
+        let delivery = self.direct_delivery(&record.target, message)?;
+        let direct = record.direct.as_ref().context(UNAVAILABLE)?;
+        Ok(delivery
+            .recorded_prompt(|p| hash(p) == direct.input_hash)
+            .map(|(format, _)| (delivery, format)))
+    }
+
+    /// Quip can deduplicate by session and Gent message ID across a lost native
+    /// response. Advertise the bound chat only while its exact input is eligible.
+    pub(super) fn retryable_quip_agents(&self, after: &str) -> Result<BTreeSet<String>> {
+        let mut stmt = self.db.prepare(
+            "SELECT w.agent,w.message_id FROM wake_dispatches w JOIN agents a ON a.id=w.agent
+             JOIN messages m ON m.id=w.message_id AND m.recipient=w.agent
+             WHERE w.agent>?1 AND a.node_id=?2 AND a.revoked=0 AND m.acknowledged=0
+               AND json_extract(w.payload,'$.target.host')='quip' AND json_extract(w.payload,'$.state')='uncertain'
+               AND json_extract(w.payload,'$.direct.finished')=0 AND json_extract(w.payload,'$.inbox_seen_at') IS NULL
+               AND json_extract(m.payload,'$.expires_at')>?3
+               AND NOT EXISTS(SELECT 1 FROM restore_fenced_wakes f WHERE f.message=w.message_id)
+             ORDER BY w.agent",
+        )?;
+        let mut rows = stmt.query(params![after, self.identity.node.id(), self.timestamp])?;
+        let mut agents = BTreeSet::new();
+        while let Some(row) = rows.next()? {
+            let agent = row.get_ref(0)?.as_str()?;
+            if agents.contains(agent) {
+                continue;
+            }
+            let record = self
+                .wake_record(row.get_ref(1)?.as_str()?)?
+                .context(UNAVAILABLE)?;
+            if self.eligible_direct_delivery(&record)?.is_some() {
+                agents.insert(agent.to_owned());
+                if agents.len() > PENDING_AGENT_PAGE {
+                    break;
+                }
+            }
+        }
+        Ok(agents)
     }
 
     pub(in crate::store) fn wake_direct_pending(
@@ -240,10 +295,7 @@ impl StoreSession<'_> {
             let record = self.wake_record(&id)?.context(UNAVAILABLE)?;
             let message = self.message(&id)?;
             if &record.target == host && self.deliverable(&message)? {
-                let automatic_reply = message
-                    .relay
-                    .as_ref()
-                    .is_some_and(|r| r.kind == RelayMessageKind::Request);
+                let automatic_reply = automatic_reply(host, &message);
                 // A manual inbox read already delivered an ordinary message.
                 // Keep its dispatch evidence, but do not repeatedly scan native
                 // history for a queued input the chat has already handled.
@@ -283,7 +335,7 @@ impl StoreSession<'_> {
         );
         direct.turn_id = Some(turn.into());
         let acknowledge = message.files.is_empty();
-        if !self.direct_delivery(message)?.automatic_reply {
+        if !automatic_reply(host, &message) {
             direct.finished = true;
         }
         if record.submission_id.is_none() {

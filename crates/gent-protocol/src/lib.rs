@@ -1039,7 +1039,8 @@ pub enum OwnerOp {
         after_message_id: Option<String>,
     },
     WakeStatus,
-    /// Owner-only pending recipient IDs; does not expose message content.
+    /// Local recipients with fresh messages or eligible, uncertain Quip direct
+    /// claims. Both appear in `agents` with their `binding_tags` lookup hint.
     WakePendingAgents {
         after: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]

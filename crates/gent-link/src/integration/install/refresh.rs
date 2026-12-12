@@ -81,7 +81,7 @@ fn refresh_one(home: &Path, layout: &Layout, binary: &Path) -> Result<Value> {
     if Snapshot::read(&layout.record())?.text.is_none() {
         return Ok(json!({"state":"absent"}));
     }
-    let _lock = files::lock(&layout.lock())?;
+    let _lock = layout.write_lock()?;
     let (_, state) = layout.read()?;
     if state.owner(home).is_err() {
         return Ok(json!({"state":"other_node"}));
@@ -159,6 +159,11 @@ fn targets(registry: Registry, hosts: &[Host]) -> Vec<Target> {
     // Bootstrap pre-registry default installs. Arbitrary custom directories
     // are remembered by install/uninstall from this version onward.
     for &host in hosts {
+        // Every Quip installation has a registry entry. A changed ambient
+        // Quip profile cannot add or redirect a refresh target.
+        if host == Host::Quip {
+            continue;
+        }
         let mut layouts = vec![Layout::resolve(host, None)];
         if let Some(user) = std::env::var_os("HOME").map(PathBuf::from) {
             let directory = user.join(if host == Host::Codex {
@@ -220,13 +225,22 @@ pub(in crate::integration) fn claude_directories(
         .collect())
 }
 
+pub(super) fn retire_quip(homes: &[PathBuf]) -> Result<()> {
+    for home in homes {
+        for target in targets(read_index(home)?.1, &[Host::Quip]) {
+            retire_layout(&target.layout()?, homes)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn refresh(home: &Path) -> Result<Value> {
     let home = normalize(home)?;
     gent_daemon::recovery::ensure_active(&home)?;
     config::load(&home)?;
     let binary = std::fs::canonicalize(std::env::current_exe()?)?;
     let (_, registry) = read(&home)?;
-    let targets = targets(registry, &[Host::Codex, Host::ClaudeCode]);
+    let targets = targets(registry, &[Host::Codex, Host::ClaudeCode, Host::Quip]);
     let report = refresh_targets(&home, &binary, targets);
     let snapshot = Snapshot::read(&home.join(REPORT))?;
     snapshot.private()?;

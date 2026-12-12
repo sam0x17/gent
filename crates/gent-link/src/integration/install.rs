@@ -1,5 +1,7 @@
 //! User-scope host installation. Only generated Gent fragments enter the journal.
 mod claude_runtime;
+mod quip;
+pub(crate) use quip::quip_installed;
 pub(super) mod document;
 pub(crate) mod refresh;
 use crate::managed_file as files;
@@ -17,7 +19,7 @@ use std::path::{Path, PathBuf};
 #[derive(clap::Args)]
 pub struct Args {
     pub host: Host,
-    /// Host config directory (CODEX_HOME or CLAUDE_CONFIG_DIR).
+    /// Host config directory (CODEX_HOME, CLAUDE_CONFIG_DIR or QUIP_CONFIG_HOME).
     #[arg(long)]
     pub config_dir: Option<PathBuf>,
     /// Enable native queued delivery (the default; retained for compatibility).
@@ -46,6 +48,8 @@ pub struct Args {
 struct Spec {
     home: PathBuf,
     binary: PathBuf,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    quip_created_settings: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wake_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -370,9 +374,14 @@ impl Layout {
 
     fn resolve(host: Host, explicit: Option<PathBuf>) -> Result<Self> {
         let user = std::env::var_os("HOME").map(PathBuf::from);
-        let env_name = match host {
-            Host::Codex => "CODEX_HOME",
-            Host::ClaudeCode => "CLAUDE_CONFIG_DIR",
+        let (env_name, default_name) = match host {
+            Host::Codex => ("CODEX_HOME", ".codex"),
+            Host::ClaudeCode => ("CLAUDE_CONFIG_DIR", ".claude"),
+            Host::Quip => {
+                let directory = quip::directory(explicit, user.as_deref())?;
+                let server = directory.join("settings.toml");
+                return Self::at(host, directory, server);
+            }
         };
         let override_dir = explicit.or_else(|| {
             std::env::var_os(env_name)
@@ -381,24 +390,24 @@ impl Layout {
         });
         let custom = override_dir.is_some();
         let directory = override_dir
-            .or_else(|| {
-                user.as_ref().map(|u| {
-                    u.join(if host == Host::Codex {
-                        ".codex"
-                    } else {
-                        ".claude"
-                    })
-                })
-            })
+            .or_else(|| user.as_ref().map(|u| u.join(default_name)))
             .context("cannot locate host configuration; pass --config-dir")?;
-        let server = match host {
-            Host::Codex => directory.join("config.toml"),
-            Host::ClaudeCode if custom => directory.join(".claude.json"),
-            Host::ClaudeCode => user.context("HOME is required")?.join(".claude.json"),
+        let server = if host == Host::Codex {
+            directory.join("config.toml")
+        } else if custom {
+            directory.join(".claude.json")
+        } else {
+            user.context("HOME is required")?.join(".claude.json")
         };
         Self::at(host, directory, server)
     }
     fn at(host: Host, directory: PathBuf, server: PathBuf) -> Result<Self> {
+        if host == Host::Quip {
+            ensure!(
+                server == directory.join("settings.toml"),
+                "unexpected Quip settings path"
+            );
+        }
         Ok(Self {
             host,
             settings: (host == Host::ClaudeCode)
@@ -408,6 +417,16 @@ impl Layout {
             server: normalize(&server)?,
         })
     }
+    fn write_lock(&self) -> Result<std::fs::File> {
+        if self.host == Host::Quip {
+            quip::private_directory(&self.directory)?;
+            // Share Quip's flock across the entire journal transition. Quip
+            // accepts an empty lock and initializes its own marker on use.
+            return files::lock(&self.directory.join("settings.lock"));
+        }
+        files::lock(&self.lock())
+    }
+
     fn record(&self) -> PathBuf {
         self.directory
             .join(format!(".gent-{}.json", self.host.name()))
@@ -458,6 +477,9 @@ impl Layout {
         recovery: bool,
         check_enabled: bool,
     ) -> Result<Vec<Edit>> {
+        if self.host == Host::Quip {
+            return Ok(vec![quip::edit(self, before, after, recovery)?]);
+        }
         let mut ide_edits = self.ide_edits(before, after, recovery, check_enabled)?;
         let manage_plugin = before.is_some_and(|s| s.claude_wake.is_some())
             || after.is_some_and(|s| s.claude_wake.is_some());
@@ -652,6 +674,10 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
         !(args.vscode || args.no_vscode) || args.host == Host::Codex,
         "VS Code routing options require Codex"
     );
+    ensure!(
+        args.host != Host::Quip || (!args.wake && args.wake_socket.is_none()),
+        "Quip delivery uses its chat-scoped server; omit Codex and Claude wake options"
+    );
     let home = normalize(home)?;
     let layout = Layout::resolve(args.host, args.config_dir)?;
     let saved = layout.read()?.1;
@@ -683,6 +709,7 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
         let mut desired = Spec {
             home: home.clone(),
             binary: std::fs::canonicalize(std::env::current_exe()?)?,
+            quip_created_settings: false,
             wake_socket,
             claude_wake: None,
             codex_ide: None,
@@ -730,6 +757,9 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
             desired.claude_wake =
                 Some(existing.unwrap_or_else(|| claude_wake::Installation::new(&cfg)));
         }
+        if args.host == Host::Quip {
+            quip::check_support(&desired)?;
+        }
         Some(desired)
     } else {
         None
@@ -740,25 +770,31 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
     mutate(&layout, &home, desired)?;
     let mut result = inspect(&layout, &home)?;
     result["action"] = if install { "installed" } else { "uninstalled" }.into();
-    result["next"] = "Restart the host's Gent MCP connection or open a new host session to load these user settings.".into();
-    if install {
-        result["next"] = delivery_next(args.host, &result).into();
+    if !install {
+        result["next"] = "Restart the host's Gent MCP connection or open a new host session to load these user settings.".into();
     }
     Ok(result)
 }
 
 fn mutate(layout: &Layout, home: &Path, desired: Option<Spec>) -> Result<()> {
     files::directory(&layout.directory)?;
-    let lock = layout.lock();
-    let _guard = files::lock(&lock)?;
+    let _guard = layout.write_lock()?;
     mutate_locked(layout, home, desired)
 }
 
-fn mutate_locked(layout: &Layout, home: &Path, desired: Option<Spec>) -> Result<()> {
+fn mutate_locked(layout: &Layout, home: &Path, mut desired: Option<Spec>) -> Result<()> {
     let (_, state) = layout.read()?;
     state.owner(home)?;
     recover(layout)?;
     let (snapshot, mut state) = layout.read()?;
+    if layout.host == Host::Quip
+        && let Some(spec) = &mut desired
+    {
+        spec.quip_created_settings = match &state.installed {
+            Some(previous) => previous.quip_created_settings,
+            None => !layout.server.try_exists()?,
+        };
+    }
     let edits = layout.edits(
         state.installed.as_ref(),
         desired.as_ref(),
@@ -784,6 +820,9 @@ fn inspect(layout: &Layout, home: &Path) -> Result<Value> {
         result["state"] = "recovery_pending".into();
         result["next"] = "Rerun installation or uninstallation with the same Gent home and host config directory.".into();
         return Ok(result);
+    }
+    if layout.host == Host::Quip {
+        return quip::inspect(layout, state.installed.as_ref(), home, result);
     }
     let server = Snapshot::read(&layout.server)?;
     let doc = Document::parse(server.text.as_deref(), layout.host)?;
@@ -872,6 +911,7 @@ fn delivery_next(host: Host, status: &Value) -> &'static str {
         return "This legacy installation needs automatic delivery. Run gent integration refresh, then reconnect the host.";
     }
     match host {
+        Host::Quip => unreachable!("Quip reports its own approval status"),
         Host::Codex if status["vscode"]["transport"] == "provider_switcher" => {
             "Run AI Provider Switcher: Refresh Models, then reload VS Code and reopen the original chat. The switcher retains model routing and launches Gent's per-window transport. No separate background server is needed. Call a Gent tool and verify a message/reply before relying on unattended delivery."
         }
@@ -944,13 +984,15 @@ pub fn status(home: &Path, host: Option<Host>, config_dir: Option<PathBuf>) -> R
     if let Some(host) = host {
         return inspect(&Layout::resolve(host, config_dir)?, &home);
     }
-    Ok(json!([Host::Codex, Host::ClaudeCode].map(|host| {
-        Layout::resolve(host, None)
-            .and_then(|layout| inspect(&layout, &home))
-            .unwrap_or_else(
-                |error| json!({"host":host,"state":"error","detail":format!("{error:#}")}),
-            )
-    })))
+    Ok(json!([Host::Codex, Host::ClaudeCode, Host::Quip].map(
+        |host| {
+            Layout::resolve(host, None)
+                .and_then(|layout| inspect(&layout, &home))
+                .unwrap_or_else(
+                    |error| json!({"host":host,"state":"error","detail":format!("{error:#}")}),
+                )
+        }
+    )))
 }
 
 #[cfg(test)]
@@ -963,14 +1005,14 @@ pub(crate) fn retire(homes: &[PathBuf]) -> Result<()> {
         let layout = Layout::resolve(host, None)?;
         retire_layout(&layout, homes)?;
     }
-    Ok(())
+    refresh::retire_quip(homes)
 }
 
 fn retire_layout(layout: &Layout, homes: &[PathBuf]) -> Result<()> {
     if Snapshot::read(&layout.record())?.text.is_none() {
         return Ok(());
     }
-    let _lock = files::lock(&layout.lock())?;
+    let _lock = layout.write_lock()?;
     let (_, state) = layout.read()?;
     let specs: Vec<_> = state
         .installed

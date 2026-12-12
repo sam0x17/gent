@@ -3,6 +3,7 @@ mod activity;
 mod bindings;
 mod claude;
 pub(super) mod hosts;
+pub(super) mod quip;
 mod scheduler;
 mod storage;
 pub(crate) use scheduler::maintain;
@@ -88,7 +89,16 @@ pub(crate) async fn execute(home: &Path, command: Command) -> Result<Value> {
 
 fn status(home: &Path) -> Result<Value> {
     let cfg = config::load(home)?;
-    let (_, catalog) = storage::read(home, &cfg)?;
+    let (_, mut catalog) = storage::read(home, &cfg)?;
+    // Quip's inventory lists sessions outside Gent's scope. Even the native
+    // per-chat MCP view shows the global definition when a project can shadow it.
+    catalog.hosts.insert(
+        Host::Quip.name().into(),
+        json!({
+            "status":"registered_only",
+            "scope":quip::SCOPE
+        }),
+    );
     let enabled = cfg.discovery()?.enabled;
     let scanning = home.join("chat-discovery.lock").exists() && scan_lock(home)?.is_none();
     let scan = if !enabled {
@@ -147,6 +157,11 @@ pub(crate) fn print(value: &Value) {
             if let Some(error) = state["error"].as_str() {
                 crate::ui::field("Details", error);
             }
+            if state["status"] == "registered_only"
+                && let Some(scope) = state["scope"].as_str()
+            {
+                crate::ui::field("Scope", scope);
+            }
         }
     }
     if value["enabled"] == true {
@@ -201,6 +216,11 @@ async fn register(
     inventory: &hosts::Inventory,
     chat: &hosts::Chat,
 ) -> Result<Entry> {
+    let recovery_host = match host {
+        Host::Codex => config::RecoveryHost::Codex,
+        Host::ClaudeCode => config::RecoveryHost::ClaudeCode,
+        Host::Quip => anyhow::bail!("Quip registration requires an authenticated chat binding"),
+    };
     enabled(home, cfg)?;
     let credential = bindings::credential(home, cfg, host, &chat.id)?;
     let name = chat
@@ -235,10 +255,7 @@ async fn register(
     }
     use sha2::{Digest, Sha256};
     let recovery = chat.recoverable.then(|| config::RecoveryAgent {
-        host: match host {
-            Host::Codex => config::RecoveryHost::Codex,
-            Host::ClaudeCode => config::RecoveryHost::ClaudeCode,
-        },
+        host: recovery_host,
         id: uuid::Uuid::new_v4().to_string(),
         thread_id: chat.id.clone(),
         config_dir: inventory.directory.clone(),
@@ -294,6 +311,7 @@ async fn refresh(home: &Path) -> Result<()> {
             match host {
                 Host::Codex => hosts::codex(home, catalog.hosts.get(host.name())).await,
                 Host::ClaudeCode => hosts::claude(home).await,
+                Host::Quip => anyhow::bail!("Quip uses authenticated chat registration"),
             }
         })
         .await

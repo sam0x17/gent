@@ -12,6 +12,7 @@ const RECORD_BYTES: usize = 2048;
 const AGENT_HOURLY_LIMIT: u64 = 720;
 const NODE_HOURLY_LIMIT: u64 = 7200;
 const MIN_INTERVAL: i64 = 5;
+const PENDING_AGENT_PAGE: usize = 128;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
@@ -50,6 +51,12 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         "CREATE INDEX IF NOT EXISTS wake_dispatch_agent ON wake_dispatches(agent)",
         [],
     )?;
+    tx.execute(
+        "CREATE INDEX IF NOT EXISTS wake_uncertain_quip ON wake_dispatches(agent, message_id)
+         WHERE json_extract(payload,'$.target.host')='quip' AND json_extract(payload,'$.state')='uncertain'
+           AND json_extract(payload,'$.direct.finished')=0 AND json_extract(payload,'$.inbox_seen_at') IS NULL",
+        [],
+    )?;
     checkins::schema(&tx)?;
     tx.commit()?;
     Ok(())
@@ -67,7 +74,7 @@ fn id(value: &str) -> Result<()> {
 fn target(value: &WakeTarget) -> Result<()> {
     match value {
         WakeTarget::Codex { thread_id } => id(thread_id),
-        WakeTarget::ClaudeCode { session_id } => id(session_id),
+        WakeTarget::ClaudeCode { session_id } | WakeTarget::Quip { session_id } => id(session_id),
     }
 }
 
@@ -186,6 +193,7 @@ impl StoreSession<'_> {
                 serde_json::to_string(&active)
             })
             .transpose()?;
+        let quip_agents = self.retryable_quip_agents(after.unwrap_or(""))?;
         let mut statement = self.db.prepare(
             "WITH eligible AS NOT MATERIALIZED (
                 SELECT m.* FROM messages m WHERE NOT EXISTS(
@@ -208,7 +216,8 @@ impl StoreSession<'_> {
                     AND json_extract(w.payload,'$.direct.finished')=0 ORDER BY r.rowid LIMIT 1
                 ) END AS submitted
              FROM agents a WHERE a.node_id=?1 AND a.revoked=0 AND a.id>?3
-             AND (fresh OR submitted IS NOT NULL) ORDER BY a.id LIMIT 129",
+             AND (fresh OR submitted IS NOT NULL OR a.id IN (SELECT value FROM json_each(?7)))
+             ORDER BY a.id LIMIT ?8",
         )?;
         let mut rows = statement.query(params![
             self.identity.node.id(),
@@ -216,14 +225,16 @@ impl StoreSession<'_> {
             after.unwrap_or(""),
             include_submitted_replies,
             floors,
-            local_floor
+            local_floor,
+            serde_json::to_string(&quip_agents)?,
+            PENDING_AGENT_PAGE + 1
         ])?;
         let mut agents = Vec::new();
         let mut binding_tags = BTreeMap::new();
         let mut submitted_replies = BTreeMap::new();
         let mut next = None;
         while let Some(row) = rows.next()? {
-            if binding_tags.len() == 128 {
+            if binding_tags.len() == PENDING_AGENT_PAGE {
                 next = binding_tags
                     .last_key_value()
                     .map(|(id, _)| String::clone(id));
@@ -231,7 +242,7 @@ impl StoreSession<'_> {
             }
             let id: String = row.get(0)?;
             binding_tags.insert(id.clone(), wake_binding_tag(row.get_ref(1)?.as_str()?));
-            if row.get::<_, bool>(2)? {
+            if row.get::<_, bool>(2)? || quip_agents.contains(&id) {
                 agents.push(id.clone());
             }
             if let Some(message) = row.get::<_, Option<String>>(3)? {
@@ -260,14 +271,30 @@ impl StoreSession<'_> {
             "wake dispatch does not match this attempt and host conversation"
         );
         let message = self.message(message_id)?;
-        let eligible = record.state == WakeState::Uncertain
-            && message.recipient == who.id
-            && !message.acknowledged
-            && self.deliverable(&message)?
-            && self.relay_inbox_visible(&message)?;
-        // This is a read-only check for the adapter still holding the original
-        // claim response. It never permits recovery/retry of a lost submission.
+        let eligible = self.wake_eligible(&record, &message)?;
         Ok(json!({"record":record,"eligible":eligible}))
+    }
+
+    fn wake_eligible(&self, record: &WakeRecord, message: &Message) -> Result<bool> {
+        if record.state != WakeState::Uncertain
+            || message.recipient != record.agent
+            || message.acknowledged
+            || !self.deliverable(message)?
+        {
+            return Ok(false);
+        }
+        if matches!(record.target, WakeTarget::Quip { .. }) {
+            return Ok(record.inbox_seen_at.is_none()
+                && !self
+                    .db
+                    .prepare_cached(
+                        "SELECT 1 FROM restore_fenced_wakes WHERE message=?1
+                     UNION ALL SELECT 1 FROM work_entries WHERE message_id=?1",
+                    )?
+                    .exists([&message.id])?
+                && self.claimed_relay_visible(message)?);
+        }
+        self.relay_inbox_visible(message)
     }
 
     fn wake_record(&self, message_id: &str) -> Result<Option<WakeRecord>> {

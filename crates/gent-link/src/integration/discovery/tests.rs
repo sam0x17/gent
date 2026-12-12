@@ -50,6 +50,54 @@ async fn repeated_enable_and_refresh_during_scan_preserve_saved_results() {
 }
 
 #[tokio::test]
+async fn quip_visibility_requires_registration_in_the_host_chat() {
+    let (_temp, home, cfg, _daemon) = fixture().await;
+    assert_eq!(
+        status(&home).unwrap()["hosts"]["quip"]["status"],
+        "registered_only"
+    );
+    configure(&home, true).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let inventory = hosts::Inventory {
+        chats: vec![],
+        directory: home.clone(),
+        socket: None,
+        binary: "/bin/false".into(),
+        truncated: false,
+        page: None,
+    };
+    let chat = hosts::Chat {
+        id: id.clone(),
+        name: None,
+        last_activity_at: None,
+        last_native_message_at: None,
+        working_dir: None,
+        recoverable: true,
+    };
+    assert!(
+        register(&home, &cfg, Host::Quip, &inventory, &chat)
+            .await
+            .is_err()
+    );
+    assert!(!home.join("host-bindings").exists());
+    let (saved, mut catalog) = storage::read(&home, &cfg).unwrap();
+    catalog.entries.insert(
+        storage::key(Host::Quip, &id),
+        Entry {
+            agent: uuid::Uuid::new_v4().to_string(),
+            host: Host::Quip,
+            native: id,
+            name: "fixture".into(),
+            last_activity_at: None,
+            endpoint: None,
+            recovery: None,
+        },
+    );
+    storage::save(&saved, &catalog).unwrap();
+    assert!(pending_recoveries(&home, &cfg).is_err());
+}
+
+#[tokio::test]
 async fn opt_in_registration_preserves_native_bindings_duplicates_and_pending_delivery() {
     let (_temp, home, cfg, _daemon) = fixture().await;
     let socket = home.join("codex.sock");

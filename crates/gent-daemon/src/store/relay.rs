@@ -241,12 +241,15 @@ impl StoreSession<'_> {
         )?)
     }
 
+    fn open_relay_head_id(&self, target: &str) -> Result<Option<String>> {
+        Ok(self.db.query_row("SELECT id FROM relay_turns WHERE target=?1 AND final_message IS NULL AND closed_reason IS NULL
+                AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=relay_turns.id) ORDER BY rowid LIMIT 1",
+                [target], |r| r.get(0)).optional()?)
+    }
+
     fn relay_head(&self, target: &str) -> Result<Option<Message>> {
         loop {
-            let id: Option<String> = self.db.query_row("SELECT id FROM relay_turns WHERE target=?1 AND final_message IS NULL AND closed_reason IS NULL
-                AND NOT EXISTS(SELECT 1 FROM restore_uncertain_messages WHERE message=relay_turns.id) ORDER BY rowid LIMIT 1",
-                [target], |r| r.get(0)).optional()?;
-            let Some(id) = id else {
+            let Some(id) = self.open_relay_head_id(target)? else {
                 return Ok(None);
             };
             let root = self.relay_root(&id)?;
@@ -275,6 +278,25 @@ impl StoreSession<'_> {
             // overtake it and then overlap when permissions are restored.
             return Ok(self.deliverable(&root)?.then_some(root));
         }
+    }
+
+    /// A claimed request or cancellation was at the head when it was claimed.
+    /// Rechecking it during owner discovery must never advance the relay queue.
+    pub(super) fn claimed_relay_visible(&self, message: &Message) -> Result<bool> {
+        let Some(relay) = &message.relay else {
+            return Ok(true);
+        };
+        if !matches!(
+            relay.kind,
+            RelayMessageKind::Request | RelayMessageKind::Cancel
+        ) {
+            return Ok(true);
+        }
+        if self.open_relay_head_id(&message.recipient)?.as_ref() != Some(&relay.turn_id) {
+            return Ok(false);
+        }
+        Ok(relay.kind == RelayMessageKind::Request
+            || self.deliverable(&self.relay_root(&relay.turn_id)?)?)
     }
 
     pub(super) fn relay_inbox_visible(&self, message: &Message) -> Result<bool> {

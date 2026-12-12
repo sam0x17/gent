@@ -18,6 +18,7 @@ static LOOKUPS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 pub(crate) enum Source {
     Title(Option<String>),
+    Quip(super::quip::Chat),
     Codex { endpoint: PathBuf, thread: String },
 }
 
@@ -25,6 +26,13 @@ impl Source {
     pub(crate) async fn resolve(self, credential: &str, provider: &str) -> String {
         let title = match self {
             Self::Title(title) => title,
+            Self::Quip(chat) => match LOOKUPS.try_acquire() {
+                Ok(_slot) => super::runtime::quip_title(&chat, LOOKUP_TIMEOUT)
+                    .await
+                    .ok()
+                    .flatten(),
+                Err(_) => None,
+            },
             Self::Codex { endpoint, thread } => {
                 let lookup = async {
                     let _slot = LOOKUPS.try_acquire().ok()?;
@@ -59,6 +67,7 @@ impl Source {
             let prefix = match provider {
                 "codex" => "codex",
                 "claude-code" => "claude-code",
+                "quip" => "quip",
                 _ => "agent",
             };
             format!("{prefix}-{}", &suffix[..12])

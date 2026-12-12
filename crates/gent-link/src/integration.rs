@@ -8,6 +8,7 @@ mod executable;
 mod install;
 pub(crate) mod naming;
 pub(crate) mod pending;
+pub(crate) mod quip;
 pub(crate) mod scheduled_spawn;
 pub(crate) use install::{refresh, retire};
 pub(crate) mod recovery;
@@ -39,18 +40,21 @@ const MAX_BINDINGS: usize = 128;
 pub enum Host {
     Codex,
     ClaudeCode,
+    Quip,
 }
 impl Host {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Codex => "codex",
             Self::ClaudeCode => "claude-code",
+            Self::Quip => "quip",
         }
     }
     fn client(self) -> &'static str {
         match self {
             Self::Codex => "codex-mcp-client",
             Self::ClaudeCode => "claude-code",
+            Self::Quip => "quip",
         }
     }
 }
@@ -62,13 +66,13 @@ pub enum Command {
     /// Inspect user-scope installation without changing settings.
     Status {
         host: Option<Host>,
-        /// Host config directory (CODEX_HOME or CLAUDE_CONFIG_DIR).
+        /// Host config directory (CODEX_HOME, CLAUDE_CONFIG_DIR or QUIP_CONFIG_HOME).
         #[arg(long, requires = "host")]
         config_dir: Option<PathBuf>,
         /// Inspect native runtime state without starting or resuming a conversation.
         #[arg(long, requires = "host")]
         live: bool,
-        /// Claude executable for live session inspection (defaults to claude).
+        /// Claude or Quip executable for live inspection.
         #[arg(long, requires = "live")]
         host_binary: Option<PathBuf>,
     },
@@ -143,6 +147,13 @@ pub fn execute(home: &Path, command: Command) -> Result<Value> {
             config_dir,
             wake_socket,
         } => {
+            if host == Host::Quip {
+                ensure!(
+                    wake_socket.is_none(),
+                    "Quip uses its own daemon for wake delivery"
+                );
+                return configuration(home, host, None);
+            }
             ensure!(
                 host == Host::Codex,
                 "Claude automatic delivery includes a managed plugin; use gent integration install claude-code"
@@ -245,6 +256,10 @@ fn render_configuration(home: &Path, binary: &Path, host: Host) -> Result<Value>
         Host::Codex => {
             Ok(json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args}}}))
         }
+        Host::Quip => Ok(json!({"host":host,"mcp":{"servers":{"gent":{
+            "transport":"stdio","scope":"chat","executable":binary,"cwd":home,"args":args,
+            "inherit_environment":["HOME","QUIP_SESSION_ID","QUIP_HOME","QUIP_CONFIG_HOME","QUIP_MCP_SCOPE"]
+        }}}})),
         Host::ClaudeCode => {
             let command = [binary, "--home", home, "integration", "hook", "claude-code"]
                 .map(shell_arg)
@@ -305,6 +320,10 @@ pub(crate) fn recovery_binding(
     conversation: &str,
     subagent: Option<&str>,
 ) -> Result<PathBuf> {
+    ensure!(
+        host != Host::Quip,
+        "Quip bindings require their original daemon profile"
+    );
     identifier(Some(&json!(conversation)))?;
     if let Some(id) = subagent {
         ensure!(
@@ -379,6 +398,7 @@ pub struct Bindings {
     cfg: config::Config,
     folder: PathBuf,
     active: BTreeMap<String, Binding>,
+    quip: Option<quip::Chat>,
     wake_endpoint: Option<PathBuf>,
 }
 impl Bindings {
@@ -388,6 +408,9 @@ impl Bindings {
             cfg: config::load(home)?,
             folder: scope(home, host)?,
             active: BTreeMap::new(),
+            quip: (host == Host::Quip)
+                .then(quip::Chat::from_host)
+                .transpose()?,
             wake_endpoint: None,
         })
     }
@@ -407,6 +430,18 @@ impl Bindings {
             // identifies this conversation; never fall back to the tree root.
             Host::Codex => session_key(identifier(meta.get("threadId"))?, None),
             Host::ClaudeCode => self.ticket(meta, tool, arguments)?.binding,
+            Host::Quip => {
+                if tool == "gent_register" {
+                    ensure!(
+                        arguments["provider"] == "quip",
+                        "register this Quip session with provider quip"
+                    );
+                }
+                self.quip
+                    .as_ref()
+                    .context("missing Quip host context")?
+                    .key()?
+            }
         };
         if !self.active.contains_key(&key) {
             ensure!(
@@ -417,6 +452,14 @@ impl Bindings {
             // hosts reconnecting before either has opened the binding file.
             let _lock = lock(&self.folder.join("bindings.lock"))?;
             let binding = Binding::open(&self.folder.join(format!("{key}.key")), &self.cfg)?;
+            if let Some(chat) = &self.quip {
+                quip::remember(
+                    &self.folder,
+                    &chat.profile,
+                    &chat.session,
+                    &binding.credential,
+                )?;
+            }
             self.active.insert(key.clone(), binding);
         }
         let binding = self.active.get_mut(&key).expect("host binding was opened");
@@ -488,6 +531,10 @@ impl Bindings {
                     _ => naming::Source::Title(None),
                 };
                 (session_key(thread, None), source)
+            }
+            Host::Quip => {
+                let chat = self.quip.as_ref().context("missing Quip host context")?;
+                (chat.key()?, naming::Source::Quip(chat.clone()))
             }
             Host::ClaudeCode => {
                 let ticket = self.ticket(meta, "gent_register", arguments)?;

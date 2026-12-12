@@ -32,10 +32,15 @@ pub(crate) fn discovery(
 fn record(result: &mut Value, name: &str, action: Result<Value>, retry: &str, interactive: bool) {
     let entry = match action {
         Ok(value) => {
+            let state = if value["state"] == "approval_required" {
+                "approval_required"
+            } else {
+                "configured"
+            };
             if interactive {
-                eprintln!("  {name}: configured.");
+                eprintln!("  {name}: {}.", state.replace('_', " "));
             }
-            json!({"step":name,"state":"configured","result":value})
+            json!({"step":name,"state":state,"result":value})
         }
         Err(error) => {
             result["setup_complete"] = json!(false);
@@ -54,7 +59,7 @@ fn record(result: &mut Value, name: &str, action: Result<Value>, retry: &str, in
 
 async fn integrations(home: &Path, result: &mut Value) -> Result<()> {
     eprintln!(
-        "\nChoose the integrations you use. New installations include automatic incoming-message delivery; existing delivery settings are preserved."
+        "\nChoose the integrations you use. Quip requires a separate approval in its MCP settings."
     );
     for (host, vscode, label, default) in [
         (Host::Codex, false, "Codex CLI", true),
@@ -65,6 +70,7 @@ async fn integrations(home: &Path, result: &mut Value) -> Result<()> {
             "Claude Code (CLI and VS Code)",
             true,
         ),
+        (Host::Quip, false, "Quip (chat-scoped MCP)", false),
     ] {
         if !ask(&format!("Set up Gent for {label}?"), default)? {
             result["setup_steps"]
@@ -227,7 +233,7 @@ pub(super) async fn run(
     } else if interactive {
         "Setup complete. Reload hosts for any integrations you installed, then ask a chat to connect to Gent. Use gent ls to see connected chats, or rerun gent setup to add integrations."
     } else {
-        "Run gent setup in a terminal to choose integrations, or use gent integration install codex and gent integration install claude-code."
+        "Run gent setup in a terminal to choose integrations, or run gent integration install with codex, claude-code or quip."
     });
     if interactive {
         eprintln!("\n{}", result["next"].as_str().unwrap());

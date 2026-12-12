@@ -71,14 +71,17 @@ def main():
     user = root / "user"
     user.mkdir()
     env = dict(os.environ, HOME=str(user), CODEX_HOME=str(root / "codex"),
-               CLAUDE_CONFIG_DIR=str(root / "claude"), SHELL="/bin/zsh", TERM="dumb")
+               CLAUDE_CONFIG_DIR=str(root / "claude"), QUIP_CONFIG_HOME=str(root / "quip"),
+               QUIP_HOME=str(root / "quip-state"), SHELL="/bin/zsh", TERM="dumb")
     env.pop("XDG_CONFIG_HOME", None)
     env.pop("ZDOTDIR", None)
     env.pop("GENT_HOME", None)
     base = [str(args.binary.resolve()), "--home", str(home)]
+    quip_prompt = "Set up Gent for Quip (chat-scoped MCP)?"
     prompts = ["Set up Gent for Codex CLI?", "Set up Gent for Codex in VS Code?",
-               "Set up Gent for Claude Code (CLI and VS Code)?"]
+               "Set up Gent for Claude Code (CLI and VS Code)?", quip_prompt]
     replies = {p: b"n\n" for p in prompts}
+    replies[quip_prompt] = b"\n"  # Exercise the default opt-out.
     replies.update({"Enable startup before login?": b"n\n", "Install shell PATH and completions?": b"n\n",
                     "Make all supported chats on this system discoverable by Gent?": b"n\n"})
 
@@ -97,11 +100,13 @@ def main():
     try:
         text, seen = run("fresh", ["setup", "--local", "guided-proof"], replies, 0)
         assert all(p in seen for p in prompts)
-        assert all(p + " [Y/n]" in text for p in seen)
+        assert all(p + (" [y/N]" if p == quip_prompt else " [Y/n]") in text for p in seen)
         assert text.index("Gent daemon is running.") < text.index(prompts[0])
         assert cli("daemon", "status")["daemon"]["running"]
         identity = (home / "identity.key").read_bytes()
         assert not Path(env["CODEX_HOME"]).exists() and not Path(env["CLAUDE_CONFIG_DIR"]).exists()
+
+        assert not Path(env["QUIP_CONFIG_HOME"]).exists()
 
         # A failed native startup must not hide the remaining integration prompts.
         fakebin = root / "bin"
@@ -109,6 +114,19 @@ def main():
         fake = fakebin / "codex"
         fake.write_text("#!/bin/sh\necho 'fixture startup unavailable' >&2\nexit 9\n")
         fake.chmod(0o700)
+        # The installer checks chat-scope support in a separate disposable
+        # profile. Stand in for that read-only Quip command in this PTY proof.
+        quip = fakebin / "quip"
+        quip.write_text("""#!/usr/bin/env python3
+import sys, tomllib
+from pathlib import Path
+_, state_opt, state, config_opt, config, *cmd = sys.argv
+assert (state_opt, config_opt, cmd) == ("--state-dir", "--config-dir", ["mcp", "list"])
+assert Path(state).parent == Path(config).parent == Path.cwd() and not Path(state).exists()
+entry = tomllib.loads((Path(config) / "settings.toml").read_text())["mcp"]["servers"]["gent"]
+assert entry["scope"] == "chat" and entry["enabled"] is False
+""")
+        quip.chmod(0o700)
         env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
         selected = dict(replies, **{p: b"y\n" for p in prompts})
         selected["Install shell PATH and completions?"] = b"y\n"
@@ -117,6 +135,14 @@ def main():
         assert cli("daemon", "status")["daemon"]["running"]
         assert cli("integration", "status", "codex")["state"] == "configured"
         assert cli("integration", "status", "claude-code")["state"] == "configured"
+        status = cli("integration", "status", "quip")
+        assert status["state"] == "approval_required" and not status["enabled"]
+        assert "mcp enable gent" in text and "gent_register with provider quip" in text
+        entry = tomllib.loads(Path(status["server_config"]).read_text())["mcp"]["servers"]["gent"]
+        assert entry["args"] == ["--home", str(home), "mcp", "serve", "--host", "quip"]
+        assert entry["executable"] == base[0] and entry["cwd"] == str(home)
+        manual = cli("integration", "config", "quip")["mcp"]["servers"]["gent"]
+        assert entry == {"enabled": False, **manual}
         assert "gent shell" in (user / ".zshrc").read_text()
         assert (home / "identity.key").read_bytes() == identity
 
@@ -126,7 +152,7 @@ def main():
             run("native-retry", ["setup"], selected, 0)
             assert cli("integration", "status", "codex", "--live")["runtime"]["connected"]
 
-        snapshots = {p: p.read_bytes() for directory in (user, Path(env["CODEX_HOME"]), Path(env["CLAUDE_CONFIG_DIR"]))
+        snapshots = {p: p.read_bytes() for directory in (user, Path(env["CODEX_HOME"]), Path(env["CLAUDE_CONFIG_DIR"]), Path(env["QUIP_CONFIG_HOME"]))
                      for p in directory.rglob("*") if p.is_file() and p.suffix in (".toml", ".json", ".zshrc")}
         for name, arguments in [("no-input", ["setup", "--no-input"]),
                                 ("json", ["setup", "--json"]),
@@ -155,6 +181,16 @@ def main():
             assert discovery in seen and discovery + " " + default in text
             assert tomllib.loads((home / "config.toml").read_text())["discovery"]["enabled"] == enabled
             assert (home / "identity.key").read_bytes() == identity
+
+        profile = env["QUIP_CONFIG_HOME"]
+        env["QUIP_CONFIG_HOME"] = str(root / "other-quip-profile")
+        refreshed = cli("integration", "refresh")
+        quip_entries = [t for t in refreshed["entries"] if t["host"] == "quip"]
+        assert len(quip_entries) == 1 and quip_entries[0]["directory"] == profile
+        assert quip_entries[0]["state"] == "current" and not Path(env["QUIP_CONFIG_HOME"]).exists()
+        env["QUIP_CONFIG_HOME"] = profile
+        assert cli("integration", "uninstall", "quip")["state"] == "absent"
+        assert not Path(status["server_config"]).exists()
     finally:
         # Stop discovery before its native server so it cannot restart that server.
         try:
@@ -164,7 +200,7 @@ def main():
                 subprocess.run([str(args.codex.resolve()), "app-server", "daemon", "stop"],
                                env=env, check=True, capture_output=True, timeout=30)
     # Retain private logs; runtime state and host configuration are disposable.
-    for directory in (home, user, Path(env["CODEX_HOME"]), Path(env["CLAUDE_CONFIG_DIR"])):
+    for directory in (home, user, Path(env["CODEX_HOME"]), Path(env["CLAUDE_CONFIG_DIR"]), Path(env["QUIP_CONFIG_HOME"])):
         deadline = time.monotonic() + 10
         while directory.exists():
             try:

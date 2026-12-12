@@ -15,11 +15,12 @@ To use multiple active nodes in one cluster, open your account with `gent auth b
 If you already have a cluster, choose to join with a node invitation code or an invitation file. At the code prompt, paste the code itself or the full `gent cluster join CODE` command from the existing node. Setup checks the code format before starting GitHub sign-in and reuses an active Gent account session. After enrollment the wizard starts the per-user daemon and offers the integrations below. `gent daemon install` runs the same wizard.
 
 Every interactive run offers these choices, including when completing an
-already enrolled node. Every yes/no setup question defaults to Yes:
+already enrolled node.
 
 - Codex CLI, with automatic incoming-message delivery on new installs.
 - Codex in VS Code, as a separate opt-in to the experimental editor route.
 - Claude Code, covering its CLI and VS Code extension.
+- Quip, for installations with chat-scoped MCP support. Enable the Gent server in Quip after choosing this option. [Quip setup](providers.md#quip)
 - Shell PATH and completions for the detected Zsh, Bash or Fish shell.
 
 Selecting Codex also starts or reuses its background server when that route

@@ -14,14 +14,23 @@ pub struct DirectTurnEvidence {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "host", rename_all = "snake_case", deny_unknown_fields)]
 pub enum WakeTarget {
-    Codex { thread_id: String },
-    ClaudeCode { session_id: String },
+    Codex {
+        thread_id: String,
+    },
+    ClaudeCode {
+        session_id: String,
+    },
+    /// The Quip adapter binds a canonical session UUID and uses the Gent
+    /// message ID as the host's persistent deduplication key in that session.
+    Quip {
+        session_id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WakeState {
-    /// Persisted before submission. A lost response never permits another send.
+    /// Persisted before submission. A repeated claim never grants another submission.
     Uncertain,
     /// The adapter reported host acceptance; this proves neither intake nor work.
     Submitted,

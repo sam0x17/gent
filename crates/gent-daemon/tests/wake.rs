@@ -324,25 +324,32 @@ fn queued_dispatch_checks_recheck_permissions_ack_expiry_and_submission() {
 }
 
 #[test]
-fn claude_targets_reject_invalid_session_ids_before_claiming() {
+fn session_targets_reject_invalid_uuids_before_claiming() {
     let mut f = Fixture::new();
     let message = f.send();
     for session_id in [
         "../session".into(),
         Uuid::nil().to_string(),
-        Uuid::new_v4().to_string().to_uppercase(),
+        "CCCCCCCC-FFFF-4AAA-BBBB-EEEEEEEEEEEE".into(),
     ] {
-        assert!(
-            error(f.agent(
-                1,
-                AgentOp::WakeClaim {
-                    message_id: message.clone(),
-                    attempt_id: Uuid::new_v4().to_string(),
-                    target: WakeTarget::ClaudeCode { session_id }
-                }
-            ))
-            .contains("invalid wake identifier")
-        );
+        for target in [
+            WakeTarget::ClaudeCode {
+                session_id: session_id.clone(),
+            },
+            WakeTarget::Quip { session_id },
+        ] {
+            assert!(
+                error(f.agent(
+                    1,
+                    AgentOp::WakeClaim {
+                        message_id: message.clone(),
+                        attempt_id: Uuid::new_v4().to_string(),
+                        target,
+                    }
+                ))
+                .contains("invalid wake identifier")
+            );
+        }
     }
     assert_eq!(f.count(), 0);
 }

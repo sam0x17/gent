@@ -62,6 +62,10 @@ pub(super) fn read(home: &Path, cfg: &config::Config) -> Result<(Snapshot, Catal
     );
     for (id, entry) in &value.entries {
         ensure!(
+            entry.host != Host::Quip,
+            "Quip chats require authenticated registration"
+        );
+        ensure!(
             id == &key(entry.host, &entry.native)
                 && super::super::wake::valid_thread(&entry.native)
                 && super::super::wake::valid_thread(&entry.agent),

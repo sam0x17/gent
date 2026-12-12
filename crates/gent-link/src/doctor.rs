@@ -206,6 +206,7 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, options: Options) -
                 integration::Host::ClaudeCode,
                 options.claude_config_dir,
             ),
+            ("quip", integration::Host::Quip, None),
         ] {
             let result = integration::execute(
                 home,
@@ -221,14 +222,7 @@ pub(crate) async fn run(root: &Path, selected: Option<&str>, options: Options) -
             if let Some(command) = check.next.as_mut().and_then(|n| n.command.as_mut())
                 && command.iter().any(|arg| arg == "integration")
             {
-                command.push(
-                    if host == integration::Host::Codex {
-                        "codex"
-                    } else {
-                        "claude-code"
-                    }
-                    .into(),
-                );
+                command.push(host.name().into());
                 advice_path(check, "--config-dir", directory.as_deref());
             }
         }
@@ -532,6 +526,7 @@ fn inspect_account(report: &mut Report, value: Option<Value>, required: bool, on
 fn inspect_integration(report: &mut Report, id: &'static str, value: Option<Value>) {
     match value {
         Some(v) if v["state"] == "absent" => report.add(id, Status::Skip, "Optional user-scope MCP integration is not installed.", json!({}), None),
+        Some(v) if id == "quip" && v["state"] == "approval_required" && v["current_home"] == true && v["binary_available"] == true => report.add(id, Status::Warn, "The managed Quip integration is awaiting approval in Quip.", json!({}), Some(("Inspect the installation for the profile-specific approval command.", &["integration", "status"]))),
         Some(v) if v["state"] == "configured" && v["current_home"] == true && v["binary_available"] == true => report.add(id, Status::Pass, "Managed MCP configuration matches this node; effective GUI/project settings were not tested.", json!({}), None),
         Some(v) if v["state"] == "configured" && v["current_home"] == false => report.add(id, Status::Warn, "This integration points to an obsolete Gent directory.", json!({"integration_home":v["gent_home"]}), Some(("Run gent node reset to retire legacy installations, re-enroll, then reinstall the host integration.", &["node", "reset"]))),
         _ => report.add(id, Status::Warn, "MCP configuration is edited, disabled, incomplete or points to an unavailable binary.", json!({}), Some(("Inspect installation status; preserve unrelated host settings and pending operations.", &["integration", "status"]))),

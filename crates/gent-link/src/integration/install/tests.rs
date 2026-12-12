@@ -12,16 +12,17 @@ pub(super) fn fixture(host: Host) -> (tempfile::TempDir, Layout, Spec) {
     let temp = tempfile::tempdir().unwrap();
     let root = fs::canonicalize(temp.path()).unwrap();
     let dir = root.join("host");
-    let server = dir.join(if host == Host::Codex {
-        "config.toml"
-    } else {
-        ".claude.json"
+    let server = dir.join(match host {
+        Host::Codex => "config.toml",
+        Host::ClaudeCode => ".claude.json",
+        Host::Quip => "settings.toml",
     });
     let layout = Layout::at(host, dir.clone(), server).unwrap();
     files::directory(&dir).unwrap();
     let spec = Spec {
         home: root.join("gent ' $HOME"),
         binary: root.join("gent"),
+        quip_created_settings: false,
         wake_socket: None,
         claude_wake: None,
         codex_ide: None,

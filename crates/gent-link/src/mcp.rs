@@ -162,7 +162,7 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
     let mut declarations = vec![
         (
             "gent_wake_schedule",
-            "Schedule a prompt for this native Codex or Claude Code chat. The default action wakes this chat. Use new_chat to start a fresh chat on the same native host with the prompt and optional saved context. Reuse a name to update the job. An exact retry keeps its deadline. Omit schedule to repeat every 30 minutes, for example to refresh this chat's dashboard. At most 32 jobs per chat.",
+            "Schedule a prompt for this native chat. The default action wakes this chat. On Codex and Claude Code, use new_chat to start a fresh chat on the same native host with the prompt and optional saved context. Reuse a name to update the job. An exact retry keeps its deadline. Omit schedule to repeat every 30 minutes, for example to refresh this chat's dashboard. At most 32 jobs per chat.",
             json!({"name":job_name,"prompt":{"type":"string","minLength":1,"maxLength":4096,"description":"Nonblank prompt, at most 4096 UTF-8 bytes."},"schedule":schedule,"action":wake_action}),
             vec!["name", "prompt"],
         ),

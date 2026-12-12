@@ -15,6 +15,7 @@ pub(super) fn resolve(host: Host) -> Result<PathBuf> {
     let name = match host {
         Host::Codex => "codex",
         Host::ClaudeCode => "claude",
+        Host::Quip => "quip",
     };
     find(name, standard_directories()).with_context(|| format!("{name} executable unavailable; checked PATH and standard user/Homebrew installation locations"))
 }

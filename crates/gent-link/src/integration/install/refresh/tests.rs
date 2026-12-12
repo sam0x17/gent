@@ -53,6 +53,7 @@ fn refresh_upgrades_legacy_manual_delivery_without_reinstalling_removed_integrat
         match host {
             Host::Codex => assert_eq!(upgraded.wake_socket, Some(layout.wake_socket().unwrap())),
             Host::ClaudeCode => assert!(upgraded.claude_wake.is_some()),
+            Host::Quip => unreachable!("no legacy Quip installs"),
         }
         assert_eq!(
             refresh_one(&spec.home, &layout, &spec.binary).unwrap()["state"],
@@ -166,4 +167,40 @@ fn codex_refresh_preserves_tool_approval_preferences_but_rejects_changed_command
     let before = get(&layout.server);
     assert!(mutate(&layout, &spec.home, Some(spec.clone())).is_err());
     assert_eq!(get(&layout.server), before);
+}
+
+#[test]
+fn quip_refresh_retains_profile_binary_pin_and_host_approval() {
+    let (_root, layout, spec) = fixture(Host::Quip);
+    config::initialize(&spec.home, "quip-refresh").unwrap();
+    mutate(&layout, &spec.home, Some(spec.clone())).unwrap();
+    remember(&spec.home, &layout).unwrap();
+    let registry = read(&spec.home).unwrap().1.targets;
+    assert_eq!(registry.len(), 1);
+    let pinned = registry[0].layout().unwrap();
+    assert_eq!(pinned.directory, layout.directory);
+    for enabled in [true, false] {
+        let text = get(&layout.server).replace(
+            &format!("enabled = {}", !enabled),
+            &format!("enabled = {enabled}"),
+        );
+        put(&layout.server, &text);
+        assert_eq!(
+            refresh_one(&spec.home, &pinned, &spec.binary).unwrap()["state"],
+            "current"
+        );
+        assert_eq!(
+            refresh_one(&spec.home, &pinned, Path::new("/different/gent")).unwrap()["state"],
+            "different_binary"
+        );
+        assert_eq!(get(&layout.server), text);
+    }
+    let saved = get(&layout.server);
+    let edited = saved.replace("serve", "elsewhere");
+    put(&layout.server, &edited);
+    assert!(refresh_one(&spec.home, &pinned, &spec.binary).is_err());
+    assert_eq!(get(&layout.server), edited);
+    put(&layout.server, &saved);
+    retire_quip(std::slice::from_ref(&spec.home)).unwrap();
+    assert!(!layout.server.exists());
 }

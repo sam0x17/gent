@@ -12,13 +12,30 @@ use std::{
 const ATTEMPTS_PER_TICK: usize = 8;
 
 #[derive(Deserialize)]
-struct Page {
+pub(super) struct Page {
     agents: BTreeSet<String>,
     #[serde(default)]
     submitted_replies: BTreeMap<String, String>,
-    next: Option<String>,
+    pub(super) next: Option<String>,
     #[serde(default)]
-    binding_tags: BTreeMap<String, String>,
+    pub(super) binding_tags: BTreeMap<String, String>,
+}
+
+pub(super) async fn page(
+    home: &Path,
+    after: Option<String>,
+    include_submitted_replies: bool,
+) -> Result<Page> {
+    Ok(serde_json::from_value(
+        crate::owner(
+            home,
+            OwnerOp::WakePendingAgents {
+                after,
+                include_submitted_replies,
+            },
+        )
+        .await?,
+    )?)
 }
 
 #[derive(Default)]
@@ -36,16 +53,7 @@ impl Pending {
             self.after = None;
             return Ok(());
         }
-        let page: Page = serde_json::from_value(
-            crate::owner(
-                home,
-                OwnerOp::WakePendingAgents {
-                    after: self.after.clone(),
-                    include_submitted_replies: has_codex_bindings,
-                },
-            )
-            .await?,
-        )?;
+        let page = page(home, self.after.clone(), has_codex_bindings).await?;
         let recipients: BTreeSet<_> = page
             .agents
             .iter()

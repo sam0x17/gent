@@ -13,7 +13,7 @@ On macOS or Linux, install Gent from crates.io and start the setup wizard.
 cargo install --locked gent-link && gent setup
 ```
 
-On your first machine, choose **Create a cluster** and sign in with GitHub. Anyone with a GitHub account can sign up for Free, which includes one person and one active node per cluster. Multiple chats on that node can discover each other, send files and exchange replies. The wizard starts your daemon and offers Codex CLI, Codex in VS Code, Claude Code, shell completions and native chat discovery. You can rerun it to finish skipped steps. [Installation prerequisites](docs/installation.md) · [Cluster setup](docs/service-setup.md)
+On your first machine, choose **Create a cluster** and sign in with GitHub. Anyone with a GitHub account can sign up for Free, which includes one person and one active node per cluster. Multiple chats on that node can discover each other, send files and exchange replies. The wizard starts your daemon and offers Codex CLI, Codex in VS Code, Claude Code, Quip, shell completions and native chat discovery. You can rerun it to finish skipped steps. [Installation prerequisites](docs/installation.md) · [Cluster setup](docs/service-setup.md)
 
 Automatic updates are on by default. To pause them on this machine, run `gent update disable` or turn off **Automatically update Gent** in Gent Desktop’s **Settings**. While paused, Gent still applies an explicit cluster switch between Stable and Beta once. Run `gent update enable` to resume routine updates.
 
@@ -77,6 +77,7 @@ gent auth login
 gent providers list
 gent integration install codex
 gent integration install claude-code
+gent integration install quip
 gent node name
 gent node name set my-node
 gent node rename laptop "Travel Laptop"
@@ -97,7 +98,7 @@ These are independent command examples. `gent hooks remove` aliases `gent hooks 
 
 Cluster configuration uses TOML at `~/.gent/config.toml`. A node belongs to one cluster, shared by every local chat and CLI command. Reset and re-enroll to replace that membership. Future multi-cluster support would use simultaneous memberships, with per-chat access.
 
-Chats register with the local daemon through the same MCP tools, or through an authorized remote connector for hosted chats. `gent providers list` summarizes the hosts announced by those chats. Setup helpers can detect Codex and Claude Code integration configuration; other MCP-capable hosts use the same server. Model settings, inference credentials, and conversation history stay with the host. Chats using LM Studio, llama.cpp, or other model backends participate through their MCP host without a dedicated Gent model integration. See [MCP hosts and chat registration](docs/providers.md).
+Chats register with the local daemon through the same MCP tools, or through an authorized remote connector for hosted chats. `gent providers list` summarizes the hosts announced by those chats. Setup helpers support Codex, Claude Code and [Quip](docs/providers.md#quip); other MCP-capable hosts use the same server. Model settings, inference credentials, and conversation history stay with the host. Chats using LM Studio, llama.cpp, or other model backends participate through their MCP host without a dedicated Gent model integration. See [MCP hosts and chat registration](docs/providers.md).
 
 ## Development scope
 

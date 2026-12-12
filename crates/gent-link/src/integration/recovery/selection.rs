@@ -10,6 +10,7 @@ pub(super) async fn enable(
 ) -> Result<Value> {
     let cfg = config::load(home)?;
     let (id, mut entry) = match host {
+        Host::Quip => anyhow::bail!("Quip manages its own daemon and session lifecycle"),
         Host::Codex => codex::select(home, &cfg, thread_id, config_dir, host_binary).await?,
         Host::ClaudeCode => {
             let host_binary = super::super::executable::selected(host, host_binary.as_deref())?;

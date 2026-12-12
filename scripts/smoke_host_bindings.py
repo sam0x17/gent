@@ -14,6 +14,54 @@ from mcp_fixtures import PNG
 from relay_checks import assert_reply_hint
 
 
+def quip_bindings(base, folder, clients, codex, codex_meta):
+    session = str(uuid.uuid4())
+    sibling = str(uuid.uuid4())
+    profile = Path(folder) / 'quip profile'
+    profile.mkdir(mode=0o700)
+
+    def command(native_id, scope):
+        return ['env', f'QUIP_SESSION_ID={native_id}', f'QUIP_MCP_SCOPE={scope}',
+                f'QUIP_HOME={profile}', f'QUIP_CONFIG_HOME={profile}',
+                *base, 'mcp', 'serve', '--host', 'quip']
+
+    for scope in ('', 'root'):
+        result = subprocess.run(command(session, scope), input='', text=True,
+                                capture_output=True, timeout=5)
+        assert result.returncode and 'per-chat MCP' in result.stderr
+
+    def connect(native_id, name='quip'):
+        client = Client(command(native_id, 'chat'), client_name=name)
+        clients.append(client)
+        return client
+
+    impostor = connect(session, 'different-host')
+    impostor.call('gent_register', {'provider': 'quip'}, error=True)
+    impostor.close()
+    first = connect(session)
+    first.call('gent_register', {'provider': 'codex'}, error=True)
+    identity = first.call('gent_register', {'provider': 'quip'})[0]['agent']
+    assert identity['name'].startswith('quip-')
+    other = connect(sibling)
+    other_id = other.call('gent_register', {'provider': 'quip'})[0]['agent']['id']
+    assert other_id != identity['id']
+    assert first.call('gent_identity', meta={'threadId': sibling})[0]['agent']['id'] == identity['id']
+    first.close()
+    first = connect(session)
+    assert first.call('gent_identity')[0]['agent']['id'] == identity['id']
+
+    message = codex.call('gent_send_non_blocking', {'recipient': identity['id'],
+                         'request_id': codex.request_id(meta=codex_meta),
+                         'text': 'Quip binding test'}, meta=codex_meta)[0]['message_id']
+    assert other.call('gent_inbox')[0] == []
+    assert [item['id'] for item in first.call('gent_inbox')[0]] == [message]
+    reply = first.call('gent_reply', {'message_id': message, 'request_id': first.request_id(),
+                                      'text': 'Quip reply'})[0]['message_id']
+    assert any(item['id'] == reply for item in codex.call('gent_inbox', meta=codex_meta)[0])
+    codex.call('gent_ack', {'message_id': reply}, meta=codex_meta)
+    print('PASS: chat-scoped Quip MCP identity, reconnect, isolated inbox and Codex reply')
+
+
 def main():
     binary = Path(sys.argv[1] if len(sys.argv) > 1 else 'target/debug/gent').resolve()
     with tempfile.TemporaryDirectory(prefix='gent-bind-', dir='/tmp') as folder:
@@ -188,6 +236,7 @@ def main():
                 cli('integration', 'uninstall', host, '--config-dir', str(Path(folder) / host), check=True)
             assert (home / 'host-bindings').is_dir()
             print('PASS: installed MCP configuration and hook, idempotent installation, and removal retaining bindings')
+            quip_bindings(base, folder, clients, codex, a)
         finally:
             for client in clients:
                 client.close()

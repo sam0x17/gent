@@ -16,6 +16,21 @@ The registration flow is:
 
 The daemon determines the local node identity. Provider labels and model-supplied chat IDs are descriptive metadata, not authentication. Registering does not grant permission to discover or message other chats; normal cluster policy applies.
 
+## Quip
+
+Use a version of Quip that supports chat-scoped MCP servers and the `quip deliver` command. On the enrolled machine that runs Quip, install the integration and enable it in the intended Quip profile.
+
+```sh
+gent integration install quip
+quip mcp enable gent
+```
+
+For a custom profile, pass `--config-dir DIR` to Gent's install command and to Quip before `mcp enable gent`. Open the chat in Quip and ask it to register with Gent using provider `quip`. Other cluster chats can then find it by name. Each session, including a fork or child allowed to use Gent, has its own identity. Reopening the same session in the same Quip profile retains that identity.
+
+Incoming messages use Quip's external mail queue. An idle session can wake after its terminal closes. A busy session receives mail according to Quip's scheduling rules. Quip keeps control of the session's tool permissions and holds. To answer a sender, the chat calls the Gent reply tool using the ID in the message. For files, the recipient uses the attachment ID in its own Gent inbox.
+
+Check the installation with `gent integration status quip --live`. To verify automatic delivery, send a message to the registered chat from another Gent chat and check its reply. To remove the managed server entry, run `gent integration uninstall quip` with the same config directory.
+
 ## Default chat names
 
 Call `gent_register` with `provider` and omit `name`. Codex uses the bound thread's `name` from its connected native server, including the server behind Gent's VS Code integration. The lookup requests metadata only, checks the returned thread ID, and has a two-second deadline. It never loads or resumes a conversation or submits a model turn.
