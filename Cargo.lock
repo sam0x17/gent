@@ -1625,6 +1625,7 @@ dependencies = [
  "httpdate",
  "hyper",
  "hyper-util",
+ "icu_properties",
  "jsonc-parser",
  "rcgen",
  "reqwest 0.12.28",

@@ -53,7 +53,7 @@ async fn receipt_requires_success_and_exact_echo_with_bounded_private_diagnostic
         receipt(cmd, &session, &message, Duration::from_secs(2))
     };
     let packet = |s: &str, m: &str, d: &str| {
-        json!({"session_id":s,"message_id":m,"disposition":d}).to_string()
+        json!({"ok":true,"session_id":s,"message_id":m,"disposition":d}).to_string()
     };
     for disposition in ["started_turn", "queued", "held"] {
         run(packet(&session, &message, disposition), 0)
@@ -65,6 +65,11 @@ async fn receipt_requires_success_and_exact_echo_with_bounded_private_diagnostic
         (packet(&message, &session, "held"), 0),
         (packet(&session, &session, "queued"), 0),
         (packet(&session, &message, "PRIVATE-CLI-OUTPUT"), 0),
+        (
+            json!({"ok":false,"session_id":session,"message_id":message,"disposition":"queued"})
+                .to_string(),
+            0,
+        ),
         ("{}".into(), 0),
         ("PRIVATE-CLI-OUTPUT".into(), 0),
         ("x".repeat(RECEIPT_LIMIT as usize + 1), 0),
@@ -105,7 +110,7 @@ state="$2"
 if [ "$#" = 11 ]; then
     printf '%s\n' "$9" >> "$state/checkin-labels"
     /bin/cat > /dev/null
-    printf '{"disposition":"queued","session_id":"%s","message_id":"%s"}\n' "$7" "${11}"
+    printf '{"ok":true,"disposition":"queued","session_id":"%s","message_id":"%s"}\n' "$7" "${11}"
     exit 0
 fi
 [ "${12}" = --expects-reply ] && [ "$#" = 12 ]
@@ -116,7 +121,7 @@ if [ ! -e "$state/accepted" ]; then
     exit 1
 fi
 /usr/bin/cmp "$state/accepted" -
-printf '{"disposition":"held","session_id":"%s","message_id":"%s"}\n' "$7" "${11}"
+printf '{"ok":true,"disposition":"held","session_id":"%s","message_id":"%s"}\n' "$7" "${11}"
 "#;
 
 #[tokio::test]
@@ -279,11 +284,13 @@ async fn worker(root: &Path) -> Result<()> {
     .await?;
     let delivery: WakeDelivery = serde_json::from_value(read["delivery"].clone())?;
     let mut named = delivery.clone();
-    for suffix in ['"', '<', '>', '&', '\\', '`', '\n', '\u{85}'] {
+    for suffix in [
+        '"', '<', '>', '&', '\\', '`', '\n', '\u{85}', '\u{200d}', '\u{202e}', ' ',
+    ] {
         named.sender.name = format!("team{suffix}");
         assert_eq!(origin_label(&named, &named.prompt()), named.message.sender);
     }
-    for name in [String::new(), "é".repeat(65)] {
+    for name in [String::new(), "é".repeat(65), " sender".into()] {
         named.sender.name = name;
         assert_eq!(origin_label(&named, &named.prompt()), named.message.sender);
     }

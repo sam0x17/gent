@@ -257,11 +257,15 @@ async fn deliver(
 }
 
 fn origin_label<'a>(delivery: &'a WakeDelivery, prompt: &str) -> &'a str {
+    use icu_properties::{CodePointMapData, props::GeneralCategory};
     let label = &delivery.sender.name;
     let allowed = (1..=128).contains(&label.len())
-        && !label
-            .chars()
-            .any(|c| c.is_control() || matches!(c, '"' | '<' | '>' | '&' | '\\' | '`'));
+        && label.trim() == label
+        && !label.chars().any(|c| {
+            c.is_control()
+                || matches!(c, '"' | '<' | '>' | '&' | '\\' | '`')
+                || CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::Format
+        });
     // Inbox references and file check-ins have no display name in their
     // claimed bytes. Their envelope must also survive a rename on retry.
     if !allowed
@@ -277,6 +281,7 @@ fn origin_label<'a>(delivery: &'a WakeDelivery, prompt: &str) -> &'a str {
 
 #[derive(Deserialize)]
 struct Receipt {
+    ok: bool,
     session_id: String,
     message_id: String,
     disposition: Disposition,
@@ -317,7 +322,7 @@ async fn receipt(
         let receipt: Receipt =
             serde_json::from_slice(&bytes).map_err(|_| anyhow!("invalid Quip delivery receipt"))?;
         ensure!(
-            receipt.session_id == session && receipt.message_id == message,
+            receipt.ok && receipt.session_id == session && receipt.message_id == message,
             "Quip receipt identifiers changed"
         );
         Ok(receipt.disposition)
