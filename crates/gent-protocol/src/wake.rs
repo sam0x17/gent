@@ -314,6 +314,36 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn quip_limit_counts_formatted_bytes_and_a_rename_preserves_the_claimed_inbox_reference() {
+        let mut mail: WakeDelivery = serde_json::from_value(json!({
+            "message":{"id":"message","exchange_id":"exchange","sender":"s","recipient":"t",
+                "text":"","reply_to":null,"created_at":1,"expires_at":2,"files":[],"acknowledged":false},
+            "sender":{"id":"s","node_id":"node","name":"four","provider":"test","last_seen":1,"revoked":false},
+            "automatic_reply":false
+        })).unwrap();
+        let target = WakeTarget::Quip {
+            session_id: "session".into(),
+        };
+        let format = PromptFormat::ReplyExpectation;
+        let space = 65536 - mail.prompt().len();
+        mail.message.text = "é".repeat(space / 2) + &"x".repeat(space % 2);
+        assert_eq!(mail.host_prompt(&target, format).len(), 65536);
+        mail.message.text.push('x');
+        let reference = mail.host_prompt(&target, format);
+        assert_eq!(reference, mail.quip_inbox_prompt());
+        mail.sender.name = "a".into();
+        assert_eq!(mail.host_prompt(&target, format), mail.prompt());
+        assert_eq!(
+            mail.recorded_prompt(&target, |s| s == reference).unwrap().1,
+            reference
+        );
+        let codex = WakeTarget::Codex {
+            thread_id: "thread".into(),
+        };
+        assert!(mail.recorded_prompt(&codex, |s| s == reference).is_none());
+    }
+
+    #[test]
     fn reply_instructions_bind_the_action_to_the_delivered_message_or_original_turn() {
         let required =
             "This message expects a reply. You must use Gent to reply to this message directly.";
