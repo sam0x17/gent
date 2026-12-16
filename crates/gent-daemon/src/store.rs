@@ -864,12 +864,19 @@ impl Store {
                 "checkpoint belongs to another stream"
             );
             let confirmed = endpoint.confirm_and_get(receipt, &reader, now() as u64);
-            if !configuration
-                && let Err(error) = &confirmed
-                && let Some(ahead) =
-                    error.downcast_ref::<encrypted::ordered::confirmation::ReceiptAhead>()
-            {
-                self.record_data_link_rollback(&reader, true, ahead.head, ahead.digest, receipt)?;
+            if !configuration && let Err(error) = &confirmed {
+                use encrypted::ordered::confirmation::{ReceiptAhead, ReceiptConflict};
+                if let Some(ahead) = error.downcast_ref::<ReceiptAhead>() {
+                    self.record_data_link_rollback(
+                        &reader,
+                        true,
+                        ahead.head,
+                        ahead.digest,
+                        receipt,
+                    )?;
+                } else if let Some(conflict) = error.downcast_ref::<ReceiptConflict>() {
+                    self.probe_writer_conflict(&reader, (conflict.head, conflict.digest), receipt)?;
+                }
             }
             return confirmed.map(|(receipt, advanced)| (Some(receipt), advanced));
         }

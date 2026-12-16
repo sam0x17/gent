@@ -26,11 +26,62 @@ fn stream_head(
     )?)
 }
 
-pub(super) fn local(db: &Connection, pair: &Pair, claim: &Claim) -> Result<()> {
+pub(super) fn fork_base(
+    store: &Store,
+    pair: &Pair,
+    frozen: (u64, Digest),
+    receipt: &Receipt,
+) -> Result<Receipt> {
+    encrypted::ordered::confirmation::fork_base(
+        &store.db,
+        &store.identity.node,
+        &pair.peer,
+        &pair.peer_key,
+        frozen,
+        receipt,
+        now() as u64,
+    )
+}
+
+pub(super) fn local(store: &Store, pair: &Pair, mut claim: Claim) -> Result<Claim> {
+    let frozen = (claim.head, claim.digest);
+    if claim.writer && claim.receipt.sequence() <= claim.head {
+        // Compare the remote witness to the last authenticated common position.
+        // Keep the actual frozen head pinned across the entire handshake.
+        let base = fork_base(store, pair, frozen, &claim.receipt)?;
+        claim.head = base.sequence();
+        claim.digest = base.digest();
+    }
     ensure!(
-        stream_head(db, pair, claim, true)? == (claim.head, claim.digest),
+        stream_head(&store.db, pair, &claim, true)? == frozen,
         "local rollback head changed"
     );
+    Ok(claim)
+}
+
+/// The signed challenge reports the reader's current head. A later head
+/// matching our batch disproves the need to fence, even after a bad ACK.
+pub(super) fn check_challenge(
+    store: &Store,
+    pair: &Pair,
+    frozen: (u64, Digest),
+    claim: &Claim,
+    witness: &Receipt,
+) -> Result<()> {
+    check_witness(pair, claim, witness, true)?;
+    if claim.receipt.sequence() > frozen.0 {
+        // An ordinary ahead incident already fenced the link.
+        return Ok(());
+    }
+    ensure!(
+        witness.sequence() > claim.receipt.sequence()
+            || (witness.sequence() == claim.receipt.sequence()
+                && witness.digest() == claim.receipt.digest()),
+        "reader witness does not cover the disputed receipt"
+    );
+    if witness.sequence() > claim.receipt.sequence() && witness.sequence() <= frozen.0 {
+        fork_base(store, pair, frozen, witness)?;
+    }
     Ok(())
 }
 
@@ -109,12 +160,7 @@ pub(super) fn remote(store: &Store, pair: &Pair, claim: &Claim) -> Result<Receip
     Ok(receipt.clone())
 }
 
-pub(super) fn check_witness(
-    pair: &Pair,
-    claim: &Claim,
-    witness: &Receipt,
-    requester: bool,
-) -> Result<()> {
+fn check_witness(pair: &Pair, claim: &Claim, witness: &Receipt, requester: bool) -> Result<()> {
     ensure!(
         witness.group() == claim.receipt.group() && witness.sequence() > claim.head,
         "peer did not witness a later position on the damaged stream"

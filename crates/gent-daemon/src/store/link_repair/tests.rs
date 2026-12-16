@@ -11,6 +11,9 @@ fn snapshot(pair: &Pair, index: usize) -> Result<()> {
     Connection::open(backup)?.execute_batch(
         "DROP TRIGGER link_repair_installed;
          DROP VIEW pending_mesh_repairs;
+         DROP VIEW link_repair_work;
+         DROP VIEW current_link_repair_probes;
+         DROP TABLE link_repair_probes;
          DROP TABLE data_link_repairs;
          DROP TABLE link_repair_sessions;
          DROP TABLE link_repair_ancestry;
@@ -79,7 +82,12 @@ struct Exchange {
     ack: Vec<u8>,
 }
 
-fn negotiate(pair: &mut Pair, from: usize) -> Result<Exchange> {
+struct Challenge {
+    hello: Vec<u8>,
+    response: Vec<u8>,
+}
+
+fn exchange_challenge(pair: &Pair, from: usize) -> Result<Challenge> {
     let peers = pair.stores.each_ref().map(|s| s.local_node_id().to_owned());
     let to = 1 - from;
     let hello = due(&pair.stores[from])?;
@@ -105,11 +113,25 @@ fn negotiate(pair: &mut Pair, from: usize) -> Result<Exchange> {
             .is_err()
     );
     pair.stores[from].confirm_repair_request(&peers[to], &hello, &challenge)?;
+    Ok(Challenge {
+        hello,
+        response: challenge,
+    })
+}
+
+fn negotiate(pair: &mut Pair, from: usize) -> Result<Exchange> {
+    let challenge = exchange_challenge(pair, from)?;
+    finish_negotiation(pair, from, challenge)
+}
+
+fn finish_negotiation(pair: &mut Pair, from: usize, challenge: Challenge) -> Result<Exchange> {
+    let peers = pair.stores.each_ref().map(|s| s.local_node_id().to_owned());
+    let to = 1 - from;
     let echo = due(&pair.stores[from])?;
-    assert_ne!(hello, echo);
+    assert_ne!(challenge.hello, echo);
     assert!(
         pair.stores[from]
-            .confirm_repair_request(&peers[to], &echo, &challenge)
+            .confirm_repair_request(&peers[to], &echo, &challenge.response)
             .is_err()
     );
     let lost = pair.stores[to].accept_repair_request(&peers[from], &echo)?;
@@ -126,7 +148,7 @@ fn negotiate(pair: &mut Pair, from: usize) -> Result<Exchange> {
     assert_eq!(Some(generation), selected(&pair.stores[to])?);
     Ok(Exchange {
         generation,
-        hello,
+        hello: challenge.hello,
         echo,
         ack,
     })
@@ -410,5 +432,330 @@ async fn expired_challenge_and_a_peer_without_independent_history_cannot_select(
             .contains("independent peer history")
     );
     assert!(selected(&p.stores[1])?.is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn restored_writer_detects_fork_inside_unconfirmed_batch() -> Result<()> {
+    let mut p = Pair::new().await;
+    let reader = p.stores[1].local_node_id().to_owned();
+    let group = p.group();
+    // Skip the retired prefix. Generate the shared checkpoint and both
+    // branches through the real ordered send, receive and signing paths.
+    for store in &p.stores {
+        store
+            .db
+            .execute("UPDATE streams SET head=3980 WHERE group_id=?1", [&group])?;
+    }
+    let base = advance(&mut p)?;
+    assert_eq!(base.sequence(), 3981);
+    p.stores[0].transport_confirm(&group, false, Some(&base))?;
+    snapshot(&p, 0)?;
+    let previous = advance(&mut p)?;
+    restore(&mut p, 0)?;
+    let mut disputed = Vec::new();
+    for _ in 0..16 {
+        disputed.push(p.send(vec![])?["message_id"].as_str().unwrap().to_owned());
+        p.stores[0].data_prepare(&group)?;
+    }
+    let fork = head(&p.stores[0], &group)?;
+    assert_eq!(fork.0, 3997);
+    assert_eq!(previous.sequence(), 3982);
+    assert_eq!(head(&p.stores[1], &group)?, (3982, previous.digest()));
+    let disputed_packet = p.stores[0].data_outgoing(&group, 3982)?.unwrap();
+    assert_eq!(disputed_packet.group(), previous.group());
+    assert_eq!(disputed_packet.sequence(), previous.sequence());
+    assert_eq!(disputed_packet.previous(), base.digest());
+    assert_ne!(disputed_packet.digest()?, previous.digest());
+    let e = p.stores[0]
+        .transport_confirm(&group, false, Some(&previous))
+        .unwrap_err();
+    assert!(e.to_string().contains("does not match committed stream"));
+    assert!(p.stores[0].data_link_rollback(&reader)?.is_none());
+    assert_eq!(
+        p.stores[0].transport_confirm(&group, false, None)?,
+        Some(base.clone())
+    );
+    assert_eq!(head(&p.stores[0], &group)?, fork);
+    p.reopen(0);
+    assert!(p.stores[0].has_data_link_rollback()?);
+    assert!(p.stores[0].data_link_rollback(&reader)?.is_none());
+    let challenge = exchange_challenge(&p, 0)?;
+    p.reopen(0);
+    let incident = p.stores[0].data_link_rollback(&reader)?.unwrap();
+    assert_eq!((incident.local_head, incident.local_digest), fork);
+    assert_eq!(incident.receipt, previous);
+    assert!(p.stores[0].data_prepare(&group).is_err());
+    assert_eq!(
+        p.agent(
+            0,
+            AgentOp::MessageStatus {
+                message_id: disputed[0].clone()
+            }
+        )?["state"],
+        "indeterminate"
+    );
+    let fresh = p.send(vec![])?["message_id"].as_str().unwrap().to_owned();
+    finish_negotiation(&mut p, 0, challenge)?;
+    cutover(&mut p)?;
+    p.pump();
+    let inbox = p.agent(1, AgentOp::Inbox)?;
+    let entries = inbox.as_array().unwrap();
+    assert_eq!(entries.iter().filter(|m| m["id"] == fresh).count(), 1);
+    assert!(
+        entries
+            .iter()
+            .all(|m| !disputed.iter().any(|id| m["id"] == *id))
+    );
+    p.agent(
+        1,
+        AgentOp::Ack {
+            message_id: fresh.clone(),
+        },
+    )?;
+    p.pump();
+    assert_eq!(
+        p.agent(0, AgentOp::MessageStatus { message_id: fresh })?["recipient_acknowledged"],
+        true
+    );
+    let confirmed: u64 = p.stores[0].db.query_row(
+        "SELECT sequence FROM stream_confirmed WHERE group_id=?1",
+        [&group],
+        |r| r.get(0),
+    )?;
+    assert_eq!(confirmed, base.sequence());
+    assert_eq!(head(&p.stores[0], &group)?, fork);
+    Ok(())
+}
+
+#[tokio::test]
+async fn disputed_position_needs_an_authenticated_base_and_a_valid_local_packet() -> Result<()> {
+    let mut p = Pair::new().await;
+    let reader = p.stores[1].local_node_id().to_owned();
+    let group = p.group();
+    let base = p.stores[1].transport_receipt(&group, false)?;
+    p.stores[0].transport_confirm(&group, false, Some(&base))?;
+    snapshot(&p, 0)?;
+    let proof = advance(&mut p)?;
+    for sql in [
+        "DELETE FROM stream_confirmed WHERE group_id=?1",
+        "UPDATE stream_confirmed SET receipt=X'00' WHERE group_id=?1",
+        "UPDATE stream_outbox SET packet=X'00' WHERE group_id=?1 AND sequence>0",
+    ] {
+        restore(&mut p, 0)?;
+        p.send(vec![])?;
+        p.stores[0].data_prepare(&group)?;
+        assert_eq!(head(&p.stores[0], &group)?.0, proof.sequence());
+        assert!(p.stores[0].db.execute(sql, [&group])? > 0);
+        assert!(
+            p.stores[0]
+                .transport_confirm(&group, false, Some(&proof))
+                .is_err()
+        );
+        assert!(p.stores[0].data_link_rollback(&reader)?.is_none());
+        assert!(p.stores[0].next_repair_request()?.is_none());
+    }
+    Ok(())
+}
+
+fn assert_unfenced(p: &Pair) -> Result<()> {
+    for (i, store) in p.stores.iter().enumerate() {
+        let peer = p.stores[1 - i].local_node_id();
+        assert!(store.data_link_rollback(peer)?.is_none());
+        assert!(selected(store)?.is_none());
+        assert!(!store.db.prepare(
+            "SELECT 1 FROM restore_application_fences UNION ALL SELECT 1 FROM restore_uncertain_messages
+             UNION ALL SELECT 1 FROM link_repair_sessions WHERE echo IS NOT NULL"
+        )?.exists([])?);
+        assert_eq!(store.data_streams()?.len(), 2);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn fresh_reader_history_matching_the_batch_cannot_fence_even_after_repeated_conflicts()
+-> Result<()> {
+    for later in [false, true] {
+        let mut p = Pair::new().await;
+        let peers = p.stores.each_ref().map(|s| s.local_node_id().to_owned());
+        let group = p.group();
+        let base = p.stores[1].transport_receipt(&group, false)?;
+        p.stores[0].transport_confirm(&group, false, Some(&base))?;
+        let first = advance(&mut p)?;
+        let wrong =
+            p.stores[1]
+                .identity
+                .node
+                .sign_stream_receipt(&group, first.sequence(), [7; 32])?;
+        let current = if later { advance(&mut p)? } else { first };
+        let packet = p.stores[0]
+            .data_outgoing(&group, wrong.sequence())?
+            .unwrap();
+        let queued = p.send(vec![])?["message_id"].as_str().unwrap().to_owned();
+        let writer = &p.stores[0];
+        assert!(
+            writer
+                .transport_confirm(&group, false, Some(&wrong))
+                .is_err()
+        );
+        let hello = due(writer)?;
+        let response = p.stores[1].accept_repair_request(&peers[0], &hello)?;
+        assert!(
+            writer
+                .transport_confirm(&group, false, Some(&wrong))
+                .is_err()
+        );
+        writer
+            .db
+            .execute("UPDATE link_repair_schedule SET due=0", [])?;
+        assert_eq!(due(writer)?, hello);
+        assert!(
+            writer
+                .confirm_repair_request(&peers[1], &hello, &response)
+                .is_err()
+        );
+        assert_unfenced(&p)?;
+        assert_eq!(writer.transport_confirm(&group, false, None)?, Some(base));
+        assert_eq!(
+            writer.data_outgoing(&group, wrong.sequence())?,
+            Some(packet)
+        );
+        writer.transport_confirm(&group, false, Some(&current))?;
+        assert!(!writer.has_data_link_rollback()?);
+        assert!(
+            writer
+                .confirm_repair_request(&peers[1], &hello, &response)
+                .is_err()
+        );
+        assert_unfenced(&p)?;
+        p.pump();
+        let inbox = p.agent(1, AgentOp::Inbox)?;
+        assert_eq!(
+            inbox
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|m| m["id"] == queued)
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn fork_probe_requires_a_current_bound_challenge_and_an_atomic_fence() -> Result<()> {
+    let mut p = Pair::new().await;
+    let peers = p.stores.each_ref().map(|s| s.local_node_id().to_owned());
+    let group = p.group();
+    let base = p.stores[1].transport_receipt(&group, false)?;
+    p.stores[0].transport_confirm(&group, false, Some(&base))?;
+    snapshot(&p, 0)?;
+    let proof = advance(&mut p)?;
+    let later = advance(&mut p)?;
+    restore(&mut p, 0)?;
+    for _ in 0..2 {
+        p.send(vec![])?;
+        p.stores[0].data_prepare(&group)?;
+    }
+    assert_eq!(head(&p.stores[0], &group)?.0, later.sequence());
+    assert!(
+        p.stores[0]
+            .transport_confirm(&group, false, Some(&proof))
+            .is_err()
+    );
+    let old = due(&p.stores[0])?;
+    let stale = p.stores[1].accept_repair_request(&peers[0], &old)?;
+    // The same claim can outlive an append to the writer's unconfirmed tail.
+    p.send(vec![])?;
+    p.stores[0].data_prepare(&group)?;
+    let writer = &p.stores[0];
+    assert!(!writer.has_data_link_rollback()?);
+    assert!(
+        writer
+            .confirm_repair_request(&peers[1], &old, &stale)
+            .is_err()
+    );
+    assert!(
+        writer
+            .transport_confirm(&group, false, Some(&proof))
+            .is_err()
+    );
+    writer
+        .db
+        .execute("UPDATE link_repair_schedule SET due=0", [])?;
+    let expired = due(writer)?;
+    assert_ne!(expired, old);
+    let response = p.stores[1].accept_repair_request(&peers[0], &expired)?;
+    writer
+        .db
+        .execute("UPDATE link_repair_probes SET expires=0", [])?;
+    assert!(!writer.has_data_link_rollback()?);
+    assert!(
+        writer
+            .confirm_repair_request(&peers[1], &expired, &response)
+            .is_err()
+    );
+    assert!(
+        writer
+            .transport_confirm(&group, false, Some(&proof))
+            .is_err()
+    );
+    writer
+        .db
+        .execute("UPDATE link_repair_schedule SET due=0", [])?;
+    let hello = due(writer)?;
+    assert_ne!(hello, expired);
+    assert!(
+        writer
+            .confirm_repair_request(&peers[1], &hello, &response)
+            .is_err()
+    );
+    let response = p.stores[1].accept_repair_request(&peers[0], &hello)?;
+    for (table, column, condition) in [
+        ("network_links", "incoming", "outgoing=?1"),
+        ("streams", "head_hash", "group_id=?1"),
+        ("stream_confirmed", "receipt", "group_id=?1"),
+        (
+            "stream_outbox",
+            "packet",
+            "group_id=?1 AND sequence=(SELECT head-1 FROM streams WHERE group_id=?1)",
+        ),
+    ] {
+        let original: Vec<u8> = writer.db.query_row(
+            &format!("SELECT {column} FROM {table} WHERE {condition}"),
+            [&group],
+            |row| row.get(0),
+        )?;
+        let update = format!("UPDATE {table} SET {column}=?2 WHERE {condition}");
+        assert_eq!(writer.db.execute(&update, params![group, [0u8; 32]])?, 1);
+        assert!(
+            writer
+                .confirm_repair_request(&peers[1], &hello, &response)
+                .is_err()
+        );
+        writer.db.execute(&update, params![group, original])?;
+        assert_unfenced(&p)?;
+    }
+    writer.db.execute_batch(
+        "CREATE TRIGGER abort_echo BEFORE UPDATE OF echo ON link_repair_sessions
+         WHEN NEW.echo IS NOT NULL BEGIN SELECT RAISE(ABORT, 'lost echo'); END;",
+    )?;
+    assert!(
+        writer
+            .confirm_repair_request(&peers[1], &hello, &response)
+            .unwrap_err()
+            .to_string()
+            .contains("lost echo")
+    );
+    assert_unfenced(&p)?;
+    writer.db.execute_batch("DROP TRIGGER abort_echo")?;
+    writer.confirm_repair_request(&peers[1], &hello, &response)?;
+    let incident = writer.data_link_rollback(&peers[1])?.unwrap();
+    assert_eq!(incident.receipt, proof);
+    assert_eq!(
+        (incident.local_head, incident.local_digest),
+        head(writer, &group)?
+    );
     Ok(())
 }

@@ -30,15 +30,18 @@ pub struct DataLinkRollback {
 }
 
 impl Store {
-    /// Return the first witness for the currently mapped native link. Recovery
-    /// must recheck current membership and the group pair before activation.
+    /// Wake the repair worker for tentative probes as well as fenced links.
     pub(crate) fn has_data_link_rollback(&self) -> Result<bool> {
         Ok(self
             .db
-            .prepare_cached("SELECT 1 FROM current_data_link_incidents LIMIT 1")?
-            .exists([])?)
+            .prepare_cached(
+                "SELECT 1 FROM link_repair_work WHERE expires IS NULL OR expires>?1 LIMIT 1",
+            )?
+            .exists([now()])?)
     }
 
+    /// Return the first witness for the currently mapped native link. Recovery
+    /// must recheck current membership and the group pair before activation.
     pub fn data_link_rollback(&self, peer: &str) -> Result<Option<DataLinkRollback>> {
         let mut query = self.db.prepare_cached(
             "SELECT peer_key,outgoing,incoming,local_writer,local_head,local_digest,receipt,detected_at
@@ -87,9 +90,34 @@ impl Store {
         local_digest: Digest,
         receipt: &Receipt,
     ) -> Result<()> {
-        let timestamp = now();
+        ensure!(
+            receipt.sequence() > local_head,
+            "rollback requires an ahead receipt"
+        );
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
-        let state = self.identity.state(&tx)?;
+        let changed =
+            self.fence_data_link(&tx, peer, local_writer, local_head, local_digest, receipt)?;
+        tx.commit()?;
+        if changed {
+            self.sync_health.link_repair.notify_one();
+            self.sync_wakeup.notify_one();
+        }
+        Ok(())
+    }
+
+    /// An in-tail conflict may only reach this step with the authenticated
+    /// challenge, in the transaction that persists its echo.
+    pub(super) fn fence_data_link(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        peer: &str,
+        local_writer: bool,
+        local_head: u64,
+        local_digest: Digest,
+        receipt: &Receipt,
+    ) -> Result<bool> {
+        let timestamp = now();
+        let state = self.identity.state(tx)?;
         let me = self.identity.node.id();
         let local_key = self.identity.node.public_key();
         network::active_peer(&state, me, &local_key, timestamp)?;
@@ -105,7 +133,9 @@ impl Store {
             (&incoming, peer, key, local_key)
         };
         ensure!(
-            peer != me && receipt.group() == group && receipt.sequence() > local_head,
+            peer != me
+                && receipt.group() == group
+                && (local_writer || receipt.sequence() > local_head),
             "invalid rollback proof scope"
         );
         receipt.verify(&reader_key)?;
@@ -118,14 +148,10 @@ impl Store {
             params![peer,key,outgoing,incoming,local_writer,local_head,local_digest,receipt.encode()?,timestamp,group,writer,writer_key],
         )?;
         if changed != 0 {
-            network::restore::fence(&tx, &state, me, peer, &outgoing, &incoming, true)?;
+            tx.execute("DELETE FROM link_repair_probes WHERE peer=?1", [peer])?;
+            network::restore::fence(tx, &state, me, peer, &outgoing, &incoming, true)?;
         }
-        tx.commit()?;
-        if changed != 0 {
-            self.sync_health.link_repair.notify_one();
-            self.sync_wakeup.notify_one();
-        }
-        Ok(())
+        Ok(changed != 0)
     }
 
     pub(crate) fn check_historical_reader_receipt(

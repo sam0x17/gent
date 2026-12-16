@@ -1,4 +1,4 @@
-//! Rotate a native data-link pair after an authenticated rollback incident.
+//! Probe disputed writer history and rotate a native link after authenticated rollback.
 //! The peer must answer a fresh challenge before either side selects new MLS bootstrap IDs.
 use super::*;
 use gent_crypto::{
@@ -93,27 +93,78 @@ fn decode_request(store: &Store, peer_key: &PublicKey, wire: &[u8]) -> Result<Re
     Ok(request)
 }
 
+struct LocalClaim {
+    claim: Claim,
+    frozen: (u64, Digest),
+    probing: bool,
+}
+
 impl Store {
-    fn repair_claim(&self, pair: &Pair, seed: Uuid) -> Result<Claim> {
-        let incident = self
-            .data_link_rollback(&pair.peer)?
-            .context("no current rollback incident")?;
+    /// A conflicting ACK can be followed by a valid retry. Keep one short-lived
+    /// probe per pinned pair, outside the incident and application fence tables.
+    pub(super) fn probe_writer_conflict(
+        &self,
+        peer: &str,
+        frozen: (u64, Digest),
+        receipt: &Receipt,
+    ) -> Result<()> {
+        let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
+        let pair = Pair::installed(self, peer)?;
         ensure!(
-            pair.peer_key == incident.peer_key
-                && pair.outgoing == incident.outgoing
-                && pair.incoming == incident.incoming,
-            "repair incident link changed"
+            receipt.group() == pair.outgoing && self.data_peer(&tx, receipt.group(), true)? == peer,
+            "disputed writer link changed"
         );
-        let claim = Claim {
-            pair: pair.id,
-            seed,
-            writer: incident.local_writer,
-            head: incident.local_head,
-            digest: incident.local_digest,
-            receipt: incident.receipt,
+        let at = now();
+        // Repeated observations cannot refresh the lifetime, replace a live
+        // challenge, or bypass the per-peer retry schedule.
+        if tx.prepare_cached(
+            "SELECT 1 FROM current_link_repair_probes WHERE peer=?1 AND scope=?2 AND expires>?3"
+        )?.exists(params![peer, pair.id.as_bytes(), at])? {
+            return Ok(());
+        }
+        let base = history::fork_base(self, &pair, frozen, receipt)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO link_repair_probes(peer,scope,local_head,local_digest,base_sequence,base_digest,receipt,expires)
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![peer,pair.id.as_bytes(),frozen.0,frozen.1,base.sequence(),base.digest(),receipt.encode()?,at+LIFETIME],
+        )?;
+        // Two different local heads can yield the same wire claim (same
+        // checkpoint and disputed receipt). Never reuse the prior ciphertext.
+        tx.execute(
+            "UPDATE link_repair_sessions SET outbound=NULL,outbound_claim=NULL,echo=NULL,remote_base=NULL,until=0 WHERE peer=?1",
+            [peer],
+        )?;
+        tx.commit()?;
+        self.sync_health.link_repair.notify_one();
+        Ok(())
+    }
+
+    fn repair_claim(&self, pair: &Pair, seed: Uuid) -> Result<LocalClaim> {
+        let incident = self.data_link_rollback(&pair.peer)?;
+        let probing = incident.is_none();
+        let claim = if let Some(incident) = incident {
+            ensure!(
+                pair.peer_key == incident.peer_key
+                    && pair.outgoing == incident.outgoing
+                    && pair.incoming == incident.incoming,
+                "repair incident link changed"
+            );
+            Claim {
+                pair: pair.id,
+                seed,
+                writer: incident.local_writer,
+                head: incident.local_head,
+                digest: incident.local_digest,
+                receipt: incident.receipt,
+            }
+        } else {
+            pair.probe_claim(&self.db, seed)?
         };
-        history::local(&self.db, pair, &claim)?;
-        Ok(claim)
+        Ok(LocalClaim {
+            frozen: (claim.head, claim.digest),
+            claim: history::local(self, pair, claim)?,
+            probing,
+        })
     }
 
     pub(crate) fn next_repair_request(&self) -> Result<Option<(Uuid, Vec<u8>)>> {
@@ -129,7 +180,7 @@ impl Store {
         }
         let seed = pair.seed(&tx)?;
         let request = Request {
-            claim: self.repair_claim(&pair, seed)?,
+            claim: self.repair_claim(&pair, seed)?.claim,
             challenge: None,
         };
         let claim_id = request_group(&request.claim)?;
@@ -245,9 +296,13 @@ impl Store {
             )
             .optional()?
             .context("repair response has no current request")?;
-        let claim = self.repair_claim(&pair, seed)?;
+        let LocalClaim {
+            claim,
+            frozen,
+            probing,
+        } = self.repair_claim(&pair, seed)?;
         ensure!(
-            request_group(&claim)? == claim_id,
+            request_group(&claim)? == claim_id && !(probing && awaiting_selection),
             "repair evidence changed"
         );
         let packet = Packet::decode(response)?;
@@ -261,11 +316,17 @@ impl Store {
                 echo: reply,
                 witness,
             } => {
-                history::check_witness(&pair, &claim, &witness, true)?;
                 ensure!(
                     !awaiting_selection && !reply.token.is_nil() && !reply.responder_base.is_nil(),
                     "unexpected repair challenge"
                 );
+                history::check_challenge(self, &pair, frozen, &claim, &witness)?;
+                if probing {
+                    ensure!(
+                        self.fence_data_link(&tx, peer, true, frozen.0, frozen.1, &claim.receipt)?,
+                        "disputed writer link changed before fencing"
+                    );
+                }
                 let token = reply.token;
                 let remote_base = reply.responder_base;
                 let wire = encode_request(
@@ -304,6 +365,9 @@ impl Store {
             }
         }
         tx.commit()?;
+        if probing {
+            self.sync_health.link_repair.notify_one();
+        }
         self.sync_wakeup.notify_one();
         Ok(())
     }

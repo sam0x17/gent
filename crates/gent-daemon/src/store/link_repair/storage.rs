@@ -20,16 +20,32 @@ pub(crate) fn schema(db: &Connection) -> Result<()> {
                AND EXISTS(SELECT 1 FROM data_link_repairs WHERE peer=OLD.peer AND peer_key=OLD.peer_key
                           AND old_outgoing=OLD.outgoing AND old_incoming=OLD.incoming); END;
          CREATE TABLE IF NOT EXISTS link_repair_schedule(
-           peer TEXT PRIMARY KEY,due INTEGER NOT NULL,attempts INTEGER NOT NULL);",
+           peer TEXT PRIMARY KEY,due INTEGER NOT NULL,attempts INTEGER NOT NULL);
+         CREATE TABLE IF NOT EXISTS link_repair_probes(
+           peer TEXT PRIMARY KEY,scope BLOB NOT NULL,local_head INTEGER NOT NULL,local_digest BLOB NOT NULL,
+           base_sequence INTEGER NOT NULL,base_digest BLOB NOT NULL,receipt BLOB NOT NULL,expires INTEGER NOT NULL);
+         CREATE VIEW IF NOT EXISTS current_link_repair_probes AS
+           SELECT p.* FROM link_repair_probes p JOIN network_links l USING(peer)
+           JOIN streams s ON s.group_id=l.outgoing AND s.head=p.local_head AND s.head_hash=p.local_digest
+           JOIN stream_confirmed c ON c.group_id=l.outgoing AND c.sequence=p.base_sequence AND c.digest=p.base_digest;
+         CREATE VIEW IF NOT EXISTS link_repair_work AS
+           SELECT peer,NULL AS expires FROM current_data_link_incidents
+           UNION ALL SELECT peer,expires FROM current_link_repair_probes;",
     )?;
     Ok(())
 }
 
 pub(super) fn reserve_due(db: &Connection, at: i64) -> Result<Option<String>> {
     let tx = rusqlite::Transaction::new_unchecked(db, TransactionBehavior::Immediate)?;
-    let peer: Option<String> = tx.query_row(
-        "SELECT i.peer FROM current_data_link_incidents i LEFT JOIN link_repair_schedule s USING(peer)
-         WHERE COALESCE(s.due,0)<=?1 ORDER BY COALESCE(s.due,0),i.peer LIMIT 1", [at], |r| r.get(0)).optional()?;
+    let peer: Option<String> = tx
+        .query_row(
+            "SELECT i.peer FROM link_repair_work i LEFT JOIN link_repair_schedule s USING(peer)
+             WHERE (i.expires IS NULL OR i.expires>?1) AND COALESCE(s.due,0)<=?1
+             ORDER BY COALESCE(s.due,0),i.peer LIMIT 1",
+            [at],
+            |r| r.get(0),
+        )
+        .optional()?;
     if let Some(peer) = &peer {
         tx.execute("INSERT INTO link_repair_schedule(peer,due,attempts) VALUES(?1,?2+2,1)
               ON CONFLICT(peer) DO UPDATE SET due=?2+(1 << MIN(attempts+1,5)),attempts=MIN(attempts+1,5)",
@@ -145,6 +161,31 @@ impl Pair {
         Ok(proof)
     }
 
+    pub(super) fn probe_claim(&self, db: &Connection, seed: Uuid) -> Result<Claim> {
+        let (head, digest, wire): (u64, Digest, Vec<u8>) = db
+            .query_row(
+                "SELECT local_head,local_digest,receipt FROM current_link_repair_probes
+                 WHERE peer=?1 AND scope=?2 AND expires>?3",
+                params![self.peer, self.id.as_bytes(), now()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?
+            .context("no current repair evidence")?;
+        let receipt = Receipt::decode(&wire)?;
+        ensure!(
+            receipt.sequence() <= head && self.selected(db)?.is_none(),
+            "invalid pending repair probe"
+        );
+        Ok(Claim {
+            pair: self.id,
+            seed,
+            writer: true,
+            head,
+            digest,
+            receipt,
+        })
+    }
+
     pub(super) fn seed(&self, tx: &Connection) -> Result<Uuid> {
         if let Some(seed) = tx
             .query_row(
@@ -240,6 +281,8 @@ fn due_peers_progress_while_an_older_peer_is_offline() -> Result<()> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(
         "CREATE TABLE network_links(peer,peer_key,outgoing,incoming);
+        CREATE TABLE streams(group_id,head,head_hash);
+        CREATE TABLE stream_confirmed(group_id,sequence,digest);
         CREATE TABLE current_data_link_incidents(peer TEXT PRIMARY KEY);
         INSERT INTO current_data_link_incidents VALUES('a'),('b');",
     )?;

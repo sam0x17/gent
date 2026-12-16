@@ -28,6 +28,20 @@ impl std::fmt::Display for ReceiptAhead {
 
 impl std::error::Error for ReceiptAhead {}
 
+#[derive(Debug)]
+pub(crate) struct ReceiptConflict {
+    pub(crate) head: u64,
+    pub(crate) digest: Digest,
+}
+
+impl std::fmt::Display for ReceiptConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("receipt does not match committed stream")
+    }
+}
+
+impl std::error::Error for ReceiptConflict {}
+
 fn mode(db: &Connection, group: &[u8]) -> Result<Purpose> {
     match stream(db, group)?
         .context("unknown stream")?
@@ -71,6 +85,62 @@ impl SavedReceipt {
         receipt.verify(key)?;
         Ok(receipt)
     }
+}
+
+fn outbox_digest(db: &Connection, writer: &PublicKey, receipt: &Receipt) -> Result<Digest> {
+    let wire: Vec<u8> = db.query_row(
+        "SELECT packet FROM stream_outbox WHERE group_id=?1 AND sequence=?2",
+        params![receipt.group(), receipt.sequence()],
+        |r| r.get(0),
+    )?;
+    let packet = Packet::decode(&wire)?;
+    packet.verify(writer)?;
+    ensure!(
+        packet.group() == receipt.group() && packet.sequence() == receipt.sequence(),
+        "receipt does not match committed stream"
+    );
+    packet.digest()
+}
+
+/// A restored writer can generate a new batch before seeing an older branch's
+/// receipt. Require independent signatures on the prior checkpoint, the newer
+/// receipt and the conflicting local packet. Never advance the stream here.
+pub(crate) fn fork_base(
+    db: &Connection,
+    writer: &NodeIdentity,
+    reader: &str,
+    key: &PublicKey,
+    frozen: (u64, Digest),
+    receipt: &Receipt,
+    now: u64,
+) -> Result<Receipt> {
+    let session = Session::load(db, writer, now, false)?;
+    let (stream, reader_key) = authorized_reader(&session, receipt.group(), Purpose::Data, reader)?;
+    ensure!(
+        (stream.head, stream.digest) == frozen
+            && stream.key == writer.public_key()
+            && reader_key == *key,
+        "disputed stream changed"
+    );
+    let saved = SavedReceipt::load(db, receipt.group())?.context("missing confirmed checkpoint")?;
+    ensure!(
+        saved.reader == reader
+            && saved.sequence < receipt.sequence()
+            && receipt.sequence() <= stream.head,
+        "receipt outside unconfirmed history"
+    );
+    let base = saved.verified(receipt.group(), key, stream.head)?;
+    receipt.verify(key)?;
+    let local = outbox_digest(db, &stream.key, receipt)?;
+    ensure!(
+        local != receipt.digest()
+            && (receipt.sequence() != stream.head || local == stream.digest)
+            && seen(db, receipt.group(), receipt.sequence())?.is_none_or(|digest| digest == local)
+            && seen(db, base.group(), base.sequence())?
+                .is_none_or(|digest| digest == base.digest()),
+        "no conflicting packet in committed writer history"
+    );
+    Ok(base)
 }
 
 fn authorized_reader(
@@ -159,14 +229,9 @@ impl OrderedEndpoint<'_> {
                     return Ok((receipt.clone(), false));
                 }
             }
-            let wire: Vec<u8> = session.db.query_row(
-                "SELECT packet FROM stream_outbox WHERE group_id=?1 AND sequence=?2",
-                params![receipt.group(), receipt.sequence()], |r| r.get(0),
-            )?;
-            let packet = Packet::decode(&wire)?;
-            packet.verify(&saved.key)?;
-            ensure!(packet.group() == receipt.group() && packet.sequence() == receipt.sequence()
-                && packet.digest()? == receipt.digest(), "receipt does not match committed stream");
+            if outbox_digest(session.db, &saved.key, receipt)? != receipt.digest() {
+                return Err(ReceiptConflict { head: saved.head, digest: saved.digest }.into());
+            }
             session.db.execute("INSERT INTO stream_confirmed VALUES(?1,?2,?3,?4,?5,?6)
                 ON CONFLICT(group_id) DO UPDATE SET sequence=excluded.sequence,digest=excluded.digest,receipt=excluded.receipt",
                 params![receipt.group(), reader, key.as_slice(), receipt.sequence(),

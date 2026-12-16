@@ -8,7 +8,9 @@ For a lost cluster owner, [signed recovery evidence](owner-recovery.md) compares
 
 ## After a Time Machine restore
 
-When a restored native node finds a signed receipt ahead of its local data stream, Gent pauses that link. Once both peers are running a version with link repair, they can verify the receipt and establish fresh encrypted streams over the cluster relay. Existing node IDs and chat bindings carry over. Leave the daemons running and check recovery by sending a fresh message and receiving a reply in the original chat.
+Gent pauses a restored node's link if a signed receipt is ahead of its local data stream. A restored sender may also have written new packets before reconnecting. If a signed receipt conflicts with an unconfirmed packet after the last verified checkpoint, Gent asks the reader for its current position over an encrypted channel. The sender can still retry the original packets. Gent pauses the link only if a fresh, signed response confirms that the histories disagree.
+
+Once both peers are running a version with link repair, they can establish fresh encrypted streams over the cluster relay. Existing node IDs and chat bindings carry over. Messages queued after the pause can travel on the new streams. Gent does not automatically resend earlier work with an uncertain outcome. Leave the daemons running and check recovery by sending a fresh message and receiving a reply in the original chat.
 
 A backup can omit messages, acknowledgments and work completed after its capture. If `gent_message_status` reports `indeterminate` for an earlier send, check the outcome with the recipient before repeating the request. This procedure applies to a restored machine that still has its enrolled identity and valid cluster access. The commands below cover offline Gent backup archives.
 
