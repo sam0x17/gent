@@ -1,6 +1,6 @@
 use super::*;
 use clap::Parser;
-use gent_daemon::config::{RelayConfig, ServiceConfig};
+use gent_daemon::config::{Availability, RelayConfig, ServiceConfig};
 use std::{fs, io::Cursor, os::unix::fs::symlink};
 
 fn options(args: &[&str]) -> Options {
@@ -59,6 +59,7 @@ fn incompatible_setup_flags_fail_during_parsing() {
         vec!["--headless", "--no-browser"],
         vec!["--headless", "--no-input"],
         vec!["--no-browser", "--no-input"],
+        vec!["--availability", "sometimes"],
         vec!["--local", "--service", "https://example.com"],
     ] {
         assert!(
@@ -139,6 +140,32 @@ fn confirmation_reprompts_invalid_input_and_never_accepts_eof() {
 }
 
 #[test]
+fn availability_prompt_uses_laptop_hint_and_respects_user_choices() {
+    use Availability::*;
+    for (current, effective, input, default, expected) in [
+        (Auto, Occasional, "\n", "[y/N]", Occasional),
+        (Auto, Occasional, "y\n", "[y/N]", Always),
+        (Auto, Auto, "\n", "[Y/n]", Always),
+        (Auto, Auto, "no\n", "[Y/n]", Occasional),
+        (Always, Always, "\n", "[Y/n]", Always),
+        (Occasional, Occasional, "\n", "[y/N]", Occasional),
+    ] {
+        let mut output = Vec::new();
+        let choice =
+            ask_availability(&mut Cursor::new(input), &mut output, current, effective).unwrap();
+        assert_eq!(choice, expected);
+        let text = String::from_utf8(output).unwrap();
+        assert!(text.contains(&format!("Is this node always connected? {default}")));
+        assert!(text.contains("web connector"));
+        assert_eq!(
+            text.contains("laptop"),
+            current == Auto && effective == Occasional
+        );
+    }
+    assert!(ask_availability(&mut Cursor::new(""), &mut Vec::new(), Auto, Auto).is_err());
+}
+
+#[test]
 fn setup_alias_has_identical_enrollment_and_noninteractive_flags() {
     for prefix in [vec!["gent", "setup"], vec!["gent", "daemon", "install"]] {
         let cli = crate::Cli::try_parse_from(prefix.into_iter().chain([
@@ -147,6 +174,8 @@ fn setup_alias_has_identical_enrollment_and_noninteractive_flags() {
             "--no-input",
             "--discover-chats",
             "false",
+            "--availability",
+            "always",
         ]))
         .unwrap();
         let setup = match cli.command.unwrap() {
@@ -157,36 +186,107 @@ fn setup_alias_has_identical_enrollment_and_noninteractive_flags() {
             _ => panic!("setup expected"),
         };
         assert!(setup.no_input);
-        assert_eq!(setup.discover_chats, Some(false));
+        assert_eq!(setup.preferences.discover_chats, Some(false));
+        assert_eq!(setup.preferences.availability, Some(Availability::Always));
         assert_eq!(setup.new_cluster.as_deref(), Some("personal"));
     }
 }
 
 #[tokio::test]
-async fn unattended_finish_preserves_integrations_and_discovery_preferences() {
+async fn unattended_setup_saves_availability_before_start_and_preserves_unspecified_preferences() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("node");
-    config::initialize(&home, "proof").unwrap();
+    fixture(&home);
+    let original = fs::read(config::path(&home)).unwrap();
     let mut output = json!({});
+    prepare_availability(&home, None, false).unwrap();
     finish::run(&home, &mut output, false, Options::default())
         .await
         .unwrap();
     assert_eq!(output["setup_complete"], true);
+    assert_eq!(fs::read(config::path(&home)).unwrap(), original);
     assert!(!config::load(&home).unwrap().extra.contains_key("discovery"));
     assert_eq!(output["setup_steps"].as_array().unwrap().len(), 1);
-    finish::run(
-        &home,
-        &mut output,
-        false,
-        Options {
-            discover_chats: Some(false),
-            ..Options::default()
-        },
-    )
-    .await
-    .unwrap();
+    let choices = options(&[
+        "--no-input",
+        "--discover-chats",
+        "false",
+        "--availability",
+        "occasional",
+    ]);
+    prepare_availability(&home, choices.preferences.availability, false).unwrap();
+    let before_start = config::load(&home).unwrap();
+    assert_eq!(
+        before_start.availability().unwrap(),
+        Availability::Occasional
+    );
+    assert!(!before_start.extra.contains_key("discovery"));
+    finish::run(&home, &mut output, false, choices)
+        .await
+        .unwrap();
     assert!(config::load(&home).unwrap().extra.contains_key("discovery"));
     assert!(!config::load(&home).unwrap().discovery().unwrap().enabled);
+    assert_eq!(output["availability"], "occasional");
+    assert_eq!(output["effective_availability"], "occasional");
+    let saved = fs::read(config::path(&home)).unwrap();
+    prepare_availability(&home, None, false).unwrap();
+    finish::run(&home, &mut json!({}), false, Options::default())
+        .await
+        .unwrap();
+    assert_eq!(fs::read(config::path(&home)).unwrap(), saved);
+    assert_eq!(
+        config::load(&home).unwrap().availability().unwrap(),
+        Availability::Occasional
+    );
+}
+
+#[test]
+fn local_setup_initializes_only_once_before_asking_about_availability() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("node");
+    let plan_local = || plan(&home, Some("demo".into()), &mut Options::default(), false);
+    assert_eq!(plan_local().unwrap(), Plan::Local("demo".into()));
+    cluster::local(&home, "demo").unwrap();
+    prepare_availability(&home, Some(Availability::Always), true).unwrap();
+    assert_eq!(plan_local().unwrap(), Plan::Existing);
+    assert_eq!(
+        config::load(&home).unwrap().availability().unwrap(),
+        Availability::Always
+    );
+}
+
+#[tokio::test]
+async fn join_can_set_availability_without_installing_a_daemon() {
+    let cli = crate::Cli::try_parse_from([
+        "gent",
+        "cluster",
+        "join",
+        "CODE",
+        "--no-input",
+        "--no-daemon",
+        "--availability",
+        "always",
+    ])
+    .unwrap();
+    let Some(crate::Command::Cluster {
+        command: Some(crate::ClusterCommand::Join(args)),
+    }) = cli.command
+    else {
+        panic!("join expected")
+    };
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path().join("node");
+    config::initialize(&home, "joined").unwrap();
+    let mut result = json!({});
+    after_join(&home, &mut result, false, false, args.preferences)
+        .await
+        .unwrap();
+    assert_eq!(result["availability"], "always");
+    assert_eq!(
+        config::load(&home).unwrap().availability().unwrap(),
+        Availability::Always
+    );
+    assert!(result.get("daemon").is_none());
 }
 
 #[test]

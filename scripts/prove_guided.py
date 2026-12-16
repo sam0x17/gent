@@ -19,6 +19,7 @@ def prove(binary, root, env, origin, fault, calls):
     installed = set()
     homes = []
     credentials = []
+    availability = 'Is this node always connected?'
 
     def cli(home, *args, code=0):
         result = subprocess.run([str(binary), '--home', str(home), '--json', *args],
@@ -34,6 +35,7 @@ def prove(binary, root, env, origin, fault, calls):
             env=dict(env, SHELL='/bin/zsh'))
         os.close(slave)
         output, index = b'', 0
+        declined_linger = False
         until = time.monotonic() + 75
         try:
             while True:
@@ -49,7 +51,15 @@ def prove(binary, root, env, origin, fault, calls):
                     if not chunk:
                         break
                     output += chunk
+                if not declined_linger and b'Enable startup before login?' in output:
+                    os.write(master, b'n\n')
+                    declined_linger = True
                 if index < len(steps) and steps[index][0].encode() in output:
+                    if steps[index][0] == availability:
+                        # Enrollment has committed, but a fresh node must not
+                        # advertise standby availability until we answer.
+                        assert (home / 'config.toml').is_file()
+                        assert not cli(home, 'daemon', 'status', code=3)['daemon']['running']
                     os.write(master, steps[index][1])
                     index += 1
                 if process.poll() is not None and not readable:
@@ -79,7 +89,7 @@ def prove(binary, root, env, origin, fault, calls):
         assert not empty.exists()
         calls_before = len(calls)
         output = terminal(empty, [('Set up Gent:', b'2\n'),
-            ('full gent cluster join command:', b'gent cluster join invalid\n')], code=1)
+            ('invitation code, or 43-character secret:', b'gent cluster join invalid\n')], code=1)
         assert b'invalid pairing code' in output
         assert b'Checking GitHub sign-in' not in output and len(calls) == calls_before
         assert not (empty / 'auth/session.json').exists()
@@ -102,7 +112,8 @@ def prove(binary, root, env, origin, fault, calls):
         rc.write_text(original)
         rc.chmod(0o600)
         args = ('daemon', 'install', '--no-input', '--hooks', '--shell', 'zsh', '--rc-file', str(rc))
-        result = cli(home, *args)
+        result = cli(home, *args, '--availability', 'always')
+        assert result['availability'] == result['effective_availability'] == 'always'
         assert result['daemon']['managed'] and result['enrollment']['status'] == 'configured'
         pid = result['daemon']['pid']
         assert identity(home) == before
@@ -110,6 +121,7 @@ def prove(binary, root, env, origin, fault, calls):
         assert cli(home, *args)['daemon']['pid'] == pid
         assert cli(home, 'daemon', 'install', '--new', 'guided-scripted', '--no-input')['daemon']['pid'] == pid
         assert len(calls) == count, 'reinstall unexpectedly contacted the account service'
+        assert cli(home, 'node', 'availability')['availability'] == 'always'
         assert rc.read_bytes() == contents and contents.count(b'# >>> gent shell v1:') == 1
         cli(home, 'hooks', 'uninstall', '--shell', 'zsh', '--rc-file', str(rc))
         assert rc.read_text() == original
@@ -120,18 +132,27 @@ def prove(binary, root, env, origin, fault, calls):
         home = root / 'guided-terminal'
         homes.append(home)
         installed.add(home)
-        terminal(home, [('Set up Gent:', b'1\n'), ('Cluster name:', b'guided-terminal\n'),
-            ('Install shell PATH and completions?', b'n\n')])
+        output = terminal(home, [('Set up Gent:', b'1\n'), ('Cluster name:', b'guided-terminal\n'),
+            (availability, b'n\n'),
+            ('Set up Gent for Codex CLI?', b'n\n'),
+            ('Set up Gent for Codex in VS Code?', b'n\n'),
+            ('Set up Gent for Claude Code (CLI and VS Code)?', b'n\n'),
+            ('Set up Gent for Quip (chat-scoped MCP)?', b'n\n'),
+            ('Install shell PATH and completions?', b'n\n'),
+            ('Make all supported chats on this system discoverable by Gent?', b'n\n')])
         status = cli(home, 'daemon', 'status')
         assert status['daemon']['managed'] and status['cluster']['name'] == 'guided-terminal'
-        assert 'gent integration install codex' in (root / 'guided-terminal-terminal.log').read_text()
+        assert cli(home, 'node', 'availability')['availability'] == 'occasional'
+        assert output.count(availability.encode()) == 1
+        assert output.index(availability.encode()) < output.index(b'Gent daemon is running.')
+        assert b'Setup complete.' in output
         cli(home, 'daemon', 'uninstall')
         installed.remove(home)
         report = {'result': 'passed', 'service_backend': status['service']['backend'],
             'checks': ['no-input refusal without state', 'PTY cancellation and EOF',
                 'headless login and lost enrollment response', 'bare resume preserves identity',
                 'wrong name/service rejection', 'repeat install preserves PID without account access',
-                'shell block preservation and removal', 'PTY cluster and shell choices'],
+                'shell block preservation and removal', 'PTY cluster, availability and shell choices'],
             'provider': 'synthetic GitHub', 'relay_transport': 'not exercised'}
         (root / 'guided-report.json').write_text(json.dumps(report, indent=2) + '\n')
         print('PASS: guided installer, PTY choices/cancellation, interrupted resume, repeated service and shell setup', flush=True)

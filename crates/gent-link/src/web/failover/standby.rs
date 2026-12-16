@@ -9,7 +9,7 @@ use tokio_tungstenite::{
 
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 
-async fn connect(base: &str, token: &str, revision: u64) -> Result<Socket> {
+async fn connect(base: &str, token: &str, revision: u64, availability: &str) -> Result<Socket> {
     let mut url = url::Url::parse(&format!("{base}/connect"))?;
     let scheme = match (url.scheme(), url.host_str()) {
         ("https", _) => "wss",
@@ -24,6 +24,7 @@ async fn connect(base: &str, token: &str, revision: u64) -> Result<Socket> {
     headers.insert("x-gent-revision", revision.to_string().parse()?);
     headers.insert(STANDBY_HEADER, "1".parse()?);
     headers.insert(PASSIVE_HEADER, "1".parse()?);
+    headers.insert(client::AVAILABILITY_HEADER, availability.parse()?);
     let config = WebSocketConfig::default()
         .max_message_size(Some(256))
         .max_frame_size(Some(256));
@@ -77,7 +78,7 @@ async fn check_carrier(client: &Client, id: &str) -> Result<()> {
     Ok(())
 }
 
-async fn monitor_demand(client: &Client) {
+async fn monitor_demand(client: &Client, availability: &str) {
     let poll = Duration::from_secs(3);
     let mut ticks = tokio::time::interval(poll);
     ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -85,6 +86,11 @@ async fn monitor_demand(client: &Client) {
     let mut backoff = poll;
     loop {
         ticks.tick().await;
+        // Renew the standby registration when the local preference changes.
+        // A running connector keeps its lease and any work already in flight.
+        if client::availability(&client.parent).is_ok_and(|value| value != availability) {
+            return;
+        }
         match tokio::time::timeout(poll, demand(client)).await {
             Ok(Ok(None)) => {
                 retry = tokio::time::Instant::now();
@@ -106,28 +112,29 @@ async fn monitor_demand(client: &Client) {
     }
 }
 
-async fn wait(mut socket: Socket, monitor: impl Future<Output = ()>) -> Result<Socket> {
+async fn wait(mut socket: Socket, monitor: impl Future<Output = ()>) -> Result<Option<Socket>> {
     tokio::pin!(monitor);
     loop {
         tokio::select! {
             message = socket.next() => match message.context("web standby disconnected")?? {
-                Message::Text(text) if text.as_str() == AVAILABLE => return Ok(socket),
+                Message::Text(text) if text.as_str() == AVAILABLE => return Ok(Some(socket)),
                 Message::Ping(_) => tokio::time::timeout(Duration::from_secs(1), socket.flush()).await??,
                 Message::Pong(_) => {},
                 _ => anyhow::bail!("unexpected web standby response"),
             },
-            _ = &mut monitor => anyhow::bail!("web standby demand monitor stopped"),
+            _ = &mut monitor => return Ok(None),
         }
     }
 }
 
-pub(super) async fn invited(client: &Client) -> Result<Socket> {
+pub(super) async fn invited(client: &Client) -> Result<Option<Socket>> {
     let origin = client.route.destination()?;
     let base = origin.join(&client.prefix)?;
     let revision = crate::web::authority_revision(&client.parent).await?;
-    let socket = connect(base.as_str(), &client.credential()?, revision).await?;
+    let availability = client::availability(&client.parent)?;
+    let socket = connect(base.as_str(), &client.credential()?, revision, availability).await?;
     tokio::select! {
-        result = wait(socket, monitor_demand(client)) => result,
+        result = wait(socket, monitor_demand(client, availability)) => result,
         _ = client.route.changed(&origin) => anyhow::bail!("web standby backend changed"),
     }
 }
@@ -143,6 +150,25 @@ mod tests {
 
     struct StandbyHandshake;
 
+    #[tokio::test]
+    async fn changed_preference_releases_the_parked_registration_without_demand() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let home = root.path().join("node");
+        config::initialize(&home, "test")?;
+        config::edit_local(&home, |cfg| {
+            cfg.set_availability(config::Availability::Always)
+        })?;
+        let client = Client::new(&home, &uuid::Uuid::new_v4().to_string())?;
+        let parked = client::availability(&home)?;
+        assert_eq!(parked, "always");
+        config::edit_local(&home, |cfg| {
+            cfg.set_availability(config::Availability::Occasional)
+        })?;
+        tokio::time::timeout(Duration::from_secs(1), monitor_demand(&client, parked)).await?;
+        assert_eq!(client::availability(&home)?, "occasional");
+        Ok(())
+    }
+
     impl Callback for StandbyHandshake {
         fn on_request(
             self,
@@ -153,6 +179,7 @@ mod tests {
             assert_eq!(req.uri().path(), "/clusters/cluster/nodes/web/connect");
             assert_eq!(req.headers()[PASSIVE_HEADER], "1");
             assert_eq!(req.headers()[STANDBY_HEADER], "1");
+            assert_eq!(req.headers()[client::AVAILABILITY_HEADER], "occasional");
             assert_eq!(req.headers()["authorization"], "Bearer test");
             assert!(!req.headers().contains_key("x-gent-web-epoch"));
             res.headers_mut()
@@ -190,7 +217,7 @@ mod tests {
                 socket.send(frame).await.unwrap();
             };
             let waiting = async {
-                let socket = connect(&base, "test", 1).await.unwrap();
+                let socket = connect(&base, "test", 1, "occasional").await.unwrap();
                 wait(socket, async {
                     pending.send(()).unwrap();
                     std::future::pending().await
@@ -202,7 +229,7 @@ mod tests {
             })
             .await
             .unwrap();
-            assert_eq!(result.is_ok(), invited);
+            assert_eq!(matches!(result, Ok(Some(_))), invited);
         }
     }
 }

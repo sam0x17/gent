@@ -176,7 +176,7 @@ pub(super) async fn run(
             200 => break (serde_json::from_slice::<Lease>(&bytes)?, passive, started),
             409 if passive => tokio::select! {
                 _ = stop.cancelled() => return Ok(()),
-                result = Box::pin(standby::invited(&client)) => invitation = Some(Box::new(result?)),
+                result = Box::pin(standby::invited(&client)) => invitation = result?.map(Box::new),
             },
             404 | 409 | 410 => return Ok(()),
             _ => anyhow::bail!("web carrier admission unavailable"),

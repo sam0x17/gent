@@ -48,15 +48,11 @@ pub(crate) fn pending(home: &Path) -> Result<Option<(PathBuf, String)>> {
 }
 
 pub async fn join(home: &Path, args: crate::pairing::JoinArgs) -> Result<Value> {
-    let preference = args.discover_chats;
+    let preferences = args.preferences;
     let interactive = crate::setup::interactive(crate::ui::human() && !args.no_input);
-    let finish = !args.no_daemon && (args.code_route()? || interactive);
+    let install_daemon = !args.no_daemon && (args.code_route()? || interactive);
     let mut result = join_inner(home, args).await?;
-    if finish {
-        crate::setup::after_join(home, &mut result, interactive, preference).await?;
-    } else {
-        crate::setup::discovery(home, &mut result, preference, interactive)?;
-    }
+    crate::setup::after_join(home, &mut result, interactive, install_daemon, preferences).await?;
     Ok(result)
 }
 

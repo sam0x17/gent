@@ -37,6 +37,8 @@ From any enrolled native node with configuration authority, run `gent node web u
 
 Named web connectors can move automatically to another online cluster node with configuration authority. Gent stores web-only checkpoints in Cloudflare to preserve the connector URL, chat handles and committed requests. The original hosting node must update and seed a checkpoint before failover is available. If a carrier outage interrupts a call, retry with its original request ID. Native-only traffic remains end-to-end encrypted.
 
+Setup asks whether this machine stays connected so Gent can favor reliable hosts for future web connectors. Check the [node availability preference](docs/service-setup.md#node-availability) with `gent node availability`. Changing it leaves active connectors on their current hosts.
+
 An initial local implementation runs on macOS and Linux: a Rust daemon, CLI, SQLite inbox, permission evaluator, and stdio MCP server. Independent MCP clients can register, exchange text and image bytes, reply, and recover queued work after a restart. Follow the [local proof guide](docs/local-proof.md) to build and try it.
 
 With automatic updates enabled, Gent checks the cluster’s selected release channel every five minutes. It uses staged builds, atomic executable replacement and startup rollback. [Updates and rollback](docs/updates.md) Normal CLI responses are readable; use `--json` for scripts or `--verbose` for full response details.

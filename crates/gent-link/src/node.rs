@@ -1,12 +1,29 @@
 //! Cluster node selection, signed configuration and service reconciliation.
 use crate::{auth, cluster, owner};
 use anyhow::{Context, Result, ensure};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
 use gent_daemon::config::{self, ServiceConfig};
 use gent_protocol::{ConfigurationEdit, OwnerOp};
 use serde_json::{Value, json};
 use std::{path::Path, time::Duration};
 
 pub(crate) mod suspension;
+
+pub(crate) fn availability_parser() -> impl TypedValueParser<Value = config::Availability> {
+    PossibleValuesParser::new(["auto", "always", "occasional"]).try_map(|s| s.parse())
+}
+
+pub(crate) fn availability(
+    home: &Path,
+    value: Option<config::Availability>,
+) -> Result<config::Availability> {
+    if let Some(value) = value {
+        config::edit_local(home, |cfg| cfg.set_availability(value))?;
+        Ok(value)
+    } else {
+        crate::node_home::inspect(home)?.availability()
+    }
+}
 
 pub(crate) fn find_member<'a>(directory: &'a Value, selector: &str) -> Result<Option<&'a Value>> {
     let nodes = directory

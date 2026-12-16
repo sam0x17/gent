@@ -217,7 +217,7 @@ enum Command {
         #[command(subcommand)]
         command: AgentCommand,
     },
-    /// Inspect or rename this node.
+    /// Inspect and configure this node or manage cluster nodes.
     Node {
         #[command(subcommand)]
         command: Option<NodeCommand>,
@@ -434,6 +434,17 @@ enum AgentCommand {
 }
 #[derive(Subcommand)]
 enum NodeCommand {
+    /// Show or set this machine's availability for future web connector placement.
+    ///
+    /// Gent prefers always-connected hosts, then neutral or unknown hosts,
+    /// with occasional hosts as a fallback. Auto treats detected laptops as
+    /// occasional and stays neutral otherwise. Standby hosts pick up changes
+    /// within about three seconds. Active connectors stay put. Manual moves
+    /// override this preference.
+    Availability {
+        #[arg(value_parser = node::availability_parser())]
+        value: Option<config::Availability>,
+    },
     /// Configure automatic discovery and waking of supported native chats.
     Discovery {
         #[command(subcommand)]
@@ -997,6 +1008,16 @@ async fn execute(mut cli: Cli) -> Result<()> {
         Some(Command::Node {
             command: Some(NodeCommand::Web { command }),
         }) => web::execute(&home, command, &request_id).await?,
+        Some(Command::Node {
+            command: Some(NodeCommand::Availability { value }),
+        }) => {
+            let availability = node::availability(&home, value)?;
+            json!({
+                "availability": availability,
+                "effective": availability.effective(),
+                "note": "This affects future web connector placement. Standby nodes update within about three seconds. Active connectors stay put. Manual moves take priority."
+            })
+        }
         Some(Command::Node {
             command: Some(NodeCommand::Discovery { command }),
         }) => {

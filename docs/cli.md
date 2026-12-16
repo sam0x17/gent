@@ -72,7 +72,9 @@ With Rust and Cargo installed, the shortest intended setup is:
 cargo install gent-link && gent setup
 ```
 
-`gent setup` (also `gent daemon install`) sets up and starts the service, guides any missing GitHub login and cluster enrollment, then asks about each host integration, shell completions and chat discovery. Start with macOS launchd and Linux systemd user services. Report login/startup requirements, and diagnose systems without a supported service manager. Offer shell-hook installation as part of that interactive setup. Each step is also available independently:
+`gent setup` (also `gent daemon install`) guides GitHub login and cluster enrollment, then saves your [node availability](service-setup.md#node-availability) choice before starting the service. Use `--availability always`, `--availability occasional` or `--availability auto` to skip that question. The same flag works with `gent cluster join`. Unattended setup preserves the current setting if you omit the flag.
+
+Setup uses macOS launchd or Linux systemd user services and reports any login or startup requirements. After startup it offers host integrations, shell completions and chat discovery. Each step is also available independently.
 
 ```sh
 gent auth login
@@ -102,6 +104,7 @@ The current build guides missing login and cluster enrollment through `gent daem
 | --- | --- |
 | `gent` | Show the current node, active cluster, authentication, and daemon status. |
 | `gent node` | Show details for the current node. |
+| `gent node availability [auto\|always\|occasional]` | Show or set this machine’s preference for future web connector placement. Active connectors stay on their current hosts. |
 | `gent node reset` | Archive local node state for fresh enrollment, keeping the GitHub login. |
 | `gent node name` | Print the current node's name. |
 | `gent node name set my-node` | Rename the current node through signed cluster configuration. |
@@ -125,6 +128,10 @@ The current build guides missing login and cluster enrollment through `gent daem
 | `gent cluster invitations` | List this owner's invitation status without secrets. |
 | `gent cluster invitations revoke ID` | Close local admission, then revoke service routing; retry if offline. |
 | `gent cluster leave` | Leave the active cluster after showing the consequences for local access and pending work. |
+
+`gent --json node availability` reports the configured `availability` and the `effective` value. The default, `auto`, resolves to `occasional` on a detected laptop and stays neutral (`auto`) otherwise. The top-level `availability` string in `~/.gent/config.toml` is local to this node and needs no `gent config apply`.
+
+For future web connector placement, Gent prefers eligible `always` hosts, then neutral or unknown hosts, with `occasional` hosts as a fallback. Standby nodes pick up changes within about three seconds. A manual move with `gent node web move CONNECTOR --to NODE` overrides the preference.
 
 For example, `gent node rename laptop "Travel Laptop"` publishes the new display name. If several nodes share the old name, the error lists their IDs. A hosted connector has its own directory entry. Renaming it preserves its URL, transport host and chats. Other nodes see the new name as signed configuration synchronizes.
 

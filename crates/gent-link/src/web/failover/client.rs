@@ -5,6 +5,18 @@ use gent_protocol::hosted_mcp::PASSIVE_HEADER;
 use gent_protocol::web_failover::{Admission, Control, MAX_CONTROL_BYTES};
 use sha2::{Digest, Sha256};
 
+pub(super) const AVAILABILITY_HEADER: &str = "x-gent-web-availability";
+
+pub(super) fn availability(parent: &Path) -> Result<&'static str> {
+    Ok(
+        match node_home::inspect(parent)?.availability()?.effective() {
+            config::Availability::Always => "always",
+            config::Availability::Occasional => "occasional",
+            config::Availability::Auto => "auto",
+        },
+    )
+}
+
 #[derive(Debug)]
 pub(in crate::web) enum TransportUnavailable {
     Send,
@@ -135,7 +147,9 @@ impl Client {
             .header("Content-Type", "application/json")
             .body(bytes);
         if offer_passive {
-            request = request.header(PASSIVE_HEADER, "1");
+            request = request
+                .header(PASSIVE_HEADER, "1")
+                .header(AVAILABILITY_HEADER, availability(&self.parent)?);
         }
         let response = request
             .send()

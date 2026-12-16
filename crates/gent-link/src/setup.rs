@@ -4,7 +4,7 @@ mod finish;
 use crate::{DaemonCommand, auth, cluster, hooks, invitations, managed_file, service};
 use anyhow::{Context, Result, bail, ensure};
 use clap::Args;
-pub(crate) use finish::{after_join, discovery};
+pub(crate) use finish::after_join;
 use gent_daemon::config;
 use serde_json::{Value, json};
 use std::{
@@ -51,6 +51,15 @@ pub struct Options {
     /// Startup file for --hooks, preserving unrelated content.
     #[arg(long, requires = "hooks")]
     rc_file: Option<PathBuf>,
+    #[command(flatten)]
+    preferences: Preferences,
+}
+
+#[derive(Args, Clone, Copy, Default)]
+pub(crate) struct Preferences {
+    /// Set this machine's availability for future web connector placement.
+    #[arg(long, value_parser = crate::node::availability_parser())]
+    availability: Option<config::Availability>,
     /// Set native chat discovery explicitly; otherwise ask during interactive setup.
     #[arg(long, action = clap::ArgAction::Set)]
     discover_chats: Option<bool>,
@@ -141,6 +150,66 @@ fn ask(text: &str, default: bool) -> Result<bool> {
     )
 }
 
+fn ask_availability(
+    reader: &mut impl BufRead,
+    writer: &mut impl Write,
+    current: config::Availability,
+    effective: config::Availability,
+) -> Result<config::Availability> {
+    use config::Availability::*;
+    writeln!(
+        writer,
+        "Gent prefers always-connected nodes when choosing a host for a web connector.\nChoose No if this machine often sleeps or goes offline. Active connectors stay put."
+    )?;
+    if current == Auto && effective == Occasional {
+        writeln!(writer, "This looks like a laptop, so the default is No.")?;
+    }
+    let always = confirm(
+        reader,
+        writer,
+        "Is this node always connected?",
+        effective != Occasional,
+    )?;
+    Ok(if always { Always } else { Occasional })
+}
+
+// Persist the preference before the daemon can advertise this node as a
+// standby. A failed write or cancelled prompt must stop the installation.
+fn prepare_availability(
+    home: &Path,
+    preference: Option<config::Availability>,
+    interactive: bool,
+) -> Result<()> {
+    let value = match preference {
+        Some(value) => value,
+        None if interactive => {
+            let current = crate::node::availability(home, None)?;
+            ask_availability(
+                &mut io::stdin().lock(),
+                &mut io::stderr().lock(),
+                current,
+                current.effective(),
+            )?
+        }
+        None => return Ok(()),
+    };
+    crate::node::availability(home, Some(value))?;
+    Ok(())
+}
+
+async fn start_daemon(home: &Path, preferences: Preferences, interactive: bool) -> Result<Value> {
+    prepare_availability(home, preferences.availability, interactive)?;
+    let _progress = crate::ui::Progress::start("Installing and starting Gent daemon");
+    service::execute(
+        home,
+        DaemonCommand::Install {
+            local: None,
+            setup: Options::default(),
+        },
+    )
+    .await
+}
+
 fn present(path: &Path) -> Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
@@ -201,7 +270,11 @@ fn plan(
                 .is_none_or(|c| c.cluster.local_only && c.cluster.name == name),
             "this node already belongs to a cluster; run gent node reset before enrolling in another cluster"
         );
-        return Ok(Plan::Local(name));
+        return Ok(if configured {
+            Plan::Existing
+        } else {
+            Plan::Local(name)
+        });
     }
     if let Some(name) = &options.new_cluster {
         config::label(name)?;
@@ -399,49 +472,33 @@ pub async fn install(
             }
         }
     }
-    let mut enrollment = None;
-    let local = match plan {
+    let enrollment = match plan {
         Plan::Existing => None,
         Plan::CodeJoin { code } => {
-            enrollment = Some(
-                crate::enrollment::join(&home, {
-                    let mut args = crate::pairing::JoinArgs::code(Some(code));
-                    args.no_daemon = true;
-                    args.no_input = true;
-                    args
-                })
-                .await?,
-            );
+            // Only this outer setup flow should prompt and start the daemon.
+            let mut args = crate::pairing::JoinArgs::code(Some(code));
+            args.no_daemon = true;
+            args.no_input = true;
+            Some(crate::enrollment::join(&home, args).await?)
+        }
+        Plan::Local(name) => {
+            cluster::local(&home, &name)?;
             None
         }
-        Plan::Local(name) => Some(name),
-        Plan::Connect(name) => {
-            enrollment = Some(cluster::connect(&home, name.as_deref()).await.context(
-                "cluster setup is incomplete; rerun this command to preserve its identity",
-            )?);
-            None
-        }
+        Plan::Connect(name) => Some(cluster::connect(&home, name.as_deref()).await.context(
+            "cluster setup is incomplete; rerun this command to preserve its identity",
+        )?),
         Plan::Join {
             file,
             name,
             replace,
-        } => {
-            enrollment = Some(invitations::join(&home, &file, None, &name, replace).await
-                .context("invitation setup is incomplete; rerun with the same file and node name; a replacement invitation requires --continue")?);
-            None
-        }
+        } => Some(
+            invitations::join(&home, &file, None, &name, replace)
+                .await
+                .context("invitation setup is incomplete; rerun with the same file and node name; a replacement invitation requires --continue")?,
+        ),
     };
-    let mut result = {
-        let _progress = crate::ui::Progress::start("Installing and starting Gent daemon");
-        service::execute(
-            &home,
-            DaemonCommand::Install {
-                local,
-                setup: Options::default(),
-            },
-        )
-        .await?
-    };
+    let mut result = start_daemon(&home, options.preferences, interactive).await?;
     if config::load(&home)?.service.is_some() {
         let status = crate::owner(&home, gent_protocol::OwnerOp::Status).await?;
         let nodes = crate::owner(&home, gent_protocol::OwnerOp::Nodes).await?;

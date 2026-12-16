@@ -12,11 +12,12 @@ Free includes Babysitter on Stable and Beta for eligible goals in managed Codex 
 
 To use multiple active nodes in one cluster, open your account with `gent auth billing` on a signed-in machine. Pro costs $8 USD per month for one person and includes chat dashboards. Pro has no plan limit on active nodes per cluster. Protocol limits still apply. The account page shows whether checkout is available. [Plans and pricing](https://gent.link/pricing)
 
-If you already have a cluster, choose to join with a node invitation code or an invitation file. At the code prompt, paste the code itself or the full `gent cluster join CODE` command from the existing node. Setup checks the code format before starting GitHub sign-in and reuses an active Gent account session. After enrollment the wizard starts the per-user daemon and offers the integrations below. `gent daemon install` runs the same wizard.
+If you already have a cluster, choose to join with a node invitation code or an invitation file. At the code prompt, paste the code itself or the full `gent cluster join CODE` command from the existing node. Setup checks the code format before starting GitHub sign-in and reuses an active Gent account session. After enrollment, the wizard saves your [node availability](#node-availability) choice before starting the per-user daemon. It then offers the integrations below. `gent daemon install` runs the same wizard.
 
 Every interactive run offers these choices, including when completing an
 already enrolled node.
 
+- Whether this node stays connected, to help Gent choose a host for web connectors.
 - Codex CLI, with automatic incoming-message delivery on new installs.
 - Codex in VS Code, as a separate opt-in to the experimental editor route.
 - Claude Code, covering its CLI and VS Code extension.
@@ -59,7 +60,9 @@ gent daemon install --invite-file /private/path/laptop.gent-invite --name laptop
 
 JSON output, `--verbose`, `--no-input` and non-terminal input never trigger setup questions. Sign in separately, then pass `--new NAME` or `--invite-file FILE --name NODE` with `--no-input` for scripts. `--no-input` also prevents starting login. An explicit `--headless` or `--no-browser` may initiate the existing bounded login flow without a terminal. Add `--hooks --shell zsh` (or `bash`/`fish`) to install shell support explicitly; `--rc-file PATH` chooses a startup file. Shell setup preserves unrelated content. Use `--discover-chats true` or `--discover-chats false` to set discovery explicitly. A shell failure after enrollment leaves the daemon running and reports its retry command.
 
-The installer checks service-manager availability and service ownership before enrollment. Cancellation or missing choices leave a fresh state directory uncreated. Completed installs preserve node identity and can be repeated while the managed daemon runs, without an account request or a daemon restart when the service definition is unchanged. Interrupted first-node creation resumes with bare `gent daemon install`; interrupted code enrollment resumes with `gent cluster join`; private-file enrollment needs the original file/name, or an explicit `--continue` with a valid replacement. Pending SSH joins must resume through the original `gent cluster join --via ...` command. Stop the daemon before a retry that needs enrollment or credential repair. The running daemon renews active sessions before expiry; expired credentials still require the reconnect procedure below.
+The installer checks service-manager availability and service ownership before enrollment. Cancelling at the initial cluster menu leaves a fresh state directory uncreated. If you close the availability prompt after enrollment, Gent keeps the new identity. Run `gent setup` again to finish setup and start the daemon.
+
+Completed installs preserve node identity and can be repeated while the managed daemon runs, without an account request or a daemon restart when the service definition is unchanged. Interrupted first-node creation resumes with bare `gent daemon install`. Interrupted code enrollment resumes with `gent cluster join`. Private-file enrollment needs the original file and name or an explicit `--continue` with a valid replacement. Pending SSH joins must resume through the original `gent cluster join --via ...` command. Stop the daemon before a retry that needs enrollment or credential repair. The running daemon renews active sessions before expiry. Expired credentials still require the reconnect procedure below.
 
 The guided questions reuse the same installers as `gent integration install codex` and `gent integration install claude-code`, including their ownership checks and retry journals.
 
@@ -68,6 +71,38 @@ Use `gent auth login --service https://YOUR_ACCOUNT_ORIGIN` for an alternate dep
 `gent cluster new NAME` creates the node in `~/.gent`, allowing an existing login under `auth/`. It creates fresh node and cluster IDs, keys and transport state. Once configured, the node cannot create or join another cluster until `gent node reset`. `gent cluster new NAME --local` creates a development cluster without service enrollment; existing development or SSH-paired clusters are not automatically converted to service transport.
 
 `--local` retains the independent development setup. Existing development or SSH-paired clusters are not automatically converted to service transport. They can have compacted mailbox history that requires a separate migration procedure.
+
+## Node availability
+
+When setup asks **Is this node always connected?**, choose **Yes** for a machine
+that normally stays awake and online. Choose **No** if it often sleeps, travels
+or loses its connection.
+
+The prompt defaults to **No** on a detected laptop and **Yes** otherwise.
+If you already chose `always` or `occasional`, that choice becomes the default.
+To check or change the preference later, run the command on that machine.
+
+```sh
+gent node availability
+gent node availability occasional
+```
+
+The command shows the saved preference and its effective value. Use `always`
+for **Yes**, `occasional` for **No**, or `auto` to restore automatic detection.
+With `auto`, Gent treats detected laptops as occasional and stays neutral on
+other machines. Nodes without a saved preference use `auto`.
+
+When choosing a host for a web connector, Gent prefers eligible `always`
+nodes, then nodes with neutral or unknown availability. An `occasional` node
+can still serve as a fallback. Standby nodes pick up changes within about
+three seconds. Active connectors stay on their current hosts. A manual move
+with `gent node web move CONNECTOR --to NODE` overrides this preference.
+
+For scripts, pass `--availability always`, `--availability occasional` or
+`--availability auto` to `gent setup`, `gent daemon install` or `gent cluster join`.
+For example, `gent setup --no-input --new personal --availability always`
+uses an existing login. Unattended runs leave the setting alone when you omit
+the flag.
 
 ## Add another machine through Gent
 
@@ -83,7 +118,7 @@ This prints a one-time code and the complete command for the new machine:
 gent cluster join CODE
 ```
 
-The code supplies both the cluster and the signed node name. The `Invitation code` line and join command show the same complete prefixed code; `Invitation ID` is the separate identifier used to manage the invitation. There is no approval command to run afterward. Joining checks the existing GitHub login, offers device login if needed in a terminal, enrolls the node, and installs and starts its daemon. It then offers the same integration, shell and discovery questions as `gent setup`. You can also run `gent setup` later to finish configuration.
+The code supplies both the cluster and the signed node name. The `Invitation code` line and join command show the same complete prefixed code. `Invitation ID` is the separate identifier used to manage the invitation. There is no approval command to run afterward. Joining checks the existing GitHub login, offers device login if needed in a terminal, enrolls the node and asks about availability before starting the daemon. It then offers the same integration, shell and discovery questions as `gent setup`. You can also run `gent setup` later to finish configuration.
 
 Gent carries the invitation and enrollment over its HTTPS services; direct access between machines is unnecessary. An authorized joined node forwards issuance to the signing owner over its established encrypted connection. The signing owner must remain online during issuance and enrollment. Messaging-only nodes cannot issue codes. `gent node add laptop --no-configure` creates a messaging-only invitation.
 

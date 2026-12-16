@@ -44,9 +44,8 @@ pub struct JoinArgs {
     /// Use an existing login and never ask setup or integration questions.
     #[arg(long)]
     pub(crate) no_input: bool,
-    /// Discover supported native chats automatically (true/false); asks on an interactive join.
-    #[arg(long, action = clap::ArgAction::Set)]
-    pub(crate) discover_chats: Option<bool>,
+    #[command(flatten)]
+    pub(crate) preferences: crate::setup::Preferences,
     /// Retire this lost joined node and enroll a fresh identity through SSH.
     #[arg(long, conflicts_with = "invite_file")]
     replace_node: Option<String>,
@@ -72,7 +71,7 @@ impl JoinArgs {
             code_file: None,
             no_daemon: false,
             no_input: false,
-            discover_chats: None,
+            preferences: Default::default(),
             replace_node: None,
             remote_gent: "gent".into(),
             remote_home: None,
@@ -428,7 +427,7 @@ mod tests {
     #[test]
     fn ssh_arguments_preserve_remote_paths_and_require_authentication() {
         let mut args = JoinArgs {
-            discover_chats: None,
+            preferences: Default::default(),
             code_file: None,
             no_daemon: false,
             no_input: false,

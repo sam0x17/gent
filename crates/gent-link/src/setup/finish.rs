@@ -4,13 +4,13 @@ use super::*;
 use crate::{integration, ui};
 use integration::Host;
 
-pub(crate) fn discovery(
+fn finish_preferences(
     home: &Path,
     result: &mut Value,
-    preference: Option<bool>,
+    preferences: Preferences,
     interactive: bool,
 ) -> Result<()> {
-    let preference = if preference.is_none() && interactive {
+    let preference = if preferences.discover_chats.is_none() && interactive {
         eprintln!(
             "Gent can publish supported native chat names to your cluster and wake them for incoming messages. Host approvals still apply."
         );
@@ -19,13 +19,19 @@ pub(crate) fn discovery(
             true,
         )?)
     } else {
-        preference
+        preferences.discover_chats
     };
     if let Some(enabled) = preference {
         integration::discovery::configure(home, enabled)
             .context("set chat discovery with gent node discovery enable or disable")?;
     }
-    result["chat_discovery_enabled"] = json!(config::load(home)?.discovery()?.enabled);
+    let cfg = config::load(home)?;
+    if interactive || preferences.availability.is_some() {
+        let availability = cfg.availability()?;
+        result["availability"] = json!(availability);
+        result["effective_availability"] = json!(availability.effective());
+    }
+    result["chat_discovery_enabled"] = json!(cfg.discovery()?.enabled);
     Ok(())
 }
 
@@ -123,20 +129,16 @@ pub(crate) async fn after_join(
     home: &Path,
     result: &mut Value,
     interactive: bool,
-    discover_chats: Option<bool>,
+    install_daemon: bool,
+    preferences: Preferences,
 ) -> Result<()> {
-    let status = {
-        let _progress = ui::Progress::start("Installing and starting Gent daemon");
-        service::execute(
-            home,
-            DaemonCommand::Install {
-                local: None,
-                setup: Options::default(),
-            },
-        )
+    if !install_daemon {
+        prepare_availability(home, preferences.availability, interactive)?;
+        return finish_preferences(home, result, preferences, interactive);
+    }
+    let status = start_daemon(home, preferences, interactive)
         .await
-        .context("node enrolled; run gent setup to install and start its daemon")?
-    };
+        .context("node enrolled; run gent setup to install and start its daemon")?;
     result["daemon"] = status["daemon"].clone();
     result["service"] = status["service"].clone();
     run(
@@ -144,7 +146,7 @@ pub(crate) async fn after_join(
         result,
         interactive,
         Options {
-            discover_chats,
+            preferences,
             ..Options::default()
         },
     )
@@ -219,7 +221,7 @@ pub(super) async fn run(
         }
         record(result, "Shell hooks", installed, &retry, interactive);
     }
-    let configured = discovery(home, result, options.discover_chats, interactive)
+    let configured = finish_preferences(home, result, options.preferences, interactive)
         .map(|_| json!({"configured":true}));
     record(
         result,

@@ -27,6 +27,15 @@ while the connector is idle. A connector request or a pending native delivery
 can trigger a reachability check. If the carrier disconnects or fails that
 check, the bridge invites a standby to restore the checkpoint. A request
 made during takeover can take longer while the replacement restores the chat.
+
+Run `gent node availability always` on a machine you keep online, or
+`gent node availability occasional` on a machine that sleeps or goes offline.
+With `auto`, Gent treats a detected laptop as occasional and leaves other
+machines neutral. During automatic failover or suspension, Gent tries available
+always-connected hosts first, then neutral hosts, then occasional hosts.
+Changing this setting leaves the current host in place. To switch immediately,
+use `gent node web move NAME --to NODE`.
+
 Older bridges and clients use periodic lease renewal and takeover checks. Updates
 restart the gateway and preserve its messages, node identity and chat bindings. Upgrade all
 native cluster nodes with `gent update` for hosted-node routing. Existing web

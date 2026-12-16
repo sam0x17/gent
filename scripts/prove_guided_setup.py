@@ -77,12 +77,13 @@ def main():
     env.pop("ZDOTDIR", None)
     env.pop("GENT_HOME", None)
     base = [str(args.binary.resolve()), "--home", str(home)]
+    availability = "Is this node always connected?"
     quip_prompt = "Set up Gent for Quip (chat-scoped MCP)?"
     prompts = ["Set up Gent for Codex CLI?", "Set up Gent for Codex in VS Code?",
                "Set up Gent for Claude Code (CLI and VS Code)?", quip_prompt]
     replies = {p: b"n\n" for p in prompts}
     replies[quip_prompt] = b"\n"  # Exercise the default opt-out.
-    replies.update({"Enable startup before login?": b"n\n", "Install shell PATH and completions?": b"n\n",
+    replies.update({availability: b"n\n", "Enable startup before login?": b"n\n", "Install shell PATH and completions?": b"n\n",
                     "Make all supported chats on this system discoverable by Gent?": b"n\n"})
 
     def cli(*args):
@@ -94,14 +95,19 @@ def main():
         code, text, seen = terminal(base + arguments, env, answers)
         (root / (name + ".log")).write_text(text)
         assert code == expected, text
+        assert text.count(availability) == int(availability in seen)
         return text, seen
 
     native = False
     try:
         text, seen = run("fresh", ["setup", "--local", "guided-proof"], replies, 0)
         assert all(p in seen for p in prompts)
-        assert all(p + (" [y/N]" if p == quip_prompt else " [Y/n]") in text for p in seen)
-        assert text.index("Gent daemon is running.") < text.index(prompts[0])
+        assert all(p + (" [y/N]" if p == quip_prompt else " [Y/n]") in text for p in seen if p != availability)
+        default = "[y/N]" if "looks like a laptop" in text else "[Y/n]"
+        assert availability in seen and f"{availability} {default}" in text
+        assert "web connector" in text
+        assert cli("node", "availability")["availability"] == "occasional"
+        assert text.index(availability) < text.index("Gent daemon is running.") < text.index(prompts[0])
         assert cli("daemon", "status")["daemon"]["running"]
         identity = (home / "identity.key").read_bytes()
         assert not Path(env["CODEX_HOME"]).exists() and not Path(env["CLAUDE_CONFIG_DIR"]).exists()
@@ -129,8 +135,11 @@ assert entry["connection_scope"] == "chat" and entry["enabled"] is False
         quip.chmod(0o700)
         env["PATH"] = str(fakebin) + os.pathsep + env["PATH"]
         selected = dict(replies, **{p: b"y\n" for p in prompts})
+        selected[availability] = b"\n"
         selected["Install shell PATH and completions?"] = b"y\n"
         text, seen = run("partial", ["setup"], selected, 3)
+        assert availability + " [y/N]" in text
+        assert cli("node", "availability")["effective"] == "occasional"
         assert all(p in seen for p in prompts) and "gent integration start codex" in text
         assert cli("daemon", "status")["daemon"]["running"]
         assert cli("integration", "status", "codex")["state"] == "configured"
@@ -158,15 +167,18 @@ assert entry["connection_scope"] == "chat" and entry["enabled"] is False
                                 ("json", ["setup", "--json"]),
                                 ("verbose", ["setup", "--verbose"])]:
             text, seen = run(name, arguments, {}, 0)
-            assert not seen and not any(p in text for p in prompts)
-        text, seen = run("decline-existing", ["daemon", "install"], replies, 0)
+            assert not seen and not any(p in text for p in replies)
+            assert cli("node", "availability")["availability"] == "occasional"
+        text, seen = run("decline-existing", ["daemon", "install", "--availability", "always"], replies, 0)
+        assert availability not in seen and cli("node", "availability")["effective"] == "always"
         assert all(p in seen for p in prompts)
         assert all(p.read_bytes() == data for p, data in snapshots.items())
         assert (home / "identity.key").read_bytes() == identity
 
         cancelled = dict(replies)
         cancelled[prompts[0]] = b"\x04"
-        run("interrupted", ["setup"], cancelled, 1)
+        text, _ = run("interrupted", ["setup"], cancelled, 1)
+        assert availability + " [Y/n]" in text
         assert cli("daemon", "status")["daemon"]["running"]
         assert (home / "identity.key").read_bytes() == identity
         run("resume", ["setup"], replies, 0)
@@ -212,7 +224,7 @@ assert entry["connection_scope"] == "chat" and entry["enabled"] is False
                 if error.errno != errno.ENOTEMPTY or time.monotonic() >= deadline:
                     raise
                 time.sleep(.1)
-    print("PASS: guided prompts, daemon readiness, every integration, partial failure/retry, shell hooks, cancellation, revisiting discovery, identity retention and noninteractive setup", flush=True)
+    print("PASS: guided prompts, availability before startup, daemon readiness, every integration, partial failure/retry, shell hooks, cancellation, revisiting discovery, identity retention and noninteractive setup", flush=True)
 
 
 if __name__ == "__main__":

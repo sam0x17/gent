@@ -9,6 +9,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+mod availability;
+pub use availability::Availability;
 mod host_recovery;
 pub use host_recovery::{HostRecovery, MAX_RECOVERY_AGENTS, RecoveryAgent, RecoveryHost};
 mod ordinary_babysitter;
@@ -360,9 +362,15 @@ pub fn save(home: &Path, config: &Config) -> Result<()> {
         if previous.portable_web()? {
             next.enable_portable_web()?;
         }
-        // Update preferences are node-local and direct TOML edits take effect
-        // without config apply. Never replace them with a stale projection.
-        for name in ["updates", "update_cache", "discovery", "transport"] {
+        // These preferences are node-local and can change without config apply.
+        // Never replace them with a stale projection.
+        for name in [
+            "updates",
+            "update_cache",
+            "discovery",
+            "transport",
+            "availability",
+        ] {
             match previous.extra.get(name) {
                 Some(value) => {
                     next.extra.insert(name.into(), value.clone());
@@ -608,6 +616,7 @@ impl Config {
     /// Check routing and identity without rejecting an unapplied shared-policy
     /// edit. Live policy authority comes from the verified daemon database.
     pub fn validate_local(&self) -> Result<()> {
+        self.availability()?;
         self.updates()?;
         self.update_cache_bytes()?;
         self.discovery()?;
