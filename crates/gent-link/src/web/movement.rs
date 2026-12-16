@@ -10,6 +10,11 @@ use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
+const MAX_ADMISSION_RETRIES: usize = 5;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub(crate) struct Member {
     pub id: String,
@@ -25,6 +30,18 @@ impl Member {
             name: row["name"].as_str().context("missing node name")?.into(),
             key: serde_json::from_value(row["signing_key"].clone())?,
         })
+    }
+
+    fn pinned<'a>(&self, rows: &'a [Value]) -> Result<&'a Value> {
+        let row = rows
+            .iter()
+            .find(|row| row["id"] == self.id)
+            .context("a reviewed node left the cluster during the move")?;
+        ensure!(
+            Self::read(row)?.key == self.key,
+            "a reviewed signing key changed during the move"
+        );
+        Ok(row)
     }
 
     fn label(&self) -> String {
@@ -119,17 +136,13 @@ fn chat_list(chats: &[Chat]) -> String {
 }
 
 impl Preview {
-    async fn assigned_to(&self, home: &Path, target: &Member) -> Result<bool> {
-        let nodes = owner(home, OwnerOp::Nodes).await?;
-        let web = crate::node::find_member(&nodes, &self.connector.id)?
-            .context("connector left the cluster during the move")?;
-        let dest = crate::node::find_member(&nodes, &target.id)?
-            .context("destination left the cluster during the move")?;
+    fn assigned_to(&self, nodes: &Value, target: &Member) -> Result<bool> {
+        let rows = nodes.as_array().context("invalid node directory")?;
+        let web = self.connector.pinned(rows)?;
+        let dest = target.pinned(rows)?;
+        self.host.pinned(rows)?;
         ensure!(
-            Member::read(web)?.key == self.connector.key
-                && Member::read(dest)?.key == target.key
-                && eligible(dest)
-                && web["messaging_enabled"] == true,
+            eligible(dest) && web["messaging_enabled"] == true,
             "connector or destination membership changed during the move"
         );
         ensure!(
@@ -220,18 +233,13 @@ pub(crate) async fn apply(
         "the connector, destination or registered chats changed; review the move again"
     );
     let client = Client::new(home, &reviewed.connector.id)?;
-    let operation = Control::MoveConnector {
-        carrier: reviewed.host.id.clone(),
-        target: target.id.clone(),
-        request_id: request.to_string(),
+    let movement = Move {
+        reviewed,
+        target,
+        request,
+        deadline: issued + 300,
     };
-    let same_host = target.id == reviewed.host.id;
     let until = Instant::now() + Duration::from_secs(75);
-    let waiting = format!(
-        "Waiting for {} to restore {}…",
-        visible(&target.name),
-        visible(&reviewed.connector.name)
-    );
     let operation_label = format!("{} on {}", reviewed.connector.label(), target.label());
     progress.report(&format!(
         "Checking whether {} is ready to host {}…",
@@ -239,19 +247,118 @@ pub(crate) async fn apply(
         visible(&reviewed.connector.name)
     ));
     let inspect = async {
+        let outcome = movement
+            .poll(
+                progress,
+                Duration::from_secs(1),
+                |operation| {
+                    let client = &client;
+                    async move { client.call(&operation).await }
+                },
+                || async {
+                    ensure!(
+                        node_home::inspect(home)?.cluster.id == reviewed.cluster,
+                        "cluster changed during the move"
+                    );
+                    owner(home, OwnerOp::Nodes).await
+                },
+            )
+            .await?;
+        let receipt = match outcome {
+            Outcome::AlreadyHosted => json!({
+                "state": "already_hosted", "request_id": request, "connector": reviewed.connector,
+                "host": target, "chats": reviewed.chats,
+                "web_handoff_notice": format!("{} is already assigned to {}.\nRegistered chats\n{}",
+                    reviewed.connector.label(), target.label(), chat_list(&reviewed.chats)),
+            }),
+            Outcome::Ready { epoch, generation } => {
+                let chats = suspension::known_chats(home)
+                    .await?
+                    .remove(&reviewed.connector.id)
+                    .unwrap_or_default();
+                json!({
+                    "state": "ready", "request_id": request, "connector": reviewed.connector,
+                    "host": target, "epoch": epoch, "generation": generation, "chats": chats,
+                    "web_handoff_notice": format!("Verified {operation_label}.\nRegistered chats\n{}", chat_list(&chats)),
+                })
+            }
+        };
+        Ok::<_, anyhow::Error>(receipt)
+    };
+    match timeout_at(until, inspect).await {
+        Ok(Ok(receipt)) => Ok(receipt),
+        Ok(Err(error)) => anyhow::bail!(
+            "Move of {operation_label} could not be confirmed. {error:#}\nRequest {request}."
+        ),
+        Err(_) => anyhow::bail!(
+            "Still waiting for {operation_label}. Check Nodes and retry the same move with --request-id {request}."
+        ),
+    }
+}
+
+struct Move<'a> {
+    reviewed: &'a Preview,
+    target: &'a Member,
+    request: Uuid,
+    deadline: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Outcome {
+    AlreadyHosted,
+    Ready { epoch: u64, generation: u64 },
+}
+
+impl Move<'_> {
+    async fn poll<Call, Nodes>(
+        &self,
+        progress: &Progress,
+        interval: Duration,
+        mut call: impl FnMut(Control) -> Call,
+        mut nodes: impl FnMut() -> Nodes,
+    ) -> Result<Outcome>
+    where
+        Call: Future<Output = Result<(u16, Vec<u8>)>>,
+        Nodes: Future<Output = Result<Value>>,
+    {
+        let operation = || Control::MoveConnector {
+            carrier: self.reviewed.host.id.clone(),
+            target: self.target.id.clone(),
+            request_id: self.request.to_string(),
+        };
+        let same_host = self.target.id == self.reviewed.host.id;
+        let waiting = format!(
+            "Waiting for {} to restore {}…",
+            visible(&self.target.name),
+            visible(&self.reviewed.connector.name)
+        );
+        let mut accepted = false;
+        let mut admission_retries = 0;
         loop {
-            let (status, bytes) = match client.call(&operation).await {
+            let (status, bytes) = match call(operation()).await {
                 Err(error) if error.is::<failover::client::TransportUnavailable>() => {
                     progress.report("Reconnecting to the bridge…");
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(interval).await;
                     continue;
                 }
                 response => response?,
             };
             match status {
                 200 => {}
+                // The signed route change can advance the bridge's required head
+                // between signing and admission. Each Client::call signs anew.
+                403 if accepted && admission_retries < MAX_ADMISSION_RETRIES => {
+                    admission_retries += 1;
+                    progress.report("Rechecking cluster membership before retrying…");
+                    tokio::time::sleep(interval).await;
+                    // Either reviewed host is possible here. Even a signed change
+                    // to the target still needs a fresh matching Ready receipt.
+                    self.reviewed.assigned_to(&nodes().await?, self.target)?;
+                    ensure!(auth::now()? < self.deadline, "The handoff expired.");
+                    continue;
+                }
                 408 | 429 | 502..=504 => {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    tokio::time::sleep(interval).await;
                     continue;
                 }
                 400 => anyhow::bail!(
@@ -261,15 +368,14 @@ pub(crate) async fn apply(
             }
             match serde_json::from_slice::<Handoff>(&bytes)? {
                 Handoff::Pending { .. } => progress.report(&waiting),
-                Handoff::Unavailable { reason } if same_host && reason == "no_matching_move" => {
+                Handoff::Unavailable { reason }
+                    if same_host && !accepted && reason == "no_matching_move" =>
+                {
                     ensure!(
-                        reviewed.assigned_to(home, target).await?,
+                        self.reviewed.assigned_to(&nodes().await?, self.target)?,
                         "the connector's host changed; refresh Nodes"
                     );
-                    return Ok(
-                        json!({"state":"already_hosted","connector":reviewed.connector,"host":target,"chats":reviewed.chats,"request_id":request,
-                        "web_handoff_notice":format!("{} is already assigned to {}.\nRegistered chats\n{}",reviewed.connector.label(),target.label(),chat_list(&reviewed.chats))}),
-                    );
+                    return Ok(Outcome::AlreadyHosted);
                 }
                 Handoff::Unavailable { reason } => {
                     let detail = match reason.as_str() {
@@ -293,38 +399,24 @@ pub(crate) async fn apply(
                     expires_at,
                 } => {
                     ensure!(
-                        host == target.id
+                        host == self.target.id
                             && (1..(1 << 53)).contains(&epoch)
                             && (1..(1 << 53)).contains(&generation)
-                            && expires_at <= issued + 300,
+                            && expires_at <= self.deadline,
                         "the bridge returned an invalid handoff receipt"
                     );
                     progress.report(
                         "Verifying the restored connector against the signed host assignment…",
                     );
-                    if reviewed.assigned_to(home, target).await? && auth::now()? < expires_at {
-                        let chats = suspension::known_chats(home)
-                            .await?
-                            .remove(&reviewed.connector.id)
-                            .unwrap_or_default();
-                        return Ok(
-                            json!({"state":"ready","request_id":request,"connector":reviewed.connector,
-                            "host":target,"epoch":epoch,"generation":generation,"chats":chats,
-                            "web_handoff_notice":format!("Verified {operation_label}.\nRegistered chats\n{}",chat_list(&chats))}),
-                        );
+                    if self.reviewed.assigned_to(&nodes().await?, self.target)?
+                        && auth::now()? < expires_at
+                    {
+                        return Ok(Outcome::Ready { epoch, generation });
                     }
                 }
             }
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            accepted = true;
+            tokio::time::sleep(interval).await;
         }
-    };
-    match timeout_at(until, inspect).await {
-        Ok(Ok(receipt)) => Ok(receipt),
-        Ok(Err(error)) => anyhow::bail!(
-            "Move of {operation_label} could not be confirmed. {error:#}\nRequest {request}."
-        ),
-        Err(_) => anyhow::bail!(
-            "Still waiting for {operation_label}. Check Nodes and retry the same move with --request-id {request}."
-        ),
     }
 }
