@@ -74,10 +74,13 @@ def prove(binary, root, env, origin, fault, calls):
             (root / (home.name + '-terminal.log')).write_bytes(output)
         return output
 
-    def identity(home):
+    def identity(home, *, migrated=False):
         cfg = tomllib.loads((home / 'config.toml').read_text())
+        data = (home / 'identity.key').read_bytes()
+        prefix = b'GENTKEY31' if migrated else b'GENTKEY1'
+        assert data.startswith(prefix)
         return (cfg['cluster']['id'], cfg['node']['id'],
-            hashlib.sha256((home / 'identity.key').read_bytes()).hexdigest())
+            hashlib.sha256(data[len(prefix):]).hexdigest())
 
     try:
         empty = root / 'guided-empty'
@@ -116,7 +119,7 @@ def prove(binary, root, env, origin, fault, calls):
         assert result['availability'] == result['effective_availability'] == 'always'
         assert result['daemon']['managed'] and result['enrollment']['status'] == 'configured'
         pid = result['daemon']['pid']
-        assert identity(home) == before
+        assert identity(home, migrated=True) == before
         count, contents = len(calls), rc.read_bytes()
         assert cli(home, *args)['daemon']['pid'] == pid
         assert cli(home, 'daemon', 'install', '--new', 'guided-scripted', '--no-input')['daemon']['pid'] == pid
@@ -127,7 +130,7 @@ def prove(binary, root, env, origin, fault, calls):
         assert rc.read_text() == original
         cli(home, 'daemon', 'uninstall')
         installed.remove(home)
-        assert identity(home) == before
+        assert identity(home, migrated=True) == before
 
         home = root / 'guided-terminal'
         homes.append(home)

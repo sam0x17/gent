@@ -28,7 +28,7 @@ def main():
     parser.add_argument('--service', required=True)
     parser.add_argument('--github-origin', required=True)
     args = parser.parse_args()
-    root = Path(tempfile.mkdtemp(prefix='gent-setup-cli-', dir='/tmp')).resolve()
+    root = Path(tempfile.mkdtemp(prefix='gent-setup-cli-')).resolve()
     root.chmod(0o700)
     home = root / 'owner'
     env = dict(os.environ, GENT_TEST_GITHUB_ORIGIN=args.github_origin)
@@ -261,6 +261,13 @@ def main():
 
         # Install a real isolated user service, then verify setup refuses the
         # running daemon before any account request or state mutation.
+        # The first startup migrates configuration to the peer log. Only the
+        # GENTKEY3 fence and original format byte may change on disk.
+        original_identity = (home / 'identity.key').read_bytes()
+        assert original_identity.startswith(b'GENTKEY1')
+        assert hashlib.sha256(original_identity).hexdigest() == keys['identity.key']
+        keys['identity.key'] = hashlib.sha256(b'GENTKEY31' + original_identity[8:]).hexdigest()
+        del original_identity
         service_installed = True
         installed = cli('daemon', 'install')
         assert installed['daemon']['managed'] and installed['cluster']['id'] == ids[0]
@@ -323,7 +330,7 @@ def main():
         check_preserved(keys, ids)
         cli('auth', 'logout')
         report = {'result': 'passed', 'cluster_id': ids[0], 'node_id': ids[1],
-            'service_backend': installed['service']['backend'], 'relay_transport': 'not exercised by this setup proof'}
+            'service_backend': installed['service']['backend'], 'relay_transport': 'peer configuration bootstrap'}
         (root / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
         print('PASS: reauthentication/credential replacement, expired admission, retirement and stable encryption identity', flush=True)
     finally:
