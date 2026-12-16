@@ -41,6 +41,7 @@ pub(crate) mod directory;
 mod directory_sync;
 pub(crate) mod file_checkin_worker;
 mod files;
+pub(crate) use files::FileJob;
 pub(crate) mod handoff;
 mod history;
 pub(crate) mod hosted;
@@ -1829,19 +1830,18 @@ impl StoreSession<'_> {
                     message.sender == who.id || message.recipient == who.id,
                     UNAVAILABLE
                 );
-                let state = if message.expires_at <= self.timestamp {
+                let expired = message.expires_at <= self.timestamp;
+                let authorized = !expired
+                    && self.message_authorized(&message)?
+                    && !self.message_rejected(&message.id)?;
+                let uncertain = authorized && network::restore::uncertain(self.db, &message.id)?;
+                let state = if expired {
                     "expired"
-                } else if !self.message_authorized(&message)?
-                    || self.db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM network_rejections WHERE message=?1)",
-                        [&message.id],
-                        |r| r.get::<_, bool>(0),
-                    )?
-                {
+                } else if !authorized {
                     "revoked"
                 } else if message.acknowledged {
                     "delivered"
-                } else if network::restore::uncertain(self.db, &message.id)? {
+                } else if uncertain {
                     "indeterminate"
                 } else {
                     "queued"
@@ -1851,6 +1851,16 @@ impl StoreSession<'_> {
                     value["detail"] = "Gent accepted the message and is awaiting the recipient acknowledgment. The recipient may already have read it. Keep the original message ID.".into();
                 } else if state == "indeterminate" {
                     value["detail"] = "This copy has no recipient acknowledgment for the message. The recipient may have acted before link recovery. Check the outcome using the original message ID before requesting new work.".into();
+                }
+                if authorized
+                    && !uncertain
+                    && message.sender == who.id
+                    && !message.attachments.is_empty()
+                {
+                    let attachments = self.outgoing_attachment_status(&message)?;
+                    if !attachments.is_empty() {
+                        value["attachments"] = Value::Array(attachments);
+                    }
                 }
                 Ok(value)
             }
@@ -1896,15 +1906,25 @@ impl StoreSession<'_> {
         message.acknowledged = ack;
         Ok(message)
     }
+    fn message_rejected(&self, id: &str) -> Result<bool> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT 1 FROM network_rejections WHERE message=?1")?
+            .exists([id])?)
+    }
+
     fn deliverable(&self, message: &Message) -> Result<bool> {
         Ok(!network::restore::uncertain(self.db, &message.id)?
             && self.message_authorized(message)?)
     }
 
     fn message_authorized(&self, message: &Message) -> Result<bool> {
-        if !self.web_message_ready(message)? {
-            return Ok(false);
-        }
+        Ok(self.web_message_ready(message)? && self.message_permitted(message)?)
+    }
+
+    // A web sender must be able to stage its sealed ciphertext before its
+    // checkpoint commits. Message visibility still requires web_message_ready.
+    fn message_permitted(&self, message: &Message) -> Result<bool> {
         if message.expires_at <= self.timestamp || !self.checkin_deliverable(message)? {
             return Ok(false);
         }

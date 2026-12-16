@@ -53,8 +53,8 @@ message submissions retain their existing timeout and uncertainty rules.
 
 Each native session ID maps to one Gent identity. Later MCP calls in that chat
 reuse it. Identical titles produce separate entries, including on the same
-node. Use `gent_resolve` (or CLI `gent resolve`) to select the most recently active
-exact match, then send by its returned ID. Native title changes do not overwrite
+node. Use `gent_resolve` (or CLI `gent resolve`) to select an exact match,
+then send by its returned ID. Native title changes do not overwrite
 a name the user already set in Gent.
 
 ## Directory reconciliation
@@ -124,8 +124,11 @@ The desktop Chats pane uses separate dates for Gent and native messages. Each ho
 Native message dates come from user and assistant records in the bounded tails of Claude session files and the Codex rollouts identified by native discovery. Gent shares the date alone. When no message date is available, the Chats pane keeps the conversation in the list.
 
 Name resolution uses exact case-insensitive names and optional node/provider
-qualifiers. Full chat IDs take precedence over names. When multiple visible
-active matches all have activity and one is strictly newest, it becomes the
+qualifiers. Full chat IDs take precedence over names. If visible active
+matches span `node_kind` values `native` and `web_connector`, resolution returns
+`ambiguous` with reason `multiple_node_kinds`. Choose the intended logical node
+or full chat ID. Within a single kind, when multiple visible active matches
+all have activity and one is strictly newest, it becomes the
 default. Missing or tied timestamps require a choice. Retired registrations
 never participate. Once attached, a relay keeps its target ID until explicitly
 changed; activity updates and retries cannot redirect an existing exchange.

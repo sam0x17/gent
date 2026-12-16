@@ -1,6 +1,14 @@
 //! Cluster inventory grouped by stable node identity, including empty nodes.
 use super::*;
-use gent_protocol::directory::Entry;
+use gent_protocol::directory::{Entry, NodeKind};
+
+fn kind_label(kind: Option<NodeKind>) -> &'static str {
+    match kind {
+        Some(NodeKind::Native) => "native",
+        Some(NodeKind::WebConnector) => "web connector",
+        None => "unknown",
+    }
+}
 
 struct Group {
     name: String,
@@ -122,6 +130,7 @@ pub(super) fn resolution(output: &mut String, value: &Value) -> Result<()> {
         for (label, text) in [
             ("Chat", selected.agent.name),
             ("Node", selected.node_name.unwrap_or(selected.agent.node_id)),
+            ("Node kind", kind_label(selected.node_kind).into()),
             ("Provider", selected.agent.provider),
             (
                 "Last active",
@@ -142,6 +151,7 @@ pub(super) fn resolution(output: &mut String, value: &Value) -> Result<()> {
                 vec![
                     entry.agent.name,
                     entry.node_name.unwrap_or(entry.agent.node_id),
+                    kind_label(entry.node_kind).into(),
                     entry.agent.provider,
                     entry
                         .last_activity_at
@@ -152,12 +162,17 @@ pub(super) fn resolution(output: &mut String, value: &Value) -> Result<()> {
             })
             .collect::<Vec<_>>();
         output.push_str(&table(
-            &["CHAT", "NODE", "PROVIDER", "LAST ACTIVE", "ID"],
+            &["CHAT", "NODE", "NODE KIND", "PROVIDER", "LAST ACTIVE", "ID"],
             &rows,
         ));
+        let reason = if value["reason"] == "multiple_node_kinds" {
+            "Native and web chats have separate inboxes."
+        } else {
+            "Activity is missing or tied."
+        };
         writeln!(
             output,
-            "\nActivity is missing or tied. Choose a node/provider or use the full chat ID."
+            "\n{reason} Use --node NAME_OR_ID or the full chat ID."
         )?;
     } else {
         writeln!(output, "  No matching active conversation.")?;

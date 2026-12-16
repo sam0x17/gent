@@ -1,10 +1,12 @@
 //! Outbound publication of the native gateway through Gent's disclosed web
 //! bridge. The bridge can read HTTP content; daemon encryption is unchanged.
 mod connection;
+mod diagnostics;
 use super::{Registry, Run, access::AccessRoute};
 use crate::{managed_file, node_home};
 use anyhow::{Context, Result, ensure};
 use axum::Router;
+use diagnostics::{Cause, Stage};
 use gent_daemon::config;
 use gent_protocol::hosted_mcp as protocol;
 use serde_json::json;
@@ -178,11 +180,8 @@ pub(super) async fn run_portable(
     let control = super::control::Server::bind(&home)?;
     let connected = Arc::new(AtomicBool::new(false));
     let destination = Destination::default();
-    eprintln!(
-        "Gent hosted MCP: {}/mcp\n{}",
-        endpoint.base,
-        AccessRoute::Hosted.disclosure()
-    );
+    static DISCLOSURE: std::sync::Once = std::sync::Once::new();
+    DISCLOSURE.call_once(|| eprintln!("{}", AccessRoute::Hosted.disclosure()));
     let publish = async {
         let mut delay = 1;
         loop {
@@ -194,6 +193,9 @@ pub(super) async fn run_portable(
             let token = session
                 .as_ref()
                 .map_or_else(|| credential(&home), |s| s.credential());
+            if let Err(error) = &token {
+                diagnostics::report(Stage::Credential, Cause::classify(error), None, None);
+            }
             if token.is_err() && session.as_ref().is_some_and(|s| s.passive) {
                 anyhow::bail!("passive web carrier credential unavailable");
             }
@@ -209,6 +211,16 @@ pub(super) async fn run_portable(
                     session.clone(),
                 )
                 .await;
+                if let Err(error) = &result
+                    && !shutdown.is_cancelled()
+                {
+                    let stage = if connected.load(Ordering::Acquire) {
+                        Stage::Socket
+                    } else {
+                        Stage::Connect
+                    };
+                    diagnostics::report(stage, Cause::classify(error), None, None);
+                }
                 if let Some(session) = session.as_ref().filter(|s| s.passive) {
                     // Re-enter signed admission after a lost passive socket.
                     connected.store(false, Ordering::Release);
@@ -225,9 +237,6 @@ pub(super) async fn run_portable(
             if shutdown.is_cancelled() {
                 return Ok(());
             }
-            eprintln!(
-                "Gent hosted MCP disconnected; reconnecting in {delay}s. Accepted tool calls are not replayed."
-            );
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(delay)) => {},
                 _ = shutdown.cancelled() => return Ok(()),

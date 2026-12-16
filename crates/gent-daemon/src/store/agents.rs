@@ -77,9 +77,11 @@ impl StoreSession<'_> {
             .get(&agent.node_id)
             .context("chat node unavailable")?;
         let enabled = self.state.may_exchange_data(&agent.node_id);
+        let transport = self.identity.node.id();
         let mut value = json!({"agent":agent, "registration_generation":generation,
             "cluster_id":self.config.cluster.id, "node_name":member.name, "node_suspended":member.suspended,
-            "messaging_enabled":enabled, "transport_node":self.identity.node.id(),
+            "node_kind":directory::node_kind(member), "messaging_enabled":enabled,
+            "transport_node":transport, "transport_node_name":self.state.state().nodes.get(transport).map(|n| &n.name),
             "delivery":"host_dependent", "remote_ready":self.remote_ready()?});
         if enabled {
             value["inbox_delivery"] = self.inbox_delivery(id)?;

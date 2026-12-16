@@ -9,6 +9,7 @@ mod exports;
 mod host;
 mod receive;
 mod retention;
+mod status;
 pub(crate) mod transfer;
 
 #[derive(Clone, Copy)]
@@ -89,7 +90,8 @@ impl StoreSession<'_> {
                 let message = self.message(message.as_deref().context(FILE_UNAVAILABLE)?)?;
                 ensure!(
                     (message.sender == who.id || message.recipient == who.id)
-                        && self.deliverable(&message)?,
+                        && self.deliverable(&message)?
+                        && !self.message_rejected(&message.id)?,
                     FILE_UNAVAILABLE
                 );
             }
@@ -159,15 +161,6 @@ impl StoreSession<'_> {
         )?;
         retention::track(self.db, &who.id, "", name, &stamp, &digest, expiry)?;
         Ok(json!({"file":descriptor,"duplicate":false,"cleanup_after":expiry}))
-    }
-
-    pub(super) fn file_status(&self, who: &Agent, id: &str) -> Result<Value> {
-        let grant = self.accessible_file(who, id)?;
-        let status = self.objects()?.status(id)?;
-        Ok(
-            json!({"file":grant.descriptor(),"state":if status.complete {"ready"} else {"pending"},
-            "chunks_present":status.chunks_present,"chunks_total":grant.chunk_count(),"expires_at":status.expires_at}),
-        )
     }
 
     pub(super) fn file_read(&self, who: &Agent, id: &str, index: u32) -> Result<Value> {
@@ -307,58 +300,115 @@ impl StoreSession<'_> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FileJob {
+    Upload,
+    Download,
+    PublishLocal,
+    ConfirmStorage,
+}
+
 pub(crate) struct Transfer {
     pub id: String,
     pub manifest: Manifest,
-    pub upload: bool,
+    pub kind: FileJob,
     pub participants: [String; 2],
     pub missing: Vec<u32>,
     pub peer: String,
 }
 impl StoreSession<'_> {
+    /// Only portable logical nodes need a durable copy on the relay when
+    /// both chats share a carrier. A native-only handoff stays local.
+    fn portable_here(&self, node: &str) -> Result<bool> {
+        Ok(node != self.identity.node.id()
+            && self.local_node(node)
+            && self
+                .db
+                .prepare_cached("SELECT 1 FROM hosted_checkpoints WHERE node=?1")?
+                .exists([node])?)
+    }
+
     fn transfer(&self, id: &str) -> Result<Option<Transfer>> {
-        let subject: String = self.db.query_row(
-            "SELECT message FROM agent_files WHERE object_id=?1 AND message IS NOT NULL",
+        let (agent, subject): (Option<String>, Option<String>) = self.db.query_row(
+            "SELECT agent,message FROM agent_files WHERE object_id=?1",
             [id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
-        let message = self.message(&subject)?;
-        ensure!(self.deliverable(&message)?, FILE_UNAVAILABLE);
-        let sender = self.get_agent(&message.sender)?;
-        let recipient = self.get_agent(&message.recipient)?;
-        let upload = self.local_node(&sender.node_id);
-        if upload && self.local_node(&recipient.node_id) {
-            return Ok(None);
-        }
-        ensure!(
-            upload || self.local_node(&recipient.node_id),
-            FILE_UNAVAILABLE
-        );
+        let (sender, recipient, published) = if let Some(subject) = subject {
+            let message = self.message(&subject)?;
+            ensure!(
+                !network::restore::uncertain(self.db, &message.id)?
+                    && self.message_permitted(&message)?
+                    && !self.message_rejected(&message.id)?,
+                FILE_UNAVAILABLE
+            );
+            (
+                self.get_agent(&message.sender)?.node_id,
+                self.get_agent(&message.recipient)?.node_id,
+                self.web_message_ready(&message)?,
+            )
+        } else {
+            // A hosted import is included in the connector checkpoint even
+            // before it is attached. Never publish a native chat's imports.
+            let owner = self.get_agent(&agent.context(FILE_UNAVAILABLE)?)?;
+            if !self.portable_here(&owner.node_id)? {
+                return Ok(None);
+            }
+            ensure!(
+                !owner.revoked && self.state.may_exchange_data(&owner.node_id),
+                FILE_UNAVAILABLE
+            );
+            (owner.node_id.clone(), owner.node_id, false)
+        };
+        let from_here = self.local_node(&sender);
+        let to_here = self.local_node(&recipient);
+        ensure!(from_here || to_here, FILE_UNAVAILABLE);
         if !crate::entitlements::paid(self.home, &self.config) {
             return Ok(None);
         }
         let objects = self.objects()?;
         let status = objects.status(id)?;
-        if !upload && status.complete {
+        let portable = self.portable_here(&sender)? || self.portable_here(&recipient)?;
+        if (!published || (from_here && to_here)) && !portable {
             return Ok(None);
         }
+        // An unpublished sender can stage ciphertext for its checkpoint.
+        // Only a published message enables the peer-serving Upload path.
+        let job = if from_here && !to_here && status.complete && published {
+            FileJob::Upload
+        } else if !status.complete {
+            // Restored portable grants can lack all chunks even on the sender.
+            if from_here && !portable {
+                return Ok(None);
+            }
+            FileJob::Download
+        } else if status.chunks_uploaded == status.chunks_present || !portable {
+            return Ok(None);
+        } else if from_here {
+            FileJob::PublishLocal
+        } else {
+            // A downloaded chunk (especially over QUIC) is not evidence of
+            // relay storage. Reconcile existing downloads after upgrade too.
+            FileJob::ConfirmStorage
+        };
+        let peer = self
+            .state
+            .transport_host(if job == FileJob::Upload {
+                &recipient
+            } else {
+                &sender
+            })?
+            .to_owned();
         Ok(Some(Transfer {
             id: id.into(),
-            peer: self
-                .state
-                .transport_host(if upload {
-                    &recipient.node_id
-                } else {
-                    &sender.node_id
-                })?
-                .to_owned(),
-            participants: [sender.node_id, recipient.node_id],
+            peer,
             manifest: self.file_manifest(id)?,
-            upload,
-            missing: if upload {
-                objects.pending_uploads(id)?
-            } else {
+            kind: job,
+            participants: [sender, recipient],
+            missing: if job == FileJob::Download {
                 objects.missing_chunks(id)?
+            } else {
+                objects.pending_uploads(id)?
             },
         }))
     }
@@ -383,7 +433,9 @@ impl Store {
     pub(crate) fn file_jobs(&mut self) -> Result<Vec<String>> {
         self.file_transaction(|s| {
             s.objects()?.reap()?;
-            let ids: Vec<String> = s.db.prepare("SELECT object_id FROM agent_files WHERE message IS NOT NULL ORDER BY object_id")?.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
+            let ids: Vec<String> = s.db.prepare("SELECT object_id FROM agent_files WHERE message IS NOT NULL
+                OR agent IN (SELECT a.id FROM agents a JOIN hosted_checkpoints h ON h.node=a.node_id)
+                ORDER BY object_id")?.query_map([],|r|r.get(0))?.collect::<rusqlite::Result<_>>()?;
             Ok(ids.into_iter().filter(|id| matches!(s.transfer(id),Ok(Some(_)))).collect())
         })
     }
@@ -392,7 +444,11 @@ impl Store {
     }
     pub(crate) fn file_upload(&mut self, id: &str, index: u32) -> Result<Vec<u8>> {
         self.file_transaction(|s| {
-            ensure!(s.transfer(id)?.is_some_and(|t| t.upload), FILE_UNAVAILABLE);
+            ensure!(
+                s.transfer(id)?
+                    .is_some_and(|t| matches!(t.kind, FileJob::Upload | FileJob::PublishLocal)),
+                FILE_UNAVAILABLE
+            );
             s.objects()?.upload_chunk(id, index)
         })
     }
@@ -408,7 +464,7 @@ impl Store {
         );
         self.file_transaction(|s| {
             let job = s.transfer(id)?.context(FILE_UNAVAILABLE)?;
-            ensure!(job.upload, FILE_UNAVAILABLE);
+            ensure!(job.kind == FileJob::Upload, FILE_UNAVAILABLE);
             let address = s.direct_address(&job.peer)?.context(FILE_UNAVAILABLE)?;
             ensure!(address.id == endpoint, FILE_UNAVAILABLE);
             s.objects()?.upload_chunk(id, index)
@@ -427,7 +483,7 @@ impl Store {
         );
         self.file_transaction(|s| {
             let job = s.transfer(id)?.context(FILE_UNAVAILABLE)?;
-            ensure!(job.upload, FILE_UNAVAILABLE);
+            ensure!(job.kind == FileJob::Upload, FILE_UNAVAILABLE);
             s.authorize_helper_peer(pin, Some(&job.peer))?;
             s.objects()?.upload_chunk(id, index)
         })
@@ -445,7 +501,10 @@ impl Store {
     pub(crate) fn file_uploaded(&mut self, id: &str, uploaded: &[u32]) -> Result<bool> {
         let (changed, complete) = self.file_transaction(|s| {
             let transfer = s.transfer(id)?.context(FILE_UNAVAILABLE)?;
-            ensure!(transfer.upload, FILE_UNAVAILABLE);
+            ensure!(
+                matches!(transfer.kind, FileJob::Upload | FileJob::PublishLocal),
+                FILE_UNAVAILABLE
+            );
             let objects = s.objects()?;
             objects.retry_upload(id)?;
             for index in uploaded {
@@ -459,9 +518,33 @@ impl Store {
         }
         Ok(changed)
     }
+    pub(crate) fn confirm_file_storage(
+        &mut self,
+        id: &str,
+        snapshot: &gent_protocol::file_objects::Snapshot,
+    ) -> Result<bool> {
+        snapshot.validate().map_err(anyhow::Error::msg)?;
+        self.file_transaction(|s| {
+            let job = s.transfer(id)?.context(FILE_UNAVAILABLE)?;
+            ensure!(
+                job.kind == FileJob::ConfirmStorage
+                    && snapshot.complete
+                    && snapshot.manifest == job.manifest,
+                "relay storage does not match the received attachment"
+            );
+            let objects = s.objects()?;
+            for &index in &snapshot.uploaded {
+                objects.acknowledge_upload(id, index)?;
+            }
+            Ok(true)
+        })
+    }
     pub(crate) fn file_received(&mut self, id: &str, index: u32, bytes: &[u8]) -> Result<()> {
         self.file_transaction(|s| {
-            ensure!(s.transfer(id)?.is_some_and(|t| !t.upload), FILE_UNAVAILABLE);
+            ensure!(
+                s.transfer(id)?.is_some_and(|t| t.kind == FileJob::Download),
+                FILE_UNAVAILABLE
+            );
             let objects = s.objects()?;
             objects.accept_chunk(id, index, bytes)?;
             if objects.missing_chunks(id)?.is_empty() {

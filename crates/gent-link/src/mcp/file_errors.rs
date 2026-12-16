@@ -27,6 +27,13 @@ pub(super) fn can_suggest_offer(
 }
 
 pub(super) fn message(error: &anyhow::Error, offer_hint: bool) -> String {
+    for cause in error.chain() {
+        match cause.to_string().as_str() {
+            "relay turn already finished" => return "relay turn already finished. A final answer closes the request. Include all ready file_ids together. For an uncertain submission, retry only with the original request_id and identical arguments. For a new, authorized follow-up, use gent_send_non_blocking to the original sender's chat ID if permitted.".into(),
+            "file object incomplete" | "file is not ready" => return format!("{cause}. Check gent_file_status on this connection and wait for ready. For a received file use the message's attachments[].id. Keep the original message and file IDs."),
+            _ => {}
+        }
+    }
     if offer_hint
         && error.chain().any(|cause| {
             matches!(
@@ -48,6 +55,21 @@ pub(super) fn message(error: &anyhow::Error, offer_hint: bool) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn guides_recovery_without_revealing_whether_an_unavailable_file_exists() {
+        let denied = anyhow::anyhow!("file unavailable");
+        let finished = anyhow::anyhow!("relay turn already finished");
+        let incomplete = anyhow::anyhow!("file object incomplete");
+        for native_hint in [true, false] {
+            assert_eq!(message(&denied, native_hint), "file unavailable");
+            let hint = message(&finished, native_hint);
+            assert!(hint.starts_with("relay turn already finished"));
+            assert!(hint.contains("original request_id"));
+            assert!(hint.contains("original sender's chat ID"));
+            assert!(message(&incomplete, native_hint).contains("attachments[].id"));
+        }
+    }
 
     #[test]
     fn native_attachment_quota_failures_keep_the_error_and_offer_a_direct_transfer() {

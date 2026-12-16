@@ -1,5 +1,6 @@
 //! A bounded read of an existing relay turn. Waiting never sends or repeats work.
-use crate::gateway::{Permit, Registry, registry::Conversation};
+use super::remote::Remote;
+use crate::gateway::registry::Conversation;
 use anyhow::{Context, Result, ensure};
 use gent_protocol::{AgentOp, Request};
 use rmcp::model::Tool;
@@ -113,12 +114,6 @@ fn default_wait() -> u64 {
     20
 }
 
-pub(super) struct Remote<'a> {
-    pub registry: &'a Registry,
-    pub permit: Permit,
-    pub conversation: Conversation,
-}
-
 pub(super) async fn run(
     home: &Path,
     credential: String,
@@ -134,10 +129,7 @@ pub(super) async fn run(
     loop {
         let result = tokio::time::timeout_at(deadline, async {
             if let Some(remote) = remote {
-                ensure!(
-                    remote.registry.credential_remote(remote.permit.clone(), remote.conversation.clone()).await? == credential,
-                    "conversation authorization changed while waiting"
-                );
+                remote.revalidate(&credential).await?;
             }
             gent_daemon::request(home, Request::Agent {
                 credential: credential.clone(),

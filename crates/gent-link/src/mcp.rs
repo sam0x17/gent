@@ -293,19 +293,19 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_file_import",
-            "Import a regular file from this chat's import_directory by basename, up to 32 MiB. Returns a file ID usable in file_ids on send, reply, relay_send, or relay_respond. For larger files between two native nodes, use gent_file_offer. Keep source bytes unchanged for identical request_id retries. Gent cleans unchanged handoff copies after cleanup_after; save lasting files elsewhere.",
+            "Import a regular file from this chat's import_directory by basename, up to 32 MiB. Pass this chat's import ID in file_ids when sending or replying. Each recipient gets a new attachments[].id. For larger files between two native nodes, use gent_file_offer. Keep source bytes unchanged for identical request_id retries. Gent cleans unchanged handoff copies after cleanup_after; save lasting files elsewhere.",
             json!({"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"name":{"type":"string","maxLength":128},"media_type":{"type":"string","maxLength":128}}),
             vec!["request_id", "name", "media_type"],
         ),
         (
             "gent_file_status",
-            "Check a permitted file ID for pending download or ready bytes. Keys are never returned. Permissions and expiry are checked on every call.",
+            "Check verified bytes and chunk progress on the daemon serving this registration. For incoming files use attachments[].id from this message on this route, never the sender's import ID. Wait for ready before reading. Permissions and expiry are checked on every call.",
             json!({"file_id":{"type":"string","format":"uuid"}}),
             vec!["file_id"],
         ),
         (
             "gent_file_read",
-            "Read one authorized, complete file's chunk as base64, at most 256 KiB decoded. Start at chunk_index 0 and follow next_chunk_index until null. Concatenate decoded chunks and verify file.byte_length and file.sha256 before using the complete file. Permissions and expiry are checked on every call. No filesystem access. Use gent_file_view to inspect an image directly.",
+            "Use the received attachments[].id on this same connection. Read one authorized, complete file's chunk as base64, at most 256 KiB decoded. Start at chunk_index 0 and follow next_chunk_index until null. Concatenate decoded chunks and verify file.byte_length and file.sha256 before using the complete file. Permissions and expiry are checked on every call. No filesystem access. Use gent_file_view to inspect an image directly.",
             json!({"file_id":{"type":"string","format":"uuid"},"chunk_index":{"type":"integer","minimum":0,"maximum":127}}),
             vec!["file_id", "chunk_index"],
         ),
@@ -323,13 +323,17 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_register",
-            "Announce this conversation. Omit name to use its host chat title, or a stable fallback when unavailable. Supply name only for a user-selected Gent alias or a known chat title on a host without title metadata. Identity and node come from the connection. Reconnecting preserves its current name; use gent_rename to change it. New clusters allow communication unless restricted.",
+            if native_stdio {
+                "Register this native chat on its local Gent node. Prefer this connection for new desktop work and local files. Omit name for the host title or a stable fallback. Supply only a user-selected alias or a known title if unavailable. Reconnecting preserves the name. Use gent_rename to change it."
+            } else {
+                "Register a remote connector identity with its own inbox and file permissions, even in a desktop chat. For new native work, prefer the local Gent server offering gent_file_paths. Keep existing work on its original connection. Omit name for the host title or a stable fallback. Supply only a user-selected alias or known title if unavailable. Use gent_rename to change it."
+            },
             json!({"name":{"type":"string","maxLength":128},"provider":{"type":"string","maxLength":128}}),
             vec!["provider"],
         ),
         (
             "gent_identity",
-            "Get this connection's registered identity, location and registration_generation.",
+            "Check this registration's access_route.mode, logical node_name and node_kind, transport_node_name and registration_generation. A web connector runs through a native carrier. Provider alone cannot identify the route.",
             json!({}),
             vec![],
         ),
@@ -341,13 +345,13 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_chats",
-            "List permitted chats from the serving native node's synchronized cluster directory, including chat_id, name, node_id, node_name and provider. Use gent_resolve for a name: it selects the most recently active exact match when timestamps are known and distinct. last_activity_at is conversation activity; last_seen is Gent contact and must not rank chats. Send and attach by the selected ID. Absence alone does not prove a different cluster or require re-registration; synchronization may be pending. Listing does not scan native hosts or prove wake readiness.",
+            "List permitted chats from the serving native node's synchronized cluster directory, including chat_id, name, node_id, node_name, node_kind and provider. Use gent_resolve with any user-specified node. Native nodes and web connectors have separate registrations. last_activity_at is conversation activity; last_seen is Gent contact and must not rank chats. Send and attach by the selected ID. Absence alone does not prove a different cluster or require re-registration; synchronization may be pending. Listing does not scan native hosts or prove wake readiness.",
             json!({}),
             vec![],
         ),
         (
             "gent_resolve",
-            "Resolve an exact name or chat ID among visible active conversations. Optional node and provider narrow the match. Defaults to the most recent last_activity_at when all candidates have timestamps and the newest is unique. Use selected.chat_id for sends/relay attachment. Ask the user only when status is ambiguous; never rank by last_seen. Selection does not send or wake anything. Keep the selected ID for the relay and for retries.",
+            "Resolve an exact name or chat ID among visible active conversations. Pass any specified node and provider. Mixed native and web matches require a node or exact chat ID. Within a node kind, defaults to the newest known last_activity_at when all timestamps are present and the newest is unique. Use selected.chat_id for sends/relay attachment. Ask the user only when status is ambiguous; never rank by last_seen. Selection does not send or wake anything. Keep the selected ID for the relay and for retries.",
             json!({"name":{"type":"string","minLength":1,"maxLength":128},"node":{"type":"string","maxLength":128},"provider":{"type":"string","maxLength":128}}),
             vec!["name"],
         ),
@@ -423,7 +427,7 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_reply",
-            "When answering an ordinary message or isolated gent_send request, you must call this tool with its exact incoming message_id. A reply only in this chat is insufficient. For an attached relay turn use gent_relay_respond. Notifications need no answer. Use gent_ack for receipts. Reuse request_id only for an identical retry.",
+            "When answering an ordinary message or isolated gent_send request, you must call this tool with its exact incoming message_id. A reply only in this chat is insufficient. Include all ready file_ids together. A blocking request accepts one final answer. For an attached relay turn use gent_relay_respond. Notifications need no answer. Use gent_ack for receipts. Reuse request_id only for an identical retry.",
             json!({"message_id":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"text":text,"files":{"type":"array","maxItems":4,"items":file},"file_ids":file_ids}),
             vec!["message_id", "request_id", "text"],
         ),
@@ -445,7 +449,7 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_message_status",
-            "Inspect a message sent or received by this registration. Queued means Gent accepted it and is waiting for the recipient acknowledgment. Indeterminate means a restore interrupted delivery tracking. Keep the original ID and check the outcome with the recipient before repeating the request.",
+            "Inspect a message sent or received here. Queued awaits acknowledgment. Acknowledgment confirms message receipt only. For sent attachments, compare attachments[].id with the recipient's copy. local_verified and relay_chunks_uploaded cannot prove recipient download. Indeterminate means a restore interrupted delivery tracking. Keep the original ID and check the outcome with the recipient before repeating the request.",
             json!({"message_id":{"type":"string","format":"uuid"}}),
             vec!["message_id"],
         ),
@@ -511,7 +515,7 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         ),
         (
             "gent_relay_respond",
-            "As the target, you must call this tool with the exact incoming relay.turn_id to return an answer for an attached relay turn. Include your text and optional files. Use progress while work remains, complete to finish, or cancelled after handling a cancellation request. A final outcome advances the queue. Reuse request_id only for an identical retry. Normal host execution approvals still apply.",
+            "As the target, you must call this tool with the exact incoming relay.turn_id to return an answer for an attached relay turn. Include your text and optional files. Use progress while work remains, complete to finish, or cancelled after handling a cancellation request. Include all ready file_ids together. A final outcome closes this turn and advances the queue. Reuse request_id only for an identical retry. Normal host execution approvals still apply.",
             json!({"turn_id":{"type":"string","format":"uuid"},"request_id":{"type":"string","format":"uuid","description":"UUIDv7 from gent_request_ids; reuse only for an identical retry"},"text":text,"files":{"type":"array","maxItems":4,"items":file},"file_ids":file_ids,"outcome":{"type":"string","enum":["progress","complete","cancelled"]}}),
             vec!["turn_id", "request_id", "text", "outcome"],
         ),
@@ -894,6 +898,14 @@ impl ServerHandler for GentMcp {
                 json!(registration_name.resolve(&credential, provider).await),
             );
         }
+        let remote = match &self.credentials {
+            Credentials::Remote(registry) => Some(remote::Remote {
+                registry,
+                permit: remote::permit(&context)?,
+                conversation: remote_conversation.expect("remote conversation resolved"),
+            }),
+            _ => None,
+        };
         let mut file_checkin_ids = std::collections::BTreeSet::new();
         let result = if operation == "inbox" && !matches!(self.credentials, Credentials::Remote(_))
         {
@@ -904,14 +916,6 @@ impl ServerHandler for GentMcp {
                     page.messages
                 })
         } else if matches!(operation, "relay_wait" | "wait" | "send" | "relay_send") {
-            let remote = match &self.credentials {
-                Credentials::Remote(registry) => Some(relay_wait::Remote {
-                    registry,
-                    permit: remote::permit(&context)?,
-                    conversation: remote_conversation.expect("remote conversation resolved"),
-                }),
-                _ => None,
-            };
             if matches!(operation, "send" | "relay_send") {
                 relay_wait::send(
                     &self.home,
@@ -956,7 +960,14 @@ impl ServerHandler for GentMcp {
                     .into());
                 }
             };
-            request(&self.home, Request::Agent { credential, action }).await
+            if matches!(
+                action,
+                AgentOp::FileRead { .. } | AgentOp::FileView { .. } | AgentOp::FileExport { .. }
+            ) {
+                receiving::file(&self.home, credential, action, remote.as_ref()).await
+            } else {
+                request(&self.home, Request::Agent { credential, action }).await
+            }
         };
         Ok(match result {
             Ok(mut value) => {
@@ -966,17 +977,19 @@ impl ServerHandler for GentMcp {
                         crate::wake::codex::diagnose_thread(&self.home, socket.as_deref(), &thread)
                             .await;
                 }
-                if matches!(self.credentials, Credentials::Remote(_))
-                    && matches!(
-                        operation,
-                        "register" | "identity" | "rename" | "relay_attach" | "relay_status"
-                    )
-                    && let Some(object) = value.as_object_mut()
+                if matches!(
+                    operation,
+                    "register" | "identity" | "rename" | "relay_attach" | "relay_status"
+                ) && let Some(object) = value.as_object_mut()
                 {
-                    let Credentials::Remote(registry) = &self.credentials else {
-                        unreachable!()
+                    let route = match &self.credentials {
+                        Credentials::Remote(registry) => registry.access.summary(),
+                        Credentials::Host(_) | Credentials::Fixed(_) => json!({
+                            "mode":"native_stdio",
+                            "file_access":"local Gent handoff folders and native file tools"
+                        }),
                     };
-                    object.insert("access_route".into(), registry.access.summary());
+                    object.insert("access_route".into(), route);
                 }
                 // Image data belongs in the image block, not a second large copy
                 // in text. The descriptor remains available for identification.

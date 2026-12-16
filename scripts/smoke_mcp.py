@@ -60,7 +60,9 @@ def main():
         try:
             daemon = start_daemon()
             a, b, outsider = connect("a.key"), connect("b.key"), connect("outsider.key")
-            aid = a.call("gent_register", {"name": "a", "provider": "agents"})[0]["agent"]["id"]
+            registered = a.call("gent_register", {"name": "a", "provider": "agents"})[0]
+            assert registered["access_route"]["mode"] == "native_stdio"
+            aid = registered["agent"]["id"]
             assert a.call("gent_babysit")[0]["enabled"] is True
             for enabled in (False, True):
                 assert a.call("gent_babysit", {"enabled": enabled})[0]["enabled"] is enabled
@@ -75,12 +77,16 @@ def main():
             assert {chat["chat_id"] for chat in chats} == {aid, bid, hid}
             identity = a.call("gent_identity")[0]
             assert identity["chat"]["chat_id"] == identity["agent"]["id"] == aid
+            assert identity["access_route"] == registered["access_route"]
+            assert identity["node_kind"] == "native"
+            assert identity["transport_node_name"] == identity["node_name"] == node["name"]
             for command in ("chats", "agents", "ls", "list"):
                 assert {chat["chat_id"] for chat in json.loads(cli(command))} == {aid, bid, hid}
             for command in ("chat", "agent"):
                 assert json.loads(cli(command, "show", aid))["chat_id"] == aid
             resolved = a.call("gent_resolve", {"name": "b"})[0]
             assert resolved["selected"]["chat_id"] == bid
+            assert resolved["selected"]["node_kind"] == "native"
             assert set(json.loads(cli("providers"))) == {"agents", "arbitrary-b", "hidden-provider"}
             # Explicit restrictions hide the third agent and keep B reply-only.
             cli("permission", "deny", "*", hid, "--permission", "enumerate")

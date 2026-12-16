@@ -302,6 +302,154 @@ pub(super) fn host_web_chat(
 }
 
 #[tokio::test]
+async fn hosted_attachment_checkpoint_recovers_without_retransmit() -> Result<()> {
+    use crate::store::hosted::snapshot;
+    use gent_protocol::file_objects::{IncomingFile, Snapshot};
+
+    let mut pair = Pair::new().await;
+    let (home, child, key, recipient) = host_web_chat(&mut pair);
+    super::directory_push_tests::negotiate(&mut pair);
+    let gateway = config::read_private(&home.path().join("owner.key"))?;
+    let web = |s: &mut Store, action| {
+        s.execute(Request::HostedAgent {
+            epoch: None,
+            node_id: child.id().into(),
+            gateway_credential: gateway.clone(),
+            credential: key.clone(),
+            action,
+        })
+    };
+    let lease = OwnerOp::WebLease {
+        node_id: child.id().into(),
+        seconds: 20,
+    };
+    pair.owner(0, lease.clone())?;
+    let bytes = vec![0x5a; 31_823];
+    let imported = pair.agent(
+        1,
+        AgentOp::FileReceiveData {
+            file: IncomingFile {
+                request_id: Uuid::now_v7().to_string(),
+                source_id: "a".repeat(64),
+                name: "fixture.bin".into(),
+                media_type: "application/octet-stream".into(),
+            },
+            bytes: zeroize::Zeroizing::new(bytes.clone()),
+        },
+    )?;
+    let sent = pair.agent(
+        1,
+        AgentOp::Send {
+            recipient,
+            request_id: Uuid::now_v7().to_string(),
+            text: "hosted attachment".into(),
+            files: vec![],
+            file_ids: vec![imported["file"]["id"].as_str().unwrap().into()],
+        },
+    )?;
+    let message_id = sent["message_id"].as_str().unwrap();
+    let id: String = pair.stores[1].db.query_row(
+        "SELECT object_id FROM agent_files WHERE message=?1",
+        [message_id],
+        |r| r.get(0),
+    )?;
+    let chunk = pair.stores[1].file_upload(&id, 0)?;
+    pair.stores[1].file_uploaded(&id, &[0])?;
+    pair.pump();
+    let inbox = web(&mut pair.stores[0], AgentOp::Inbox)?;
+    assert_eq!(inbox[0]["id"], message_id);
+    assert_eq!(inbox[0]["attachments"][0]["id"], id);
+    assert_eq!(inbox[0]["attachments"][0]["byte_length"], bytes.len());
+    pair.stores[0].file_received(&id, 0, &chunk)?;
+
+    // No more transport after this point. The carrier already has all the bytes.
+    pair.reopen(0);
+    pair.owner(0, lease)?;
+    let s = &mut pair.stores[0];
+    let carrier = pair.homes[0].path();
+    let uploaded = |s: &Store| {
+        s.db.query_row(
+            "SELECT uploaded FROM file_chunks WHERE object_id=?1 AND position=0",
+            [&id],
+            |row| row.get::<_, bool>(0),
+        )
+    };
+    let blocked = || {
+        let Err(error) = snapshot::export(carrier, child.id()) else {
+            panic!("checkpoint must wait for relay storage");
+        };
+        assert!(
+            error.to_string().contains("web file upload is pending"),
+            "{error:#}"
+        );
+    };
+    assert!(!uploaded(s)?);
+    blocked();
+    assert!(s.file_jobs()?.contains(&id));
+    let job = s
+        .file_transfer(&id)?
+        .context("missing relay storage check")?;
+    assert!(matches!(job.kind, FileJob::ConfirmStorage));
+    assert!(s.file_upload(&id, 0).is_err());
+    assert!(s.file_uploaded(&id, &[0]).is_err());
+    let snapshot = Snapshot {
+        manifest: job.manifest,
+        uploaded: vec![0],
+        complete: true,
+        upload_until: now() as u64 + 60,
+    };
+    let partial = Snapshot {
+        uploaded: vec![],
+        complete: false,
+        ..snapshot.clone()
+    };
+    let mut wrong = snapshot.clone();
+    wrong.manifest.chunks[0].sha256 = "0".repeat(64);
+    for invalid in [partial, wrong] {
+        invalid.validate().map_err(anyhow::Error::msg)?;
+        assert!(s.confirm_file_storage(&id, &invalid).is_err());
+        assert!(!uploaded(s)?);
+        blocked();
+    }
+    assert!(s.confirm_file_storage(&id, &snapshot)?);
+    assert!(uploaded(s)?);
+    assert!(!s.file_jobs()?.contains(&id));
+    assert!(s.file_upload(&id, 0).is_err());
+    let checkpoint = snapshot::export(carrier, child.id())?;
+    let committed = owner(
+        s,
+        carrier,
+        OwnerOp::WebCommit {
+            epoch: None,
+            node_id: child.id().into(),
+            revision: checkpoint.revision,
+        },
+    );
+    assert_eq!(committed["durable"], checkpoint.revision);
+
+    // Recover the web binding from the checkpoint, reusing the carrier's
+    // verified ciphertext without requesting another chunk from the sender.
+    let read = || AgentOp::FileRead {
+        file_id: id.clone(),
+        chunk_index: 0,
+    };
+    s.db.execute("DELETE FROM agent_files WHERE object_id=?1", [&id])?;
+    assert!(web(s, read()).is_err());
+    let state = s.identity.state(&s.db)?;
+    let tx = s.db.transaction()?;
+    snapshot::restore(&tx, &checkpoint, &state, child.id())?;
+    tx.commit()?;
+    assert!(!s.file_jobs()?.contains(&id));
+    let restored = web(s, read())?;
+    assert_eq!(restored["file"]["id"], id);
+    assert_eq!(
+        STANDARD.decode(restored["data_base64"].as_str().unwrap())?,
+        bytes
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn native_final_reaches_returned_carrier_when_sender_missed_intermediate_route() -> Result<()>
 {
     let mut pair = Pair::new().await;

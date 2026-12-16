@@ -93,6 +93,46 @@ fn rules(peer: Selector) -> Vec<Rule> {
 }
 
 #[test]
+fn native_and_web_namesakes_on_one_carrier_require_route_selection() {
+    let mut pair = Pair::new();
+    pair.activate();
+    let native = pair.call(0, AgentOp::Identity).unwrap();
+    let web = pair.call(1, AgentOp::Identity).unwrap();
+    assert_eq!(native["node_kind"], "native");
+    assert_eq!(web["node_kind"], "web_connector");
+    assert_eq!(web["transport_node_name"], native["node_name"]);
+    assert_ne!(web["node_name"], native["node_name"]);
+    let name = web["agent"]["name"].as_str().unwrap().to_owned();
+    pair.call(
+        0,
+        AgentOp::Rename {
+            name: name.clone(),
+            expected_generation: native["registration_generation"].as_u64().unwrap(),
+        },
+    )
+    .unwrap();
+    let resolve = |node| AgentOp::Resolve {
+        name: name.clone(),
+        node,
+        provider: Some("test".into()),
+    };
+    let result = pair.call(2, resolve(None)).unwrap();
+    assert_eq!(result["reason"], "multiple_node_kinds");
+    assert!(result["selected"].is_null());
+    for chat in [&native, &web] {
+        let node = chat["node_name"].as_str().unwrap().to_owned();
+        let choice = pair.call(2, resolve(Some(node))).unwrap();
+        assert_eq!(choice["selected"]["id"], chat["agent"]["id"]);
+        assert_eq!(choice["selected"]["node_kind"], chat["node_kind"]);
+    }
+    pair.policy(rules(Selector::SameNode));
+    let filtered = pair.call(2, resolve(None)).unwrap();
+    assert_eq!(filtered["reason"], "unique_exact_match");
+    assert_eq!(filtered["selected"]["id"], pair.agents[1]);
+    assert_eq!(filtered["candidates"].as_array().unwrap().len(), 1);
+}
+
+#[test]
 fn preparation_is_retryable_and_signed_activation_preserves_identity_and_shared_directory() {
     let mut pair = Pair::new();
     assert!(pair.call(1, AgentOp::Identity).is_err());

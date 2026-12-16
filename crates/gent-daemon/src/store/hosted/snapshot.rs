@@ -145,6 +145,17 @@ fn columns(db: &Connection, table: &str) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+/// A checkpoint can be retried once the encrypted object worker catches up.
+#[derive(Debug)]
+pub struct PendingFileUpload;
+
+impl std::fmt::Display for PendingFileUpload {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("web file upload is pending; checkpoint will retry")
+    }
+}
+impl std::error::Error for PendingFileUpload {}
+
 pub fn export(home: &Path, node: &str) -> Result<Snapshot> {
     export_scoped(home, node, None)
 }
@@ -188,10 +199,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
         [node],
         |r| r.get(0),
     )?;
-    ensure!(
-        !uploading,
-        "web file upload is pending; checkpoint will retry"
-    );
+    ensure!(!uploading, PendingFileUpload);
     // V10 and older carriers reject unknown checkpoint tables. Keep their
     // checkpoint readable during rollout; new carriers can index its messages.
     let min_capability: u8 = tx.query_row(

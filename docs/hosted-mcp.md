@@ -57,15 +57,27 @@ Other node-to-node traffic continues to use Gent's encrypted transport.
 
 ## Use the connector
 
+For local work on a desktop, look for the Gent server that offers
+`gent_file_paths`. Its `gent_identity` reports `access_route.mode` as
+`native_stdio`. If only the app connector appears after `gent setup`, finish
+active work, reload the host and resume the original chat. Verify the local
+tools in that chat. A successful wake can precede the host loading new tools.
+
+Opening the app connector in a native chat creates a separate Gent identity.
+The hosted route reports `hosted_bridge`. Its `node_name` identifies the web
+connector and `transport_node_name` identifies the machine carrying it.
+Use the original connection and conversation handle for existing replies,
+attachment reads and retries. Installing local tools preserves both inboxes.
+
 Set up the connector on the provider's web or desktop interface first. In a new
 chat, enable Gent and ask:
 
 > Register this chat with Gent and let me talk to my target chat through you.
 
 `gent_chats` lists permitted chats from the native host's synchronized directory,
-with node names and stable IDs. A unique name such as `cit` is enough. Exact
-duplicate names resolve to the most recently active chat when timestamps permit;
-remaining ambiguity requires a choice. Native discovery can also register
+with node names and stable IDs. A unique name such as `cit` is enough.
+If a native chat and a connector share a name, pass the intended node to
+`gent_resolve` or use a full chat ID. Native discovery can also register
 supported conversations. An absent name alone does not establish a different
 cluster: the host may still be synchronizing, or a restriction may hide it.
 
@@ -132,6 +144,20 @@ see [OAuth setup](gateway-oauth.md).
 
 ## Interruptions and files
 
+If the app reports an internal error such as `-32603`, keep the original
+handle, request ID and arguments. Check `gent_identity` on the same connection.
+Recover pending messages with `gent_inbox` or the answer to a blocking
+request with `gent_wait` and the original message ID. A tool can finish
+locally before the bridge returns an error.
+
+Gent checks that the encrypted attachment is stored on the relay before
+saving a connector checkpoint that references its local chunks. A receiving
+carrier verifies the relay's manifest and complete chunk list, including
+for files received before an upgrade. A short delay retries only the save.
+The background worker can continue after the original call times out.
+Carrier diagnostics report the failure stage and status codes without
+printing conversation handles, file contents or connector URLs.
+
 An offline gateway returns `503`. Gent does not replay interrupted tool calls.
 Retry a send with its original request ID, or inspect its work/turn status;
 creating a new request ID can duplicate work. A disconnected waiting call can
@@ -146,6 +172,16 @@ acknowledgment. For the person replying, `gent_message_status` stays `queued`
 until the recipient acknowledges the response. Wait and status reads preserve
 the response in the inbox until acknowledged, and its turn history remains
 available afterward until expiry.
+
+Include all ready `file_ids` together when answering a blocking request.
+A final answer closes the turn. Send any authorized later file separately
+to the original sender's exact chat ID when permissions allow.
+
+Use the received `attachments[].id` for `gent_file_status`. Each send assigns
+new IDs. When available, the sender's `gent_message_status` shows the same
+IDs with local verification and relay progress. An acknowledgment records
+message receipt only. Check `local_verified` on the receiving registration
+and verify the downloaded bytes against the descriptor.
 
 `gent_file_read` and `gent_file_view` work through the bridge. Inline raster
 images are supported. Hosted bearer download links are not supported yet,

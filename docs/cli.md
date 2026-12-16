@@ -31,10 +31,12 @@ summary count. It is retryable and preserves native conversations, retained
 messages and revocation records. Other nodes keep their own directory views.
 The `ls` and `list` aliases accept the same subcommands.
 
-`gent resolve rtao` selects the exact matching active conversation with the most
-recent `last_activity_at`. Use `--node NAME_OR_ID` or `--provider HOST` to narrow
-the match, or supply a full chat ID. Missing or tied activity returns an
-ambiguous result with candidates. Resolving never sends a message or starts a
+`gent resolve rtao` looks up an exact name among active conversations.
+Use `--node NAME_OR_ID` to choose between a native node and a web connector
+with the same chat name. They have separate inboxes. You can also supply a
+full chat ID or use `--provider HOST` to narrow the match. Within one node kind,
+the newest `last_activity_at` wins when all candidates have known activity and
+the newest is unique. Resolving never sends a message or starts a
 model. The CLI uses local owner access; MCP `gent_resolve` first filters by the
 calling chat's enumeration permissions. See [activity metadata](discovery.md#conversation-activity).
 

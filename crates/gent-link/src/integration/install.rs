@@ -919,10 +919,10 @@ fn delivery_next(host: Host, status: &Value) -> &'static str {
             "After current work finishes, reload the editor and open the chat in one window. Each new window starts the selected native Codex executable. Call gent_identity in that chat to attach Gent delivery."
         }
         Host::Codex if !status["vscode"].is_null() => {
-            "Reload VS Code and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start custom socket servers separately. The VS Code route is experimental. Call a Gent tool in that chat and verify delivery before leaving it unattended."
+            "Reload VS Code and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start custom socket servers separately. The VS Code route is experimental. Check for local gent_file_paths in that chat and verify delivery before leaving it unattended."
         }
         Host::Codex => {
-            "Open Codex and call gent_identity in the chat. On the managed default socket Gent can deliver to the same terminal after first sign-in. Alternatively, run gent integration start codex and use codex --remote unix://. Start and select custom sockets separately. For VS Code, install with --vscode and reload the editor. Verify a message and reply in the intended chat."
+            "In the intended Codex chat, check for local gent_file_paths and call the same server's gent_identity. If only the app connector appears, reload Codex after active work finishes and resume the original thread. On the managed default socket Gent can deliver to the same terminal after first sign-in. Alternatively, run gent integration start codex and use codex --remote unix://. Start and select custom sockets separately. For VS Code, install with --vscode and reload the editor. Verify a message and reply in the intended chat."
         }
         Host::ClaudeCode => {
             "Restart Claude Code or reload its VS Code extension, then call a Gent tool in the intended chat. Keep it running and allow the required Gent tools. Verify delivery before leaving it unattended; installing the plugin alone does not prove it is loaded."

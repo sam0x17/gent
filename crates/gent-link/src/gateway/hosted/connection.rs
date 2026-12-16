@@ -1,4 +1,7 @@
-use super::Endpoint;
+use super::{
+    Endpoint,
+    diagnostics::{Cause, Stage, report},
+};
 use anyhow::{Context, Result, ensure};
 use axum::{Router, body::Body, http::Request};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -142,7 +145,12 @@ async fn serve(
                     }
                     Message::Text(text) if text.as_str()==protocol::PONG=>continue,
                     Message::Ping(_)|Message::Pong(_)=>continue,
-                    Message::Close(_)=>return Ok(()),
+                    Message::Close(_)=>{
+                        if !draining && !shutdown.is_cancelled() {
+                            report(Stage::Socket, Cause::Disconnected, None, None);
+                        }
+                        return Ok(());
+                    }
                     _=>{},
                 }
                 let frame = parse(message)?;
@@ -154,7 +162,8 @@ async fn serve(
                 ensure!(!seen.contains(&id),"repeated hosted request ID");
                 if draining || tasks.len()>=protocol::MAX_IN_FLIGHT {
                     let response=failure(id,503,"Gent gateway is busy; retry identical tool arguments");
-                    write(&mut writer, serde_json::to_string(&Frame::Response(response))?.into(), passive).await?;
+                    report(Stage::Admission, if draining { Cause::Draining } else { Cause::Busy }, Some(503), None);
+                    send_response(&mut writer, response, passive).await?;
                     continue;
                 }
                 seen.insert(id.clone());
@@ -164,47 +173,38 @@ async fn serve(
                 let sender=responses.clone();
                 let session=session.clone();
                 tasks.spawn(async move {
-                    let operation=Box::pin(async {
-                        if let Frame::Manage { action, .. } = frame {
-                            let session = session.as_ref().context("portable carrier required")?;
-                            let result = session.connector(action).await;
-                            return Ok(match result {
-                                Ok(value) => HttpResponse {
-                                    id: id.clone(), status: 200,
-                                    headers: vec![("content-type".into(), "application/json".into()), ("cache-control".into(),"no-store".into())],
-                                    body_base64: STANDARD.encode(serde_json::to_vec(&value)?),
-                                },
-                                Err(error) if error.to_string().contains("connector URL expired") => failure(id.clone(),422,"connector URL expired"),
-                                Err(_) => failure(id.clone(),503,"connector management pending"),
-                            });
-                        }
-                        let Frame::Request(request) = frame else { anyhow::bail!("invalid hosted request") };
-
-                        let response=dispatch(app,&host,request).await?;
-                        if let Some(session)=&session { session.flush().await?; }
-                        Ok::<_,anyhow::Error>(response)
-                    });
-                    let serving=async {
-                        match &session {
-                            Some(session)=>session.work(operation).await,
-                            None=>operation.await,
-                        }
-                    };
-                    let response=match timeout(Duration::from_secs(protocol::REQUEST_SECONDS-2),serving).await {
-                        Ok(Ok(response))=>response,
-                        _=>failure(id,502,"Gent could not return this result; retain the original request ID and check status before repeating work"),
-                    };
-                    let _=sender.send(response).await;
+                    let response = handle(id, frame, app, &host, session.as_deref()).await;
+                    if let Err(error) = sender.send(response).await {
+                        report(Stage::Send, Cause::Disconnected, None, Some(error.0.status));
+                    }
                 });
             },
-            Some(response)=completed.recv()=>write(&mut writer, serde_json::to_string(&Frame::Response(response))?.into(), passive).await?,
-            Some(_)=tasks.join_next(), if !tasks.is_empty()=>{},
+            Some(response)=completed.recv()=>send_response(&mut writer, response, passive).await?,
+            Some(result)=tasks.join_next(), if !tasks.is_empty()=>{
+                if result.is_err() {
+                    report(Stage::Task, Cause::Interrupted, None, None);
+                }
+            },
             _=heartbeat.tick(), if !passive=> {
                 ensure!(last_received.elapsed()<Duration::from_secs(60),"hosted MCP heartbeat timed out");
                 writer.send(Message::Text(protocol::PING.into())).await?;
             },
         }
     }
+}
+
+async fn send_response(
+    writer: &mut (impl Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin),
+    response: HttpResponse,
+    passive: bool,
+) -> Result<()> {
+    let status = response.status;
+    let text = serde_json::to_string(&Frame::Response(response))?;
+    write(writer, text.into(), passive)
+        .await
+        .inspect_err(|error| {
+            report(Stage::Send, Cause::classify(error), None, Some(status));
+        })
 }
 
 // A stalled downstream write cannot hold the socket reader past the bridge's
@@ -244,7 +244,161 @@ fn failure(id: String, status: u16, message: &str) -> HttpResponse {
     }
 }
 
-async fn dispatch(app: Router, host: &str, input: HttpRequest) -> Result<HttpResponse> {
+// Keep progress outside the timed future so a deadline still identifies the
+// operation that was pending. A local reply can precede a failed checkpoint.
+struct Progress {
+    stage: Stage,
+    local_status: Option<u16>,
+    finished: bool,
+}
+
+impl Progress {
+    fn new() -> Self {
+        Self {
+            stage: Stage::Grant,
+            local_status: None,
+            finished: false,
+        }
+    }
+}
+
+impl Drop for Progress {
+    fn drop(&mut self) {
+        // Losing the socket or grant can drop the JoinSet before timeout
+        // returns. No HTTP response is known to have reached the bridge.
+        if !self.finished {
+            report(self.stage, Cause::Interrupted, None, self.local_status);
+        }
+    }
+}
+
+async fn handle(
+    id: String,
+    frame: Frame,
+    app: Router,
+    host: &str,
+    session: Option<&crate::web::failover::Session>,
+) -> HttpResponse {
+    let mut progress = Progress::new();
+    let operation = Box::pin(async {
+        if let Frame::Manage { action, .. } = frame {
+            progress.stage = Stage::Management;
+            let session = session.context("portable carrier required")?;
+            let result = session.connector(action).await;
+            return Ok(match result {
+                Ok(value) => HttpResponse {
+                    id: id.clone(),
+                    status: 200,
+                    headers: vec![
+                        ("content-type".into(), "application/json".into()),
+                        ("cache-control".into(), "no-store".into()),
+                    ],
+                    body_base64: STANDARD.encode(serde_json::to_vec(&value)?),
+                },
+                Err(error) if error.to_string().contains("connector URL expired") => {
+                    failure(id.clone(), 422, "connector URL expired")
+                }
+                Err(_) => failure(id.clone(), 503, "connector management pending"),
+            });
+        }
+        let Frame::Request(request) = frame else {
+            anyhow::bail!("invalid hosted request")
+        };
+        dispatch(
+            app,
+            host,
+            request,
+            &mut progress,
+            session.map(|s| checkpoint_after_files(|| s.flush())),
+        )
+        .await
+    });
+    let serving = async {
+        match session {
+            Some(session) => session.work(operation).await,
+            None => operation.await,
+        }
+    };
+    let result = timeout(Duration::from_secs(protocol::REQUEST_SECONDS - 2), serving)
+        .await
+        .unwrap_or_else(|elapsed| Err(elapsed.into()));
+    finish(id, progress, result, report)
+}
+
+fn finish(
+    id: String,
+    mut progress: Progress,
+    result: Result<HttpResponse>,
+    notify: impl FnOnce(Stage, Cause, Option<u16>, Option<u16>),
+) -> HttpResponse {
+    progress.finished = true;
+    match result {
+        Ok(response) => {
+            if response.status >= 400 {
+                let stage = if progress.stage == Stage::Management {
+                    Stage::Management
+                } else {
+                    Stage::Dispatch
+                };
+                notify(stage, Cause::Http, Some(response.status), None);
+            }
+            response
+        }
+        Err(error) => {
+            notify(
+                progress.stage,
+                Cause::classify(&error),
+                Some(502),
+                progress.local_status,
+            );
+            failure(
+                id,
+                502,
+                "Gent could not return this result; retain the original request ID and check status before repeating work",
+            )
+        }
+    }
+}
+
+// The normal file worker runs independently of this request. Keep the
+// original response while *only* checkpoint publication waits for it. The
+// outer request deadline and live carrier grant still apply to every attempt.
+async fn checkpoint_after_files<F: Future<Output = Result<()>>>(
+    mut flush: impl FnMut() -> F,
+) -> Result<()> {
+    for millis in [250, 500, 1000, 2000] {
+        match flush().await {
+            Err(e) if e.is::<gent_daemon::hosted::PendingFileUpload>() => {
+                tokio::time::sleep(Duration::from_millis(millis)).await;
+            }
+            result => return result,
+        }
+    }
+    flush().await
+}
+
+async fn dispatch(
+    app: Router,
+    host: &str,
+    input: HttpRequest,
+    progress: &mut Progress,
+    checkpoint: Option<impl Future<Output = Result<()>>>,
+) -> Result<HttpResponse> {
+    progress.stage = Stage::Dispatch;
+    let response = local_response(app, host, input, progress).await?;
+    if let Some(checkpoint) = checkpoint {
+        progress.stage = Stage::Checkpoint;
+        checkpoint.await?;
+    }
+    Ok(response)
+}
+
+async fn local_response(
+    app: Router,
+    host: &str,
+    input: HttpRequest,
+    progress: &mut Progress,
+) -> Result<HttpResponse> {
     ensure!(input.valid(), "invalid hosted request");
     let bytes = STANDARD
         .decode(&input.body_base64)
@@ -262,6 +416,8 @@ async fn dispatch(app: Router, host: &str, input: HttpRequest) -> Result<HttpRes
     }
     let response = app.oneshot(request.body(Body::from(bytes))?).await?;
     let status = response.status().as_u16();
+    progress.stage = Stage::Response;
+    progress.local_status = Some(status);
     let headers = response
         .headers()
         .iter()
@@ -269,6 +425,9 @@ async fn dispatch(app: Router, host: &str, input: HttpRequest) -> Result<HttpRes
         .map(|(k, v)| Ok((k.as_str().to_owned(), v.to_str()?.to_owned())))
         .collect::<Result<Vec<_>>>()?;
     let bytes = axum::body::to_bytes(response.into_body(), protocol::MAX_BODY_BYTES).await?;
+    if status == 200 && internal_rpc_error(&bytes) {
+        report(Stage::Response, Cause::RpcInternalError, Some(status), None);
+    }
     let response = HttpResponse {
         id: input.id,
         status,
@@ -278,6 +437,26 @@ async fn dispatch(app: Router, host: &str, input: HttpRequest) -> Result<HttpRes
     ensure!(response.valid(), "invalid hosted response");
     Ok(response)
 }
+
+// A local JSON-RPC internal error can travel over HTTP 200. Only inspect
+// small envelopes and ignore the ID, error message, data and result.
+fn internal_rpc_error(bytes: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Envelope<'a> {
+        jsonrpc: &'a str,
+        error: RpcError,
+    }
+    #[derive(serde::Deserialize)]
+    struct RpcError {
+        code: i32,
+    }
+    bytes.len() <= 8192
+        && serde_json::from_slice::<Envelope<'_>>(bytes)
+            .is_ok_and(|reply| reply.jsonrpc == "2.0" && reply.error.code == -32603)
+}
+
+#[cfg(test)]
+mod failure_tests;
 
 #[cfg(test)]
 mod tests {

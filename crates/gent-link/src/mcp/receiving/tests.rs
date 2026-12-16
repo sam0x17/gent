@@ -79,3 +79,58 @@ async fn direct_file_checkins_inbox_keeps_message_array_and_retries_only_unsuppo
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn attachments_retry_only_an_explicit_wait_for_content() {
+    let fixture = tempfile::tempdir().unwrap();
+    let listener = UnixListener::bind(fixture.path().join("daemon.sock")).unwrap();
+    let id = uuid::Uuid::new_v4().to_string();
+    let read = AgentOp::FileRead {
+        file_id: id.clone(),
+        chunk_index: 0,
+    };
+    let export = AgentOp::FileExport {
+        file_id: id.clone(),
+    };
+    let retrieve = |action| file(fixture.path(), "native-fixture".into(), action, None);
+    for (op, action, message) in [
+        ("file_read", read.clone(), "file object incomplete"),
+        (
+            "file_view",
+            AgentOp::FileView {
+                file_id: id.clone(),
+            },
+            "file object incomplete",
+        ),
+        ("file_export", export.clone(), "file is not ready"),
+    ] {
+        let (result, ()) = tokio::join!(retrieve(action), async {
+            answer(&listener, op, Some(Response::Error(message.into()))).await;
+            answer(&listener, op, Some(Response::Ok(json!({"file":{"id":id}})))).await;
+        });
+        assert_eq!(result.unwrap()["file"]["id"], id);
+    }
+    for (op, action, error) in [
+        (
+            "file_read",
+            read,
+            Some(Response::Error("file unavailable".into())),
+        ),
+        (
+            "file_export",
+            export.clone(),
+            Some(Response::Error("file object incomplete".into())),
+        ),
+        ("file_export", export, None),
+    ] {
+        let (result, ()) = tokio::join!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), retrieve(action)),
+            answer(&listener, op, error),
+        );
+        assert!(
+            result
+                .expect("repeated an unauthorized or uncertain operation")
+                .is_err()
+        );
+    }
+}

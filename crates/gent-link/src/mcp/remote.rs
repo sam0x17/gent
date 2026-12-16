@@ -1,8 +1,29 @@
 //! Remote-only tool schema and conversation selection. Explicit handles never
 //! substitute for required host metadata unless the owner selected that mode.
+use crate::gateway::{Permit, Registry, registry::Conversation};
 use rmcp::{ErrorData, RoleServer, model::Tool, service::RequestContext};
 use serde_json::json;
 use std::sync::Arc;
+
+pub(super) struct Remote<'a> {
+    pub registry: &'a Registry,
+    pub permit: Permit,
+    pub conversation: Conversation,
+}
+
+impl Remote<'_> {
+    pub(super) async fn revalidate(&self, credential: &str) -> anyhow::Result<()> {
+        let current = self
+            .registry
+            .credential_remote(self.permit.clone(), self.conversation.clone())
+            .await?;
+        anyhow::ensure!(
+            current == credential,
+            "conversation authorization changed while waiting"
+        );
+        Ok(())
+    }
+}
 
 pub(super) fn permit(
     context: &RequestContext<RoleServer>,
@@ -26,7 +47,7 @@ pub(super) fn add_tools(tools: &mut Vec<Tool>) {
     }
     tools.push(serde_json::from_value(json!({
         "name":"gent_conversation_open",
-        "description":"Start a separate Gent identity for this chat when no conversation handle is retained here. Keep the returned handle and supply it on subsequent Gent calls. This allocates an identity only; it sends no message. Never open again to retry uncertain work or copy another chat's handle.",
+        "description":"Open a separate remote connector identity only if this route is intended and no handle is retained here. For new native work prefer the local Gent server with gent_file_paths. If missing on desktop, check gent setup and reconnect the chat. Keep the returned handle and supply it on subsequent Gent calls. This allocates an identity only; it sends no message. Never open again to retry uncertain work or copy another chat's handle.",
         "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
         "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
     })).expect("conversation tool schema"));

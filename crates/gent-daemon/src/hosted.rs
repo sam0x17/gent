@@ -1,7 +1,7 @@
 //! A web node's local socket carries scoped RPCs to its native hosting daemon.
 //! It owns no replicated store, sync loop, notification socket or updater.
 pub use crate::store::hosted::snapshot::{
-    Snapshot, export as checkpoint, export_for_epoch as checkpoint_for_epoch,
+    PendingFileUpload, Snapshot, export as checkpoint, export_for_epoch as checkpoint_for_epoch,
 };
 use crate::{config, connection};
 use anyhow::{Context, Result, ensure};

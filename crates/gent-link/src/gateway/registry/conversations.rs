@@ -83,7 +83,8 @@ impl Registry {
         self.save(&state)?;
         Ok(json!({
             "conversation": handle,
-            "next": "Retain this handle in this chat and pass conversation on every Gent tool call. Register this chat with gent_register. Do not open another handle for a follow-up, reconnect, or uncertain send. Never copy a handle from another chat.",
+            "access_route": self.access.summary(),
+            "next": "This connector has a separate inbox from native Gent. To use it, retain this handle here, call gent_register and pass conversation on each connector call. Do not open another handle for a follow-up, reconnect, or uncertain send. Never copy a handle from another chat.",
             "scope": "this authenticated connector and OAuth authorization; a new authorization needs a new conversation"
         }))
     }

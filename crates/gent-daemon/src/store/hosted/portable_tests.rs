@@ -515,6 +515,84 @@ fn rejected_message_receipt_does_not_require_a_message_row() {
 }
 
 #[test]
+fn portable_attachments_on_one_carrier_wait_for_storage_before_publication() -> Result<()> {
+    use gent_protocol::file_objects::IncomingFile;
+    let mut pair = fixture();
+    let node = pair.child.identity.node.id().to_owned();
+    for (sender, recipient) in [(0, 1), (1, 0), (1, 2)] {
+        let imported = call(
+            &mut pair,
+            sender,
+            AgentOp::FileReceiveData {
+                file: IncomingFile {
+                    request_id: uuid::Uuid::now_v7().to_string(),
+                    source_id: "a".repeat(64),
+                    name: "proof.bin".into(),
+                    media_type: "application/octet-stream".into(),
+                },
+                bytes: zeroize::Zeroizing::new(vec![0x5a; 60_683]),
+            },
+        )?;
+        let source = imported["file"]["id"].as_str().unwrap();
+        if sender == 0 {
+            assert!(pair.parent.file_transfer(source)?.is_none());
+            assert!(pair.parent.file_upload(source, 0).is_err());
+        } else {
+            assert!(pair.parent.file_uploaded(source, &[0])?);
+        }
+        let target = pair.agents[recipient].clone();
+        let sent = call(
+            &mut pair,
+            sender,
+            AgentOp::Send {
+                recipient: target,
+                request_id: uuid::Uuid::now_v7().to_string(),
+                text: "local transfer".into(),
+                files: vec![],
+                file_ids: vec![source.into()],
+            },
+        )?;
+        let mid = sent["message_id"].as_str().unwrap();
+        let id: String = pair.parent.db.query_row(
+            "SELECT object_id FROM agent_files WHERE message=?1",
+            [mid],
+            |row| row.get(0),
+        )?;
+        assert_ne!(id, source);
+        assert!(pair.parent.file_jobs()?.contains(&id));
+        assert!(matches!(
+            pair.parent.file_transfer(&id)?.unwrap().kind,
+            FileJob::PublishLocal
+        ));
+        assert!(snapshot::export(pair.homes[0].path(), &node).is_err());
+        let read = || AgentOp::FileRead {
+            file_id: id.clone(),
+            chunk_index: 0,
+        };
+        if sender == 1 {
+            assert!(call(&mut pair, recipient, read()).is_err());
+        }
+        assert!(pair.parent.file_upload(&id, 0).is_ok());
+        assert!(pair.parent.file_uploaded(&id, &[0])?);
+        assert!(pair.parent.file_transfer(&id)?.is_none());
+        let checkpoint = snapshot::export(pair.homes[0].path(), &node)?;
+        if sender == 1 {
+            assert!(call(&mut pair, recipient, read()).is_err());
+        }
+        owner(
+            &mut pair,
+            OwnerOp::WebCommit {
+                epoch: None,
+                node_id: node.clone(),
+                revision: checkpoint.revision,
+            },
+        );
+        assert_eq!(call(&mut pair, recipient, read())?["byte_length"], 60_683);
+    }
+    Ok(())
+}
+
+#[test]
 fn file_checkpoint_waits_for_upload_and_retains_grant_without_native_bytes() {
     use gent_protocol::file_objects::IncomingFile;
     let mut pair = fixture();
@@ -536,10 +614,10 @@ fn file_checkpoint_waits_for_upload_and_retains_grant_without_native_bytes() {
     .unwrap();
     let id = result["file"]["id"].as_str().unwrap();
     assert!(snapshot::export(pair.homes[0].path(), &node).is_err());
-    pair.parent
-        .db
-        .execute("UPDATE file_chunks SET uploaded=1 WHERE object_id=?1", [id])
-        .unwrap();
+    assert!(pair.parent.file_jobs().unwrap().iter().any(|job| job == id));
+    assert!(pair.parent.file_upload(id, 0).is_ok());
+    assert!(pair.parent.file_uploaded(id, &[0]).unwrap());
+    assert!(pair.parent.file_transfer(id).unwrap().is_none());
     pair.parent
         .db
         .execute(

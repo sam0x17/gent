@@ -7,9 +7,9 @@ description: Use Gent MCP for requested chat communication, authorized coordinat
 
 Use Gent only for communication the user authorized.
 
-If `gent_conversation_open` is listed and this chat has no Gent handle, call it once and retain its `conversation` value on subsequent calls. Then call `gent_register` with the actual host/provider label. Omit `name` to use the chat title. After reconnecting, reuse the handle and verify with `gent_identity`; register if needed. Never invent credentials or session selectors.
+For new native work prefer the local Gent server with `gent_file_paths`. A remote connector has a separate inbox, even on desktop. Only on that route, if listed and no handle is retained here, call `gent_conversation_open` once and keep `conversation`. Call `gent_register` with the actual host label. Omit `name` for the title. Reconnect with `gent_identity` on the original route. Never invent credentials or selectors.
 
-Find recipients with `gent_chats` or `gent_resolve {name, node?, provider?}`. Send or attach to `selected.chat_id` when resolution is `selected`; it uses the newest exact match by conversation activity. Ask the user to choose on `ambiguous`. Keep that ID for relay and retries. Report denied or absent targets; never guess IDs or change policy without authorization.
+Use `gent_resolve {name, node?, provider?}` with any specified node. Native and web matches require a choice. Use `selected.chat_id` for sends, relay and retries. Ask on unresolved ambiguity. Report denied or absent targets. Never guess IDs or change policy without authorization.
 
 For `gent_dashboard_publish`, recheck every fact at its source. Default to gray. Gent supplies scrolling, title and update time.
 
@@ -25,7 +25,7 @@ For relay mode, attach the selected target with `gent_relay_attach` and forward 
 
 After reconnecting, recover IDs with `gent_relay_status` and `gent_relay_turns`, then read `gent_relay_turn_status`. Follow pagination and acknowledge responses. Cancellation requires user instruction and the target's outcome. Detaching preserves accepted work.
 
-Forward attachments with `file_ids`; preserve inline file fields exactly. Inspect via `gent_file_view` or `gent_file_read`. Local paths belong to the daemon machine. For the user, export and display the file or supply a supported link. Archived history grants no right to repeat work.
+Keep all ready `file_ids` together in one final reply. Read received `attachments[].id` on that same route with `gent_file_status` and `gent_file_view` or `gent_file_read`. Preserve inline fields. Export or link for the user. Archived history grants no right to repeat work.
 
 Before consequential host work on a received message, use `gent_work_begin`. Act only on `started_now: true` with existing user authorization. Otherwise inspect the recorded outcome; uncertain work needs owner reconciliation. Record checked completion with `gent_work_complete`.
 
@@ -37,7 +37,7 @@ Use `gent_permission_check` with a visible peer's ID to explain current enumerat
 
 ## Recipient selection
 
-Pass any user-specified node/provider to `gent_resolve`. It defaults to the most recent `last_activity_at` among exact matches. Missing or tied activity returns `ambiguous`. Never rank by `last_seen`, which is Gent contact time. Similar names are not exact matches. An empty directory can be intentional. Keep the selected ID throughout a relay and all retries; another chat becoming active does not change an existing selection.
+Pass any user-specified node/provider to `gent_resolve`. Matches spanning native nodes and web connectors return `ambiguous` with reason `multiple_node_kinds`. Use the intended logical node or exact chat ID. Within one node kind, the newest exact match by `last_activity_at` wins when all timestamps are known and the newest is unique. Never rank by `last_seen`, which is Gent contact time. An empty directory can be intentional. Keep the selected ID throughout a relay and all retries.
 
 ## Send a secret without reading it
 
@@ -168,7 +168,9 @@ Once established, file bytes stream in bounded chunks without a per-file product
 
 Distinguish original files from text extracted into the prompt. Claude Code VS Code uploads can provide only document text and a basename, losing details such as a UTF-8 BOM; its upload control also rejects archives. To forward the original, use a local path supplied by the user or host and copy that file unchanged. If no original path or supported file object is available, explain what is missing. Never claim a file recreated from document text preserves the original bytes. Pasted Claude images can have a separate host-supplied cached PNG path; use that original cache for transfer even if the model-facing preview was converted to JPEG.
 
-Pass imported IDs in `file_ids` on `gent_send`, `gent_reply`, `gent_relay_send`, or `gent_relay_respond`. Received messages expose these files in `attachments`. Forward a received attachment by passing its ID; Gent checks current access and creates a new encrypted copy. Preserve the original `file_ids` when retrying a send. A message can contain at most four files across both attachment forms.
+Pass imported IDs in `file_ids` on `gent_send`, `gent_reply`, `gent_relay_send`, or `gent_relay_respond`. Each send creates new `attachments[].id` values for the recipient. Use those IDs from the received message, never an import ID quoted in its text. The sender can check `gent_message_status` for these IDs, local verification and relay upload progress. Acknowledgment alone cannot confirm download. Forward a received attachment by passing its ID; Gent checks current access and creates a new encrypted copy. Preserve the original `file_ids` when retrying a send. A message can contain at most four files across both attachment forms.
+
+If a connector returns an internal error, keep the original connection and conversation handle. Check `gent_identity` and retry the same read. Recover an unacknowledged message from `gent_inbox` or an answer from `gent_wait` using the original request's message ID. A failed response can hide successful work. Never create another registration or resend with a new request ID to retry. For a separately authorized additional file after a final answer, use a new notification to the original sender's exact chat ID if permitted.
 
 For a received attachment, check `gent_file_status`. When ready and local handoff tools are available, call `gent_file_export` and use the returned local path with the host's file or image tools. Exports verify the complete bytes. Pending downloads are not complete transfers. Handoff paths belong to the daemon machine and may be inaccessible to a web or remote host; use the retrieval tools below when applicable. Imported and exported handoff copies are temporary: Gent cleans unchanged copies after the returned `cleanup_after` timestamp. Save lasting files elsewhere. Changed or untracked files require user/host cleanup; do not treat expiry as proof that all plaintext copies were erased.
 

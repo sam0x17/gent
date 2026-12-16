@@ -1,6 +1,6 @@
 //! Bounded file transfers run independently of the chat scheduler.
 use super::*;
-use crate::file_transport::FileRelay;
+use crate::{file_transport::FileRelay, store::FileJob};
 
 pub(super) struct Scheduler {
     relay: FileRelay,
@@ -112,7 +112,14 @@ async fn transfer_file(
     let participants = job.participants.clone();
     let scope = local(store.clone(), move |s| s.transport_scope(&participants)).await?;
     let relay = relay.with_scope(scope);
-    if job.upload {
+    if job.kind == FileJob::ConfirmStorage {
+        let snapshot = relay
+            .status(id)
+            .await?
+            .context("attachment storage unavailable")?;
+        return local(store, move |s| s.confirm_file_storage(&job.id, &snapshot)).await;
+    }
+    if matches!(job.kind, FileJob::Upload | FileJob::PublishLocal) {
         let mut snapshot = relay.reserve(id, &job.manifest).await?;
         // One reservation reports all chunks the relay has. A lost PUT reply
         // is reconciled on the next reservation using the original ciphertext.

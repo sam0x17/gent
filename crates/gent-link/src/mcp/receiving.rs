@@ -1,10 +1,56 @@
-//! MCP-only reminders. The first content block remains the original RPC result.
+//! MCP inbox, attachment retrieval and reminders.
 use gent_protocol::{RelayMessage, RelayMessageKind, wake::reply_instruction};
 use rmcp::model::ContentBlock;
 use serde_json::Value;
 
 use gent_protocol::{AgentOp, Request};
 use std::{collections::BTreeSet, path::Path};
+
+// The message descriptor can arrive a little before the last chunk. Retry
+// only explicit readiness failures, outside the daemon transaction. In
+// particular, export checks readiness before reserving a path or writing.
+pub(super) async fn file(
+    home: &Path,
+    credential: String,
+    action: AgentOp,
+    remote: Option<&super::remote::Remote<'_>>,
+) -> anyhow::Result<Value> {
+    use std::time::Duration;
+    use tokio::time::Instant;
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut delays = [250, 500, 1000].into_iter();
+    loop {
+        let result = gent_daemon::request(
+            home,
+            Request::Agent {
+                credential: credential.clone(),
+                action: action.clone(),
+            },
+        )
+        .await;
+        let Err(error) = &result else { return result };
+        let pending = match action {
+            AgentOp::FileRead { .. } | AgentOp::FileView { .. } => {
+                error.to_string() == "file object incomplete"
+            }
+            AgentOp::FileExport { .. } => error.to_string() == "file is not ready",
+            _ => false,
+        };
+        let Some(delay) = delays.next().map(Duration::from_millis) else {
+            return result;
+        };
+        if !pending || Instant::now() + delay >= deadline {
+            return result;
+        }
+        tokio::time::sleep(delay).await;
+        if let Some(remote) = remote {
+            remote.revalidate(&credential).await?;
+        }
+        if Instant::now() >= deadline {
+            return result;
+        }
+    }
+}
 
 #[derive(serde::Deserialize)]
 pub(super) struct InboxPage {

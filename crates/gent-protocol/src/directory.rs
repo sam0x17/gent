@@ -23,12 +23,23 @@ pub struct RenameRequest {
     pub reason: Option<String>,
 }
 
+/// The logical node in the signed directory, independent of the model provider
+/// or the machine currently carrying a web connector.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NodeKind {
+    Native,
+    WebConnector,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entry {
     #[serde(flatten)]
     pub agent: Agent,
     #[serde(default)]
     pub node_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node_kind: Option<NodeKind>,
     #[serde(default)]
     pub last_activity_at: Option<i64>,
     #[serde(default)]
@@ -83,6 +94,11 @@ pub fn resolve(
     let (status, reason) = match candidates.as_slice() {
         [] => ("unavailable", "no_visible_exact_match"),
         [_] => ("selected", "unique_exact_match"),
+        // A native chat and its web namesake have separate inboxes and file
+        // permissions. Activity alone must never choose between those routes.
+        [first, rest @ ..] if rest.iter().any(|e| e.node_kind != first.node_kind) => {
+            ("ambiguous", "multiple_node_kinds")
+        }
         [first, second, ..]
             if candidates
                 .iter()
@@ -116,6 +132,7 @@ mod tests {
                 revoked: false,
             },
             node_name: Some(id.into()),
+            node_kind: Some(NodeKind::Native),
             last_activity_at: activity,
             retired: false,
             registration_generation: None,
@@ -124,6 +141,27 @@ mod tests {
             message_dates: MessageDates::default(),
         }
     }
+    #[test]
+    fn mixed_routes_require_a_choice_only_among_visible_active_matches() {
+        let native = entry("desktop", Some(100));
+        let mut web = entry("connector", Some(200));
+        web.node_kind = Some(NodeKind::WebConnector);
+        let entries = vec![native.clone(), web.clone()];
+        let both = resolve(entries.clone(), "rtao", None, Some("codex"));
+        assert_eq!(both.status, "ambiguous");
+        assert_eq!(both.reason, "multiple_node_kinds");
+        assert!(both.selected.is_none());
+        assert_eq!(both.candidates.len(), 2);
+        for node in ["desktop", "connector"] {
+            let selected = resolve(entries.clone(), "rtao", Some(node), None);
+            assert_eq!(selected.selected.unwrap().agent.id, node);
+        }
+        web.agent.revoked = true;
+        let only = resolve(vec![native, web], "rtao", None, None);
+        assert_eq!(only.selected.unwrap().agent.id, "desktop");
+        assert_eq!(only.candidates.len(), 1);
+    }
+
     #[test]
     fn duplicate_names_use_conversation_activity_and_keep_unknowns_ambiguous() {
         let entries = vec![entry("older", Some(100)), entry("newer", Some(200))];

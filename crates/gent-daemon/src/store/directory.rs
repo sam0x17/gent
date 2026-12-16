@@ -1,6 +1,14 @@
 //! Directory metadata is separate from identity, replay records and message history.
 use super::*;
-use gent_protocol::directory::Entry;
+use gent_protocol::directory::{Entry, NodeKind};
+
+pub(super) fn node_kind(member: &gent_crypto::NodeMember) -> NodeKind {
+    if member.hosted_by.is_some() {
+        NodeKind::WebConnector
+    } else {
+        NodeKind::Native
+    }
+}
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS agent_activity(agent TEXT PRIMARY KEY REFERENCES agents(id),last_activity_at INTEGER NOT NULL);
@@ -28,14 +36,9 @@ pub(super) fn backfill_names(db: &Connection, state: &VerifiedState) -> Result<(
 
 impl StoreSession<'_> {
     fn directory_entry(&self, agent: Agent, owner_view: bool) -> Result<Entry> {
-        let node_name = self
-            .state
-            .state()
-            .nodes
-            .get(&agent.node_id)
-            .map(|n| n.name.clone());
-        let node_name = match node_name {
-            Some(name) => Some(name),
+        let member = self.state.state().nodes.get(&agent.node_id);
+        let node_name = match member {
+            Some(member) => Some(member.name.clone()),
             None => self
                 .db
                 .query_row(
@@ -58,6 +61,7 @@ impl StoreSession<'_> {
             rename_request: None,
             agent,
             node_name,
+            node_kind: member.map(node_kind),
         })
     }
 
