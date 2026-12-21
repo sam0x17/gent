@@ -132,42 +132,67 @@ pub async fn run_daemon(
 ) -> Result<()> {
     let home = lock.home().to_owned();
     let shutdown = gent_daemon::shutdown::with_signals(shutdown)?;
-    let native_stop = tokio_util::sync::CancellationToken::new();
-    let web_stop = tokio_util::sync::CancellationToken::new();
-    let maintenance = async {
-        if let Err(error) = crate::service::migrate_installation(&home).await {
-            eprintln!("Gent service migration: {error:#}");
+    tokio::pin!(shutdown);
+    loop {
+        while let Some(choice) = gent_daemon::machine::paused(&home)? {
+            if choice.mode == gent_daemon::machine::Mode::Pending {
+                let _ = crate::desktop::signal(&home, b"machine");
+            }
+            let prompt = choice.prompt;
+            loop {
+                tokio::select! {
+                    _ = &mut shutdown => return Ok(()),
+                    _ = tokio::time::sleep(std::time::Duration::from_millis(500)) => {}
+                }
+                if !gent_daemon::machine::paused(&home)?.is_some_and(|c| c.prompt == prompt) {
+                    break;
+                }
+            }
         }
-        let stopped = tokio::select! {
-            _ = super::notifications::publish_loop(&home) => "account notifications",
-            _ = super::entitlements::maintain(&home) => "account entitlements",
-            _ = maintain(&home) => "account renewal",
-            _ = crate::node::maintain(&home) => "node removals",
-            _ = crate::integration::recovery::maintain(&home) => "host recovery",
-            _ = crate::integration::scheduled_spawn::maintain(&home) => "scheduled native chats",
-            _ = crate::integration::quip::maintain(&home) => "Quip delivery",
-            _ = crate::integration::pending::maintain(&home) => "pending wake delivery",
-            _ = crate::integration::discovery::maintain(&home) => "chat discovery",
-            _ = crate::wake::codex::maintain_babysitter(&home) => "Codex Babysitter",
+        let native_stop = tokio_util::sync::CancellationToken::new();
+        let web_stop = tokio_util::sync::CancellationToken::new();
+        let maintenance = async {
+            if let Err(error) = crate::service::migrate_installation(&home).await {
+                eprintln!("Gent service migration: {error:#}");
+            }
+            let stopped = tokio::select! {
+                _ = super::notifications::publish_loop(&home) => "account notifications",
+                _ = super::entitlements::maintain(&home) => "account entitlements",
+                _ = maintain(&home) => "account renewal",
+                _ = crate::node::maintain(&home) => "node removals",
+                _ = crate::integration::recovery::maintain(&home) => "host recovery",
+                _ = crate::integration::scheduled_spawn::maintain(&home) => "scheduled native chats",
+                _ = crate::integration::quip::maintain(&home) => "Quip delivery",
+                _ = crate::integration::pending::maintain(&home) => "pending wake delivery",
+                _ = crate::integration::discovery::maintain(&home) => "chat discovery",
+                _ = crate::wake::codex::maintain_babysitter(&home) => "Codex Babysitter",
+            };
+            anyhow::bail!("{stopped} stopped unexpectedly")
         };
-        anyhow::bail!("{stopped} stopped unexpectedly")
-    };
-    crate::lifecycle::run(
-        gent_daemon::run_locked_until(lock, native_stop.clone().cancelled_owned()),
-        async {
-            crate::web::maintain(&home, web_stop.clone()).await;
-            ensure!(
-                web_stop.is_cancelled(),
-                "web node supervisor stopped unexpectedly"
-            );
-            Ok(())
-        },
-        maintenance,
-        shutdown,
-        native_stop,
-        web_stop.clone(),
-    )
-    .await
+        let mut stopping = false;
+        crate::lifecycle::run(
+            gent_daemon::run_borrowed_until(&lock, native_stop.clone().cancelled_owned()),
+            async {
+                crate::web::maintain(&home, web_stop.clone()).await;
+                ensure!(
+                    web_stop.is_cancelled(),
+                    "web node supervisor stopped unexpectedly"
+                );
+                Ok(())
+            },
+            maintenance,
+            async {
+                (&mut shutdown).await;
+                stopping = true;
+            },
+            native_stop,
+            web_stop.clone(),
+        )
+        .await?;
+        if stopping || gent_daemon::machine::current(&home)?.is_none() {
+            return Ok(());
+        }
+    }
 }
 
 #[cfg(test)]

@@ -19,6 +19,7 @@ mod hooks;
 mod integration;
 mod invitations;
 mod lifecycle;
+mod machine;
 mod managed_file;
 mod mcp;
 mod node;
@@ -82,6 +83,10 @@ enum Command {
     },
     /// Show the exact build revision used for update comparisons.
     Version,
+    /// Show cluster status and active recovery progress.
+    Status,
+    /// Clear the updater build cache and abandoned staging files.
+    Clean,
     /// Install the release from the selected channel or inspect automatic updates.
     Update {
         #[command(subcommand)]
@@ -673,12 +678,31 @@ async fn execute(mut cli: Cli) -> Result<()> {
             command: Some(auth::Command::Login(args)),
         });
     }
+    let root = cli
+        .home
+        .clone()
+        .or_else(|| std::env::var_os("GENT_HOME").map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".gent")));
+    if let Some(ref root) = root
+        && !machine::proceed(&cli, root).await?
+    {
+        return Ok(());
+    }
     let chat_output = matches!(
         &cli.command,
         Some(Command::Agent { .. } | Command::Agents { .. } | Command::Resolve { .. })
     );
     let output_format = ui::Output::for_cli(&cli);
     ui::configure(output_format.raw());
+    if matches!(cli.command, Some(Command::Clean)) {
+        let value = update::clean()?;
+        if output_format.raw() {
+            output_format.print(&value)?;
+        } else {
+            println!("Cleared Gent’s update build cache.");
+        }
+        return Ok(());
+    }
     if matches!(cli.command, Some(Command::Version)) {
         let build = build_info::current();
         if output_format.raw() {
@@ -753,11 +777,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
         }
     });
     let explicit_binding_scope = cli.home.is_some() || cli.context.is_some();
-    let root = cli
-        .home
-        .or_else(|| std::env::var_os("GENT_HOME").map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".gent")))
-        .context("cannot locate home; pass --home")?;
+    let root = root.context("cannot locate home; pass --home")?;
     // A retained host guard must pass unrelated human input even after Gent
     // is removed or archived. Its notification path still checks all scope
     // and recovery guards; errors become a blocking hook response.
@@ -925,6 +945,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
     );
     let display = match &cli.command {
         None
+        | Some(Command::Status)
         | Some(Command::Cluster {
             command: None | Some(ClusterCommand::Status),
         }) => Some(display::View::Cluster),
@@ -954,7 +975,9 @@ async fn execute(mut cli: Cli) -> Result<()> {
         _ => None,
     };
     let output = match cli.command {
-        Some(Command::Version | Command::Update { .. } | Command::Setup { .. }) => unreachable!(),
+        Some(
+            Command::Version | Command::Clean | Command::Update { .. } | Command::Setup { .. },
+        ) => unreachable!(),
         Some(Command::Node {
             command: Some(NodeCommand::Reset),
         }) => unreachable!(),
@@ -964,7 +987,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
         Some(Command::Doctor(_) | Command::Backup { .. } | Command::Secret { .. }) => {
             unreachable!()
         }
-        None => owner(&home, OwnerOp::Status).await?,
+        None | Some(Command::Status) => owner(&home, OwnerOp::Status).await?,
         Some(Command::Cluster {
             command: Some(ClusterCommand::New { name, local }),
         }) => node_home::provision::create(&home, name, local).await?,

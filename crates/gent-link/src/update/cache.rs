@@ -55,16 +55,25 @@ pub(super) async fn prepare(cache: &Path, installed: &str) -> Result<PathBuf> {
             fs::create_dir(&shared).await?;
         }
     }
-    invalidate(&shared.join("release")).await?;
+    let desktop = shared.join("desktop-target");
+    if directory(&desktop).await? {
+        invalidate_profiles(&desktop).await?;
+    }
+    invalidate_profiles(&shared).await?;
+    Ok(shared)
+}
+
+async fn invalidate_profiles(root: &Path) -> Result<()> {
+    invalidate(&root.join("release")).await?;
     // CARGO_BUILD_TARGET places target artifacts below a triple, while host
     // build scripts and proc macros remain directly below the shared directory.
-    let mut entries = fs::read_dir(&shared).await?;
+    let mut entries = fs::read_dir(root).await?;
     while let Some(entry) = entries.next_entry().await? {
         if entry.file_type().await?.is_dir() {
             invalidate(&entry.path().join("release")).await?;
         }
     }
-    Ok(shared)
+    Ok(())
 }
 
 async fn invalidate(profile: &Path) -> Result<()> {

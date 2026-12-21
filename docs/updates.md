@@ -69,14 +69,20 @@ Update state, the saved binary, compilation cache and bounded build log live in 
 
 The Git discovery/build backend is separate from publication and activation so a future crates.io backend can reuse the same installation procedure.
 
+During an update, the Gent menu shows a disabled row with the current phase, the short revision and elapsed time. Activation has its own waiting or startup label. The row disappears when the update finishes. A simultaneous [link recovery](recovery.md#after-a-time-machine-restore) has a separate row.
+
 ## Build cache budget
 
-Gent retains up to 4 GiB (4294967296 bytes) of rebuildable targets by default. To change the budget, run `gent config edit` on the node and add this top-level table to its `config.toml`. This example disables cache retention.
+Gent retains up to 5 GB (5,000,000,000 bytes) of rebuildable targets by default. To change the budget, run `gent config edit` on the node and add this top-level table to its `config.toml`. This example disables cache retention.
 
 ```toml
 [update_cache]
 max_bytes = 0
 ```
+
+On macOS, the nested Desktop build keeps its dependencies in `shared/desktop-target` within the same budget. The first build fills this directory. Each subsequent revision recompiles the Gent code and reuses compatible dependencies.
+
+Run `gent clean` to clear this installation’s managed build targets and abandoned staging files immediately. This preserves the cache setting, installed and rollback binaries, node state, messages and attachments. An active update or Cargo build holds a lock. If cleanup reports that lock is busy, retry after the build finishes.
 
 Use a nonnegative TOML integer in bytes. Remove the table to restore the default. The separate table lets an older binary read the configuration after a rollback. Update enable/disable commands preserve the budget. When several Gent homes use one Cargo installation, the home performing the check supplies the budget for that installation.
 

@@ -8,9 +8,13 @@ impl Store {
         let mut queued = 0u64;
         let mut transports = Vec::new();
         let mut repairs = Vec::new();
+        let mut replaced = std::collections::HashMap::new();
+        let mut recovery_queue = 0u64;
         let mut query = self.db.prepare(
             "SELECT l.peer,l.peer_key,(SELECT COUNT(*) FROM network_events e WHERE e.peer=l.peer),
-                    l.incoming,l.outgoing,i.detected_at,m.peer IS NOT NULL,s.due
+                    l.incoming,l.outgoing,i.detected_at,m.peer IS NOT NULL,s.due,
+                    EXISTS(SELECT 1 FROM link_repair_ancestry a WHERE a.peer=l.peer
+                      AND a.successor_out=l.outgoing AND a.successor_in=l.incoming)
              FROM network_links l
              LEFT JOIN current_data_link_incidents i ON i.peer=l.peer
              LEFT JOIN pending_mesh_repairs m ON m.peer=l.peer
@@ -26,9 +30,10 @@ impl Store {
                 r.get::<_, Option<i64>>(5)?,
                 r.get::<_, bool>(6)?,
                 r.get::<_, Option<i64>>(7)?,
+                r.get::<_, bool>(8)?,
             ))
         })? {
-            let (peer, key, count, incoming, outgoing, incident, rebuilding, due) = row?;
+            let (peer, key, count, incoming, outgoing, incident, rebuilding, due, rejoined) = row?;
             let key: gent_crypto::PublicKey =
                 key.as_slice().try_into().context("invalid peer key")?;
             if !state.transport_host(&peer).is_ok_and(|host| host == peer) {
@@ -47,7 +52,11 @@ impl Store {
             }
             if state.authorize_node(&peer, &key, timestamp as u64).is_ok() {
                 queued = queued.saturating_add(count);
-                if (incident.is_some() || rebuilding) && state.may_exchange_data(&peer) {
+                if !state.may_exchange_data(&peer) {
+                    continue;
+                }
+                if incident.is_some() || rebuilding {
+                    recovery_queue = recovery_queue.saturating_add(count);
                     repairs.push(json!({
                         "carrier_id":peer,
                         "carrier_name":state.state().nodes[&peer].name,
@@ -55,6 +64,8 @@ impl Store {
                         "state":if rebuilding { "rebuilding" } else { "negotiating" },
                         "next_retry_at":due.filter(|at| !rebuilding && *at > timestamp),
                     }));
+                } else if rejoined {
+                    replaced.insert(peer, count);
                 }
             }
         }
@@ -63,19 +74,41 @@ impl Store {
             state.require_fresh(timestamp as u64).is_ok(),
             queued,
         );
-        if !repairs.is_empty() && value["state"] == "idle" {
-            value["state"] = json!("syncing");
-        }
         for repair in &mut repairs {
             if repair["state"] == "negotiating" && value["wss_traffic"]["repair_channel"] != true {
                 repair["state"] = json!("waiting_for_channel");
             }
         }
-        value["link_repairs"] = Value::Array(repairs);
         value["peer_transports"] = json!(transports);
         value["directory"] = self
             .network_session(&self.db, state)
             .directory_sync_status()?;
+        // Cutover resets only this peer's directory state. The first verified
+        // comparison ends recovery even if later traffic changes the tree.
+        let mut comparing = 0usize;
+        for peer in value["directory"]["peers"].as_array().into_iter().flatten() {
+            if let Some(count) = peer["node_id"].as_str().and_then(|id| replaced.get(id))
+                && peer["verified_at"].is_null()
+                && peer["state"] != "matched"
+            {
+                comparing += 1;
+                recovery_queue = recovery_queue.saturating_add(*count);
+            }
+        }
+        if (!repairs.is_empty() || comparing > 0) && value["state"] == "idle" {
+            value["state"] = json!("syncing");
+        }
+        let count = |stage: &str| repairs.iter().filter(|r| r["state"] == stage).count();
+        value["recovery"] = if repairs.is_empty() && comparing == 0 {
+            Value::Null
+        } else {
+            json!({
+              "waiting_for_channel":count("waiting_for_channel"),
+              "negotiating":count("negotiating"), "rebuilding":count("rebuilding"),
+              "checking_directories":comparing, "records_waiting_to_send":recovery_queue,
+            })
+        };
+        value["link_repairs"] = Value::Array(repairs);
         Ok(value)
     }
 }

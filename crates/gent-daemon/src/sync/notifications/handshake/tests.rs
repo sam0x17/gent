@@ -59,7 +59,7 @@ async fn old_relay_conflict_immediately_recovers_authenticated_v2_hints() {
     });
     let (mut socket, negotiated, passive) = tokio::time::timeout(
         Duration::from_secs(3),
-        connect(&relay, &url, true, true, None),
+        connect(&relay, &url, true, true, None, None),
     )
     .await
     .unwrap()
@@ -76,7 +76,7 @@ async fn authorization_denial_does_not_retry_as_hint_only() {
     let (relay, requests) = crate::sync::test_http::server(vec![(401, vec![])]).await;
     let mut url = relay.origin.join("v1/watch").unwrap();
     url.set_scheme("ws").unwrap();
-    let error = connect(&relay, url.as_str(), true, true, None)
+    let error = connect(&relay, url.as_str(), true, true, None, None)
         .await
         .unwrap_err();
     assert!(
@@ -116,10 +116,31 @@ async fn service_watch_sends_its_verified_revision_and_requires_enforcement_on_u
             stream.write_all(format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n{feature}\r\n").as_bytes()).await.unwrap();
         }
     });
-    let error = connect(&relay, &url, false, false, Some(13))
+    let error = connect(&relay, &url, false, false, Some(13), None)
         .await
         .unwrap_err();
     assert_eq!(super::super::safe_reason(&error), "relay_upgrade_required");
-    assert!(connect(&relay, &url, false, false, Some(13)).await.is_ok());
+    assert!(
+        connect(&relay, &url, false, false, Some(13), None)
+            .await
+            .is_ok()
+    );
     server.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_live_incumbent_never_downgrades_to_hints() {
+    let active = uuid::Uuid::new_v4();
+    let header = format!("x-gent-machine: {active}\r\n");
+    let (relay, requests) =
+        crate::sync::test_http::service(vec![(423, vec![], header.leak())]).await;
+    let url = format!("ws://{}/v3/v1/watch", relay.origin.authority());
+    let error = connect(&relay, &url, true, true, Some(3), Some(active))
+        .await
+        .unwrap_err();
+    let collision = error.downcast_ref::<super::Conflict>().unwrap();
+    assert_eq!(collision.other, active);
+    assert!(!collision.selected_elsewhere);
+    let requests = requests.await.unwrap();
+    assert_eq!(requests.len(), 1);
 }

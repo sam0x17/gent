@@ -170,6 +170,8 @@ async fn run(
         &installation.directory.join("build.log"),
     )
     .await?;
+    status.phase = "verifying".into();
+    installation.write("status.json", status)?;
     let candidate_version = install::version(&candidate).await?;
     let new = candidate_version.build;
     ensure!(
@@ -214,6 +216,8 @@ async fn run(
         ReleaseRef::current(home)? == channel,
         "release channel changed during the build; retry for the selected channel"
     );
+    status.phase = "installing".into();
+    installation.write("status.json", status)?;
     installation.publish(
         home,
         installed,

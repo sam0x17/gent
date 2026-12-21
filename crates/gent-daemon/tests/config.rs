@@ -142,7 +142,7 @@ fn portable_web_downgrade_fence_survives_stale_projection() {
 fn update_cache_budget_validates_and_survives_old_style_toggles_and_projection() {
     let root = private_tempdir();
     let initial = config::initialize(root.path(), "retention").unwrap();
-    assert_eq!(initial.update_cache_bytes().unwrap(), 4 << 30);
+    assert_eq!(initial.update_cache_bytes().unwrap(), 5_000_000_000);
     for malformed in [
         "max_bytes = -1",
         "max_bytes = 1.5",

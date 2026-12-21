@@ -621,7 +621,12 @@ async fn shared_cache_adopts_dependencies_and_invalidates_workspace_code_on_ever
     let target = root.path().join("target");
     let installed = "a".repeat(40);
     let legacy = target.join(&installed);
-    for profile in ["release", "aarch64-apple-darwin/release"] {
+    for profile in [
+        "release",
+        "aarch64-apple-darwin/release",
+        "desktop-target/release",
+        "desktop-target/aarch64-apple-darwin/release",
+    ] {
         let fingerprints = legacy.join(profile).join(".fingerprint");
         for package in ["gent-link-aaa", "gent-daemon-bbb", "serde-ccc"] {
             fs::create_dir_all(fingerprints.join(package)).unwrap();
@@ -646,7 +651,12 @@ async fn shared_cache_adopts_dependencies_and_invalidates_workspace_code_on_ever
     .unwrap();
     let shared = cache::prepare(&target, &installed).await.unwrap();
     assert!(!legacy.exists());
-    for profile in ["release", "aarch64-apple-darwin/release"] {
+    for profile in [
+        "release",
+        "aarch64-apple-darwin/release",
+        "desktop-target/release",
+        "desktop-target/aarch64-apple-darwin/release",
+    ] {
         let fingerprints = shared.join(profile).join(".fingerprint");
         assert!(!fingerprints.join("gent-link-aaa").exists());
         assert!(!fingerprints.join("gent-daemon-bbb").exists());
@@ -903,4 +913,59 @@ async fn target_root_and_cache_symlinks_never_redirect_cleanup_or_preparation() 
     symlink(outside.path(), &f.installation.directory).unwrap();
     assert!(f.installation.try_lock().is_err());
     assert!(!outside.path().join("update.lock").exists());
+}
+
+#[test]
+fn clean_protects_live_builds_and_keeps_both_executables_and_unmanaged_files() {
+    let f = Fixture::new();
+    let i = &f.installation;
+    let target = i.directory.join("target");
+    fs::create_dir_all(target.join("shared/desktop-target/release")).unwrap();
+    fs::create_dir(target.join("a".repeat(40))).unwrap();
+    fs::create_dir(target.join("unmanaged")).unwrap();
+    let lock = i.lock().unwrap();
+    assert!(retention::clear(i).is_err());
+    assert!(target.join("shared").exists());
+    drop(lock);
+    f.publish();
+    assert_eq!(retention::clear(i).unwrap()["retained_target_bytes"], 0);
+    assert!(!target.join("shared").exists());
+    assert!(!target.join("a".repeat(40)).exists());
+    assert!(target.join("unmanaged").is_dir());
+    assert_eq!(fs::read(&i.binary).unwrap(), b"new executable");
+    assert_eq!(
+        fs::read(i.directory.join("previous")).unwrap(),
+        b"old executable"
+    );
+    assert!(i.pending().unwrap().is_some());
+}
+
+#[test]
+fn update_progress_requires_live_build_or_activation() {
+    let f = Fixture::new();
+    let i = &f.installation;
+    let lock = i.lock().unwrap();
+    assert_eq!(status::progress(i, 100).unwrap(), None);
+    for (phase, label) in [
+        ("building", "Building"),
+        ("verifying", "Verifying"),
+        ("installing", "Installing"),
+    ] {
+        i.write(
+            "status.json",
+            &json!({"phase":phase,"last_checked":25,"blessed_commit":"a".repeat(40)}),
+        )
+        .unwrap();
+        assert_eq!(
+            status::progress(i, 100).unwrap(),
+            Some(format!("Update · {label} aaaaaaa · 1:15"))
+        );
+    }
+    drop(lock);
+    assert_eq!(status::progress(i, 100).unwrap(), None);
+    f.publish();
+    assert_eq!(
+        status::progress(i, 100).unwrap().as_deref(),
+        Some("Update · Waiting for activation")
+    );
 }

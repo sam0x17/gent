@@ -74,3 +74,40 @@ pub(super) async fn report(home: &Path, installation: &Installation) -> Result<V
         }),
     ))
 }
+
+// Poll only bounded local metadata. An interrupted build can leave a phase
+// behind, so require a live writer before displaying build progress.
+pub(super) fn progress(installation: &Installation, now: u64) -> Result<Option<String>> {
+    if let Some(pending) = installation.pending()? {
+        return Ok(Some(
+            if pending.starting {
+                "Update · Starting daemon"
+            } else {
+                "Update · Waiting for activation"
+            }
+            .into(),
+        ));
+    }
+    let status = installation.status()?;
+    let phase = match status.phase.as_str() {
+        "building" => "Building",
+        "verifying" => "Verifying",
+        "installing" => "Installing",
+        _ => return Ok(None),
+    };
+    if installation.try_lock()?.is_some() {
+        return Ok(None);
+    }
+    let mut label = format!("Update · {phase}");
+    if let Some(rev) = status
+        .blessed_commit
+        .filter(|rev| build_info::valid_commit(rev))
+    {
+        label.push_str(&format!(" {}", &rev[..7]));
+    }
+    if let Some(started) = status.last_checked.filter(|at| *at <= now) {
+        let elapsed = now - started;
+        label.push_str(&format!(" · {}:{:02}", elapsed / 60, elapsed % 60));
+    }
+    Ok(Some(label))
+}

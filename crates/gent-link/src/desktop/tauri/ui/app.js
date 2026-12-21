@@ -93,13 +93,29 @@
       default: read(current);
     }
   }
+  function machineReply(m) {
+    if (m.error) { notice("bridge-error",m.error,true); return; }
+    if (!m.ask) { service(); return; }
+    if (!m.choice || !visible) return;
+    const {name,prompt,mode}=m.choice;
+    window.gentUI.present("Should this machine be the active network node for "+name+"?",
+      [{key:"answer",title:"Type yes or no"}],"Confirm",
+      ({answer}) => request("machine_answer",{prompt,answer}),[
+        mode==="pending" ? "Another machine is active as "+name+"." : "Gent is passive on this machine.",
+        "Type yes to move the network connection here. Type no to keep this machine passive."
+      ]);
+    const input=byId("dialog-body").querySelector("input");
+    input.pattern="yes|no";
+    input.title="Type yes or no in full";
+  }
   function select(id) {
+    if (id==="settings") request("machine_choice");
     if (!tabs.has(id) || current===id) return;
     current=id; displayTabs(); dashboards?.visible(visible && current==="dashboard"); load();
   }
   function present(message) {
     const wasVisible=visible, old=current;
-    if (message.show) visible=true;
+    if (message.show) { visible=true; request("machine_choice"); }
     if (typeof message.visible==="boolean") visible=message.visible;
     if (message.show && tabs.has(message.tab)) current=message.tab;
     if (!visible && lastStatusRead === null) service();
@@ -124,7 +140,8 @@
       byId("daemon-state").textContent="Daemon "+String(m.state || "status unavailable").toLowerCase();
       byId("daemon-state").dataset.running=String(!!m.running);
       for (const [element,key] of [["sync","sync"],["queue","queue"],["chat-count","chats"]]) byId(element).textContent=m[key] ?? "—";
-      byId("connection").textContent=m.connection || ""; byId("connection").hidden=!m.connection;
+      byId("connection").textContent=[m.recovery,m.connection].filter(Boolean).join(" · ");
+      byId("connection").hidden=!(m.recovery || m.connection);
       if (m.nodes || m.error) showNodes(m.nodes || {rows:[],actions:[]});
     }
     daemonButtons();
@@ -204,6 +221,7 @@
   function receive(event) {
     const m=event.detail;
     if (!m || typeof m!=="object") return;
+    if (m.page==="machine") { machineReply(m); return; }
     if (m.dashboard_visibility_changed) { dashboards.refresh(); return; }
     if (m.show || typeof m.visible==="boolean") { present(m); return; }
     if (!m.page) { if ("state" in m || m.error) snapshot(m); return; }
@@ -253,6 +271,9 @@
     if (visible && current==="settings") settings.poll();
     if (!statusOp && (visible || (lastStatusRead !== null && Date.now() - lastStatusRead >= 60000))) service();
   },15000);
+  setInterval(() => {
+    if (lastStatus?.recovery && !statusOp) service();
+  },3000);
   if (window.gent) window.gent.ready().catch(() => notice("bridge-error","Could not connect to Gent Desktop.",true));
   else notice("bridge-error","Open this window from Gent Desktop to connect to the supervisor.",true);
 })();

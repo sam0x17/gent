@@ -20,6 +20,7 @@ from desktop_directory_fixture import exercise_nodes, exercise_chats
 from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, visible_windows, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
 from desktop_tray_fixture import TrayHost
+from desktop_machine_fixture import exercise as exercise_machine, exercise_progress
 from desktop_tray_stall_fixture import exercise_linux as exercise_tray_stall
 from mcp_client import Client
 
@@ -206,6 +207,8 @@ def run(binary, presenter, scratch, state):
     exercise_tray_stall(install / "gent-desktop", home / "auth/desktop/desktop-icon.png", env, home)
     created = json.loads(subprocess.check_output(
         [*cli, "--json", "cluster", "new", "Tauri Smoke", "--local"], env=env, timeout=25))
+    exercise_progress(install / "gent-desktop", home / "auth/desktop/desktop-icon.png", env, home)
+    exercise_machine(cli, home, env, created)
     (home / "test-entitlement").write_text(created["node"]["id"])
     relay_key = home / "smoke-relay.key"
     relay_key.touch(mode=0o600)

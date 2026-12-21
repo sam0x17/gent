@@ -37,6 +37,49 @@ fn state(value: &Value) -> &str {
     }
 }
 
+pub(crate) fn recovery(sync: &Value) -> Option<String> {
+    let recovery = &sync["recovery"];
+    let mut parts = Vec::new();
+    for (field, action, singular, plural) in [
+        ("waiting_for_channel", "Waiting for relay", "link", "links"),
+        ("negotiating", "Contacting", "peer", "peers"),
+        ("rebuilding", "Rebuilding", "link", "links"),
+        (
+            "checking_directories",
+            "Checking",
+            "directory",
+            "directories",
+        ),
+    ] {
+        if let Some(n) = recovery[field].as_u64().filter(|n| *n > 0) {
+            let noun = if n == 1 { singular } else { plural };
+            if field == "waiting_for_channel" {
+                parts.push(format!("{action} ({n} {noun})"));
+            } else {
+                parts.push(format!("{action} {n} {noun}"));
+            }
+        }
+    }
+    // Older daemons expose only the list of active repairs.
+    if parts.is_empty() {
+        let n = sync["link_repairs"].as_array()?.len();
+        if n == 0 {
+            return None;
+        }
+        parts.push(format!(
+            "Repairing {n} {}",
+            if n == 1 { "link" } else { "links" }
+        ));
+    }
+    if let Some(n) = recovery["records_waiting_to_send"]
+        .as_u64()
+        .filter(|n| *n > 0)
+    {
+        parts.push(format!("{n} queued"));
+    }
+    Some(parts.join(" · "))
+}
+
 pub(super) fn summary(output: &mut String, value: &Value) -> std::fmt::Result {
     if value.is_null() {
         return Ok(());
@@ -60,6 +103,9 @@ pub(super) fn summary(output: &mut String, value: &Value) -> std::fmt::Result {
 pub(super) fn render(output: &mut String, value: &Value) -> std::fmt::Result {
     header(output, "Sync")?;
     row(output, "Status", state(value))?;
+    if let Some(progress) = recovery(value) {
+        row(output, "Recovery", &progress)?;
+    }
     if let Some(repairs) = value["link_repairs"].as_array().filter(|r| !r.is_empty()) {
         row(output, "Repairing links", &repairs.len().to_string())?;
         for repair in repairs {
@@ -254,5 +300,32 @@ mod tests {
             transport(&json!({"path":"mailbox","evidence":"mailbox_upload"})),
             "mailbox upload"
         );
+    }
+
+    #[test]
+    fn recovery_shows_only_affected_work_and_clears_on_ordinary_traffic() {
+        let mut status = json!({
+            "process_id":1,"node":{"name":"Laptop","id":"n"},
+            "cluster":{"id":"c","name":"Trial","local_only":false},
+            "authority":{"fresh":true,"revision":3,"expires_at":0},
+            "remote_ready":true,"config_saved":true,
+            "sync":{"state":"syncing","records_waiting_to_send":100,"recovery":{
+                "negotiating":1, "rebuilding":2,"checking_directories":1,"records_waiting_to_send":3}}
+        });
+        let rendered = render_cluster(&status);
+        assert!(rendered.contains("Recovery"));
+        assert!(
+            rendered.contains(
+                "Contacting 1 peer · Rebuilding 2 links · Checking 1 directory · 3 queued"
+            )
+        );
+        status["sync"]["recovery"] = Value::Null;
+        assert!(!render_cluster(&status).contains("Recovery"));
+        status["sync"]["link_repairs"] = json!([{}]);
+        assert!(render_cluster(&status).contains("Repairing 1 link"));
+    }
+
+    fn render_cluster(status: &Value) -> String {
+        crate::display::render(View::Cluster, status).unwrap()
     }
 }

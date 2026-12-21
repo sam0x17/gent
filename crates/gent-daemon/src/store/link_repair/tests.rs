@@ -807,6 +807,10 @@ async fn migrated_again_with_prior_repair_and_hint_only_watch_catches_up() -> Re
         p.stores[0].synchronization_status()?["link_repairs"][0]["state"],
         "waiting_for_channel"
     );
+    assert_eq!(
+        p.stores[0].synchronization_status()?["recovery"]["waiting_for_channel"],
+        1
+    );
     let nodes = p.owner(0, OwnerOp::Nodes)?;
     let peer = nodes
         .as_array()
@@ -838,10 +842,13 @@ async fn migrated_again_with_prior_repair_and_hint_only_watch_catches_up() -> Re
             s.synchronization_status()?["link_repairs"][0]["state"],
             "rebuilding"
         );
+        assert_eq!(s.synchronization_status()?["recovery"]["rebuilding"], 1);
     }
     cutover(&mut p)?;
     for s in &p.stores {
-        assert_eq!(s.synchronization_status()?["link_repairs"], json!([]));
+        let status = s.synchronization_status()?;
+        assert_eq!(status["link_repairs"], json!([]));
+        assert_eq!(status["recovery"]["checking_directories"], 1);
     }
     let replacement = installed(&p.stores[0])?;
     assert_ne!(replacement.0, groups.0);
@@ -856,6 +863,16 @@ async fn migrated_again_with_prior_repair_and_hint_only_watch_catches_up() -> Re
         },
     )?;
     assert_eq!(peer["selected"]["id"], p.agents[1]);
+    directory_push_tests::negotiate(&mut p);
+    for _ in 0..3 {
+        for store in &mut p.stores {
+            store.directory_tick()?;
+        }
+        p.pump();
+    }
+    for store in &p.stores {
+        assert_eq!(store.synchronization_status()?["recovery"], Value::Null);
+    }
     let inbox = p.agent(1, AgentOp::Inbox)?;
     assert_eq!(
         inbox

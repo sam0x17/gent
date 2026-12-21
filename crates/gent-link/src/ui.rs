@@ -103,6 +103,8 @@ impl Output {
         let title = match &cli.command {
             None | Some(C::Cluster { .. }) => "Cluster",
             Some(C::Version) => "Version",
+            Some(C::Clean) => "Clean",
+            Some(C::Status) => "Status",
             Some(C::Update { .. }) => "Updates",
             Some(C::Daemon { .. }) => "Daemon",
             Some(C::Desktop(_)) => "Desktop",

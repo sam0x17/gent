@@ -203,6 +203,7 @@ pub(super) fn snapshot(status: &Value) -> Value {
         "queue": sync["records_waiting_to_send"],
         "chats": sync["directory"]["known_chats"],
         "sync": sync["state"],
+        "recovery": crate::display::recovery(sync).map(|progress|format!("Recovery · {progress}")),
         "nodes": nodes,
     })
 }

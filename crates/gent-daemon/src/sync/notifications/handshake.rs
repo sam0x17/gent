@@ -19,12 +19,27 @@ impl std::fmt::Display for UpgradeRequired {
     }
 }
 
+#[derive(Debug)]
+pub(super) struct Conflict {
+    pub other: uuid::Uuid,
+    pub selected_elsewhere: bool,
+}
+
+impl std::fmt::Display for Conflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("another machine is active for this node")
+    }
+}
+
+const MACHINE: &str = "x-gent-machine";
+
 pub(super) async fn connect(
     relay: &Relay,
     url: &str,
     mut offer: bool,
     take_over: bool,
     revision: Option<u64>,
+    selected: Option<uuid::Uuid>,
 ) -> Result<(WebSocketStream<MaybeTlsStream<TcpStream>>, bool, bool)> {
     loop {
         // Each attempt generates a fresh upgrade key and uses the same trusted
@@ -51,6 +66,13 @@ pub(super) async fn connect(
             headers.insert(wire::HEADER, wire::OFFER.parse()?);
             if take_over {
                 headers.insert(wire::HANDOFF, "1".parse()?);
+                if revision.is_some() {
+                    // The id is unique to this handshake, including on a cloned disk.
+                    headers.insert(MACHINE, uuid::Uuid::new_v4().to_string().parse()?);
+                    if let Some(id) = selected {
+                        headers.insert("x-gent-replace", id.to_string().parse()?);
+                    }
+                }
             }
         }
         let limit = if offer {
@@ -75,6 +97,24 @@ pub(super) async fn connect(
                 if revision.is_some() && matches!(response.status().as_u16(), 404 | 405) =>
             {
                 return Err(anyhow::Error::msg(UpgradeRequired));
+            }
+            Err(Error::Http(response))
+                if offer
+                    && take_over
+                    && revision.is_some()
+                    && response.status().as_u16() == 423 =>
+            {
+                let other = response
+                    .headers()
+                    .get(MACHINE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|v| v.parse::<uuid::Uuid>().ok())
+                    .filter(|v| !v.is_nil())
+                    .context("invalid machine conflict")?;
+                return Err(anyhow::Error::msg(Conflict {
+                    other,
+                    selected_elsewhere: false,
+                }));
             }
             Err(Error::Http(response)) if offer && response.status().as_u16() == 409 => {
                 offer = false

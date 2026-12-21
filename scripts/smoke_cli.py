@@ -121,9 +121,13 @@ def main():
         no_color = run(["update", "check"], terminal=True, extra={"NO_COLOR": "1"})
         assert "\x1b[36m" not in no_color and "\x1b[1;36m" not in no_color
         assert "\x1b[2K" in no_color
+        desktop = cargo / ".gent-updates/target/shared/desktop-target/release"
+        desktop.mkdir(parents=True)
         with (cargo / ".gent-updates/update.lock").open("a+b") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert json.loads(run(["update", "status", "--json"]))["update_in_progress"]
+            busy = subprocess.run(base + ["clean"], capture_output=True, env=env, timeout=5)
+            assert busy.returncode and b"another Gent update" in busy.stderr and desktop.is_dir()
             master, slave = pty.openpty()
             waiter = subprocess.Popen(
                 base + ["update"],
@@ -153,7 +157,11 @@ def main():
                 os.close(master)
             fcntl.flock(lock, fcntl.LOCK_UN)
         assert (cargo / ".gent-updates/update.lock").exists()
-        assert not json.loads(run(["update", "status", "--json"]))["update_in_progress"]
+        assert json.loads(run(["--json", "clean"]))["retained_target_bytes"] == 0
+        assert not desktop.exists()
+        after = json.loads(run(["update", "status", "--json"]))
+        assert not after["update_in_progress"] and after["cache_max_bytes"] == 5_000_000_000
+        assert after["last_cache_cleanup"]["retained_target_bytes"] == 0
         print(
             "PASS readable output, JSON/verbose equivalence, progress, pipes, TERM=dumb, NO_COLOR, HTTPS/SSH discovery and cancellable update waiting"
         )

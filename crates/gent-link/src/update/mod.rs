@@ -87,6 +87,16 @@ async fn compare_release(home: &Path, version: build_info::Version) -> Result<Va
     )
 }
 
+pub(crate) fn clean() -> Result<Value> {
+    let installation =
+        Installation::discover()?.context("no managed Gent update cache for this executable")?;
+    retention::clear(&installation)
+}
+
+pub(crate) fn progress() -> Option<String> {
+    status::progress(&Installation::discover().ok()??, now()).ok()?
+}
+
 pub(crate) async fn execute(home: &Path, command: Command) -> Result<Value> {
     if matches!(command, Command::Enable | Command::Disable) {
         let enabled = matches!(command, Command::Enable);

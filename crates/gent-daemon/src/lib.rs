@@ -10,6 +10,7 @@ pub mod file_objects;
 pub mod file_transport;
 pub mod hosted;
 pub mod invitation_transport;
+pub mod machine;
 pub mod messages;
 pub mod pairing;
 mod receive;
@@ -138,8 +139,17 @@ pub async fn run_locked_until(
     lock: DaemonLock,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
+    run_borrowed_until(&lock, shutdown).await
+}
+
+/// The managed service retains its process lock across passive periods.
+pub async fn run_borrowed_until(
+    lock: &DaemonLock,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> Result<()> {
     tokio::pin!(shutdown);
     let home = lock.home();
+    ensure!(machine::paused(home)?.is_none(), "this machine is passive");
     let build_info = Arc::new(lock.build_info.clone());
     let store = store::Store::open(home)?;
 
@@ -150,6 +160,7 @@ pub async fn run_locked_until(
     let listener = UnixListener::bind(&socket)?;
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     store.arm_start_wakes()?;
+    let health = store.sync_health.clone();
     let schedule_wakeup = store.schedule_wakeup.clone();
     let file_checkin_wakeup = store.file_checkin_wakeup.clone();
     let store = Arc::new(Mutex::new(store));
@@ -182,6 +193,7 @@ pub async fn run_locked_until(
     loop {
         tokio::select! {
             _=&mut shutdown=>break,
+            _=health.machine_conflict.notified()=>break,
             _=maintenance.tick(), if maintenance_tasks.is_empty()=> {
                 let store = store.clone();
                 maintenance_tasks.spawn(access::run(store, "maintenance", |store| store.maintain()));

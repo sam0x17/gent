@@ -22,6 +22,7 @@ const COALESCE: Duration = Duration::from_millis(50);
 
 pub(super) struct Listener {
     pub(super) wss: wss::Wss,
+    pub(super) initial: Arc<Notify>,
     connected: Arc<AtomicBool>,
     task: JoinHandle<()>,
     stats_task: JoinHandle<()>,
@@ -50,6 +51,7 @@ impl Listener {
         let stats_task = tokio::spawn(wss.clone().stats_worker(store.clone()));
         let repair_task = tokio::spawn(wss.clone().repair_worker(store.clone(), health.clone()));
         let flag = connected.clone();
+        let initial = route.initial.clone();
         let task = tokio::spawn(async move {
             let mut delay = Duration::from_secs(1);
             let mut take_over = true;
@@ -59,6 +61,26 @@ impl Listener {
                 // request headers, which carry the transport credential.
                 let result =
                     listen(&relay, &wakeup, &health, &hints, &route, &store, take_over).await;
+                if let Some(conflict) = result
+                    .as_ref()
+                    .err()
+                    .and_then(|e| e.downcast_ref::<handshake::Conflict>())
+                {
+                    let other = conflict.other;
+                    let selected_elsewhere = conflict.selected_elsewhere;
+                    let saved = super::local(store.clone(), move |s| {
+                        let (_, home) = s.relay_settings().context("no local relay")?;
+                        crate::machine::pause(&home, other, selected_elsewhere)
+                    })
+                    .await;
+                    if saved.is_err() {
+                        eprintln!("Gent could not save the machine choice. Stopping networking.");
+                    }
+                    flag.store(false, Ordering::SeqCst);
+                    health.machine_conflict.notify_one();
+                    return;
+                }
+                route.initial.notify_one();
                 // A returning service client may be denied the data watch
                 // before it can receive "ready". Its ordered reads still work.
                 if relay.service()
@@ -96,6 +118,7 @@ impl Listener {
             }
         });
         Self {
+            initial,
             connected,
             task,
             stats_task,
@@ -197,8 +220,17 @@ async fn listen(
     let secure = scheme == "wss"
         || (crate::entitlements::FIXTURE_AUTHORITY && url.host_str() == Some("127.0.0.1"));
     let offered = secure && eligible.is_some();
+    let selection = if offered && take_over && relay.service() {
+        super::local(store.clone(), |s| match s.relay_settings() {
+            Some((_, home)) => crate::machine::take_selection(&home),
+            None => Ok(None),
+        })
+        .await?
+    } else {
+        None
+    };
     let (mut socket, negotiated, passive) =
-        handshake::connect(relay, url.as_str(), offered, take_over, revision).await?;
+        handshake::connect(relay, url.as_str(), offered, take_over, revision, selection).await?;
     let mut peer: Option<wss::Connection> = None;
     let mut ready = false;
     let mut verifying = false;
@@ -252,6 +284,9 @@ async fn listen(
             }
             frame = socket.next() => {
                 match frame.context("push channel closed")?? {
+                    Message::Text(text) if peer.is_some() && relay.service() && text == "gent-check-machine-v1" => {
+                        tokio::time::timeout(Duration::from_secs(3), socket.send(Message::text("gent-machine-present-v1"))).await??;
+                    }
                     Message::Text(text) if ready && text == "gent-pong-v1" => verifying = false,
                     Message::Binary(bytes) => {
                         let peer = peer.as_mut().context("unnegotiated peer frame")?;
@@ -272,6 +307,7 @@ async fn listen(
                                 hints.subscription_changed.notify_one();
                                 hints.reconnected();
                                 health.connected.store(true, Ordering::SeqCst);
+                                route.initial.notify_one();
                                 // Reconcile after subscription to close the race
                                 // with packets stored during the handshake.
                                 wakeup.notify_one();
@@ -294,6 +330,11 @@ async fn listen(
                             },
                             _ => anyhow::bail!("invalid push event"),
                         }
+                    }
+                    Message::Close(Some(reason)) if peer.is_some() && relay.service() && u16::from(reason.code) == 4002 => {
+                        let other = uuid::Uuid::parse_str(&reason.reason)?;
+                        ensure!(!other.is_nil(), "invalid active machine");
+                        return Err(anyhow::Error::msg(handshake::Conflict { other, selected_elsewhere: true }));
                     }
                     Message::Close(Some(reason)) if peer.is_some() && u16::from(reason.code) == wire::REPLACED => return Ok(()),
                     Message::Ping(_) => { tokio::time::timeout(Duration::from_secs(5), socket.flush()).await??; }

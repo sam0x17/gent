@@ -13,7 +13,7 @@ from mcp_client import Client
 
 gi.require_version("Gdk", "3.0")
 gi.require_version("GdkX11", "3.0")
-from gi.repository import Gdk, GdkX11
+from gi.repository import Gdk, GdkX11, GLib
 
 # The same native window can show a loading title until WebKit clears the
 # previous board. Both titles count as mapped for first-key and dismissal tests.
@@ -407,11 +407,22 @@ def foreground_editor():
 
 
 def panel_content(process, xid, heading):
-    close = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True),
-                     "tray close button")
-    document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
-    wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, root=document, exact=True),
-             "authored dashboard in the tray window")
+    def current_panel():
+        # A rapid reopen can replace the accessible tree between the button
+        # lookup and its parent lookup. Reacquire the pair within the deadline.
+        try:
+            close = find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True)
+            if close is None:
+                return None
+            document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+            if document is not None and find(pyatspi.ROLE_HEADING, heading, root=document, exact=True):
+                return close, document
+        except GLib.Error as error:
+            if error.domain != "atspi_error" or "Object does not exist" not in error.message:
+                raise
+        return None
+
+    close, document = wait_for(process, current_panel, "authored dashboard in the tray window")
     native = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), int(xid))
     return close, document, native
 

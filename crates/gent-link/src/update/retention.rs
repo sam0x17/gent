@@ -22,15 +22,7 @@ pub(super) async fn enforce(
     // Cancellation of the async caller must not release the install lock while
     // the filesystem worker is walking or removing a cache.
     let result = tokio::task::spawn_blocking(move || {
-        let _lock = lock;
-        let result = clean(&home, &installation.directory, built_revisions.as_ref());
-        let report = serde_json::json!({
-            "finished_at": super::now(),
-            "retained_target_bytes": result.as_ref().ok(),
-            "error": result.as_ref().err().map(ToString::to_string),
-        });
-        installation.write("cache-cleanup.json", &report)?;
-        result
+        clean_and_report(Some(&home), &installation, lock, built_revisions.as_ref())
     })
     .await;
     if let Err(error) = result
@@ -41,7 +33,32 @@ pub(super) async fn enforce(
     }
 }
 
-fn clean(home: &Path, directory: &Path, built_revisions: Option<&[String; 2]>) -> Result<u64> {
+pub(super) fn clear(installation: &Installation) -> Result<serde_json::Value> {
+    let retained = clean_and_report(None, installation, installation.lock()?, None)?;
+    Ok(serde_json::json!({"state":"cleaned","retained_target_bytes":retained}))
+}
+
+fn clean_and_report(
+    home: Option<&Path>,
+    installation: &Installation,
+    _lock: UpdateLock,
+    built_revisions: Option<&[String; 2]>,
+) -> Result<u64> {
+    let result = clean(home, &installation.directory, built_revisions);
+    let report = serde_json::json!({
+        "finished_at": super::now(),
+        "retained_target_bytes": result.as_ref().ok(),
+        "error": result.as_ref().err().map(ToString::to_string),
+    });
+    installation.write("cache-cleanup.json", &report)?;
+    result
+}
+
+fn clean(
+    home: Option<&Path>,
+    directory: &Path,
+    built_revisions: Option<&[String; 2]>,
+) -> Result<u64> {
     let mounts = Mounts::read(directory)?;
     let device = fs::symlink_metadata(directory)?.dev();
     let _lease = config::state_lock(directory, staging::CARGO_LEASE)
@@ -61,12 +78,12 @@ fn clean(home: &Path, directory: &Path, built_revisions: Option<&[String; 2]>) -
             stage_error = Some(error.context("could not clear abandoned update staging"));
         }
     }
-    let budget = if config::path(home).try_exists()? {
-        config::load(home)
+    let budget = match home {
+        None => 0,
+        Some(home) if config::path(home).try_exists()? => config::load(home)
             .context("cannot read the node-local update cache budget")?
-            .update_cache_bytes()?
-    } else {
-        config::DEFAULT_UPDATE_CACHE_BYTES
+            .update_cache_bytes()?,
+        Some(_) => config::DEFAULT_UPDATE_CACHE_BYTES,
     };
     let retained = prune(directory, &mounts, device, budget, built_revisions)?;
     stage_error.map_or(Ok(retained), Err)

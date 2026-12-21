@@ -12,9 +12,21 @@ Gent pauses a restored node's link if a signed receipt is ahead of its local dat
 
 Once both peers are running a version with link repair, they automatically establish fresh encrypted streams over the cluster relay. Gent retries the repair channel even when the relay is already sending notifications. Each healthy peer verifies the restored position against its own history, then republishes its chat registrations. A later migration repeats this process for the current streams. Existing node IDs and chat bindings carry over. Messages queued after the pause can travel on the new streams. Gent does not automatically resend earlier work with an uncertain outcome. Leave the daemons running and check recovery by sending a fresh message and receiving a reply in the original chat.
 
+Run `gent status` to see how many links are waiting for the relay, contacting peers, rebuilding or checking chat directories. The queue count in the recovery row covers only those peers. The Gent menu shows the same progress in a disabled row. After the first verified directory comparison the row clears, even if normal synchronization continues. Scripts can read `sync.recovery` from `gent --json status`. It is null when no recovery is active.
+
 Run `gent sync` to see which links are waiting for a repair channel, waiting for an authenticated response or rebuilding. `gent nodes` shows the encrypted link as `repairing` until replacement. `gent doctor` reports a warning even if relay contact is healthy. Keep the other peers online. No new invitation is needed.
 
 A backup can omit messages, acknowledgments and work completed after its capture. If `gent_message_status` reports `indeterminate` for an earlier send, check the outcome with the recipient before repeating the request. This procedure applies to a restored machine that still has its enrolled identity and valid cluster access. The commands below cover offline Gent backup archives.
+
+## Two machines with the same node identity
+
+When both copies run an updated Gent and the cluster relay can reach the active copy, Gent asks whether this machine should be the active network node. A stale connection or an old backup alone does not require a choice.
+
+- Type `yes` in full to activate this copy and put the other one in passive mode. If the active connection changed while you were deciding, Gent checks again.
+- Type `no` to keep this copy passive, including after a restart. It keeps its enrollment and local data.
+- To change your mind, run Gent in a terminal, open Gent Desktop or Settings, or choose **Re-establish this node as primary for [node name]** from the menu. Opening the dashboard panel alone skips the question. A script or MCP client cannot confirm for you.
+
+Detection requires live relay communication and support on both machines. If one copy is offline or runs an older Gent, stop it before using the other. A local-only cluster has no shared relay to detect duplicates.
 
 ## Commands
 

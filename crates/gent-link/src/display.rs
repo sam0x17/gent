@@ -2,6 +2,7 @@
 //! JSON callers retain the original response and its complete field set.
 mod agents;
 mod stats;
+pub(crate) use sync::recovery;
 mod sync;
 
 use anyhow::{Context, Result};
@@ -185,6 +186,9 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
                     "Relay messaging",
                     &crate::node::relay_messaging(report),
                 )?;
+            }
+            if let Some(progress) = recovery(&value.sync) {
+                row(&mut output, "Recovery", &progress)?;
             }
             sync::summary(&mut output, &value.sync)?;
             writeln!(

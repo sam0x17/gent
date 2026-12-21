@@ -32,6 +32,7 @@ mod charts;
 #[cfg(target_os = "linux")]
 mod linux;
 mod login;
+mod machine;
 mod model;
 #[cfg(target_os = "macos")]
 mod notification_app;
@@ -198,6 +199,12 @@ async fn run(home: &Path, background: bool) -> Result<()> {
 }
 
 async fn cluster_status(home: &Path, action: DaemonCommand) -> Result<serde_json::Value> {
+    if let Some(choice) = gent_daemon::machine::paused(home)? {
+        let mut snapshot = model::snapshot(&json!({"enrolled":true,"node":{"name":choice.name}}));
+        snapshot["state"] = "Passive".into();
+        snapshot["connection"] = "Open Settings to make this machine active.".into();
+        return Ok(snapshot);
+    }
     let mut status = service::execute(home, action).await?;
     let enrolled = config::path(home).try_exists()?;
     status["enrolled"] = enrolled.into();
@@ -286,6 +293,7 @@ async fn forward_activations(
     loop {
         let size = socket.recv(&mut activation).await?;
         let frame: &[u8] = match &activation[..size] {
+            b"machine" => b"{\"show\":true,\"machine\":true}\n",
             b"show" => b"{\"show\":true}\n",
             b"quit" => b"{\"quit\":true}\n",
             _ => continue,
@@ -318,6 +326,9 @@ async fn serve_presenter(
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
     let mut trigger_jobs = tokio::task::JoinSet::new();
+    let mut update_timer = tokio::time::interval(std::time::Duration::from_secs(3));
+    update_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut last_update = None;
     let mut relay_status_jobs = tokio::task::JoinSet::new();
     loop {
         #[cfg(target_os = "macos")]
@@ -334,6 +345,12 @@ async fn serve_presenter(
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
             Some(result) = trigger_jobs.join_next() => result?,
+            _ = update_timer.tick() => {
+                let progress = crate::update::progress();
+                if progress == last_update { continue; }
+                last_update = progress;
+                json!({"update_progress":last_update})
+            },
             Some(result) = relay_status_jobs.join_next() => result?,
             Some(result) = about_jobs.join_next() => {
                 let (cache, page) = result?;
@@ -367,7 +384,9 @@ async fn serve_presenter(
                         }
                         continue;
                     }
-                    if let Ok(request) = serde_json::from_str::<triggers::Request>(&line) {
+                    if let Ok(request) = serde_json::from_str::<machine::Request>(&line) {
+                        request.respond(home)
+                    } else if let Ok(request) = serde_json::from_str::<triggers::Request>(&line) {
                         if trigger_jobs.is_empty() {
                             let home = home.to_owned();
                             trigger_jobs.spawn(async move { request.respond(&home).await });

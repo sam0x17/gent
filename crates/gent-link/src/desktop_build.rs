@@ -99,7 +99,23 @@ pub fn build(source: &Path, work: &Path, target: &str, revision: &str) -> io::Re
             Err(e) => return Err(e),
         }
     };
-    let target_dir = work.join("target");
+    // The updater (including the previous release) puts OUT_DIR inside
+    // this managed tree. Keep nested Cargo's lock separate and its dependencies
+    // outside the Gent workspace artifacts invalidated before each update.
+    let target_dir = match env::var_os("CARGO_BUILD_BUILD_DIR").map(PathBuf::from) {
+        Some(root) if root.ends_with(".gent-updates/target/shared") && work.starts_with(&root) => {
+            let path = root.join("desktop-target");
+            match fs::create_dir(&path) {
+                Ok(()) => {}
+                Err(e)
+                    if e.kind() == io::ErrorKind::AlreadyExists
+                        && fs::symlink_metadata(&path)?.is_dir() => {}
+                Err(e) => return Err(e),
+            }
+            path
+        }
+        _ => work.join("target"),
+    };
     // Login items may start without the user's Cargo bin directory on PATH.
     let cargo = env::var_os("CARGO").map(PathBuf::from).unwrap_or_else(|| {
         let cargo_home = env::var_os("CARGO_HOME").map(PathBuf::from);
@@ -115,6 +131,7 @@ pub fn build(source: &Path, work: &Path, target: &str, revision: &str) -> io::Re
         .current_dir(&staged)
         // Cargo locks intermediates separately from --target-dir. The updater
         // already holds its own build directory lock while running this script.
+        .env("CARGO_TARGET_DIR", &target_dir)
         .env("CARGO_BUILD_BUILD_DIR", &target_dir)
         .env("GENT_DESKTOP_BUILD_REVISION", revision)
         .args([

@@ -54,13 +54,56 @@ fn present(app: &AppHandle, tab: Option<&str>) {
     }
 }
 
+struct ProgressMenu {
+    menu: Menu<tauri::Wry>,
+    update: MenuItem<tauri::Wry>,
+    recovery: MenuItem<tauri::Wry>,
+}
+
+impl ProgressMenu {
+    fn show(&self, update: bool, label: Option<&str>) -> tauri::Result<()> {
+        let item = if update { &self.update } else { &self.recovery };
+        let visible = self.menu.get(item.id()).is_some();
+        if let Some(label) = label {
+            item.set_text(label)?;
+            if !visible {
+                let index = if !update && self.menu.get(self.update.id()).is_some() {
+                    2
+                } else {
+                    1
+                };
+                self.menu.insert(item, index)?;
+            }
+        } else if visible {
+            self.menu.remove(item)?;
+        }
+        #[cfg(target_os = "linux")]
+        linux_tray::set_progress(update, label);
+        Ok(())
+    }
+}
+
+struct PrimaryItem(MenuItem<tauri::Wry>);
+
 fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     let status = MenuItem::with_id(app, "state", "Checking daemon…", false, None::<&str>)?;
+    let update = MenuItem::with_id(app, "update-progress", "Update", false, None::<&str>)?;
+    let recovery = MenuItem::with_id(app, "recovery-progress", "Recovery", false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open Gent Desktop", true, None::<&str>)?;
     let settings = MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?;
+    let primary = MenuItem::with_id(
+        app,
+        "primary",
+        "Re-establish this node as primary",
+        false,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit Gent Desktop", true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&status, &separator, &open, &settings, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[&status, &separator, &open, &settings, &primary, &quit],
+    )?;
     #[cfg(target_os = "macos")]
     {
         let tray = tauri::tray::TrayIconBuilder::new()
@@ -73,21 +116,38 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
         macos::install_tray(app, &tray)?;
     }
     #[cfg(target_os = "linux")]
-    linux_tray::install(app, &menu)?;
+    {
+        // Linux copies the two slots into its native and D-Bus menus at startup.
+        menu.insert(&update, 1)?;
+        menu.insert(&recovery, 2)?;
+        linux_tray::install(app, &menu)?;
+        menu.remove(&update)?;
+        menu.remove(&recovery)?;
+    }
+    app.manage(ProgressMenu {
+        menu,
+        update,
+        recovery,
+    });
     app.manage(status);
+    app.manage(PrimaryItem(primary));
     Ok(())
 }
 
 fn menu_action(app: &AppHandle, id: &str) {
     match id {
         "open" => present(app, None),
-        "settings" => present(app, Some("settings")),
+        "settings" | "primary" => present(app, Some("settings")),
         "quit" => app.exit(0),
         _ => {}
     }
 }
 
 fn receive(app: &AppHandle, mut value: Value) {
+    if let Some(progress) = value.get("update_progress") {
+        let _ = app.state::<ProgressMenu>().show(true, progress.as_str());
+        return;
+    }
     if let Some(sizes) = value.get_mut("tray_sizes") {
         tray_sizes::restore(sizes.take());
         if let Some(dock) = value.get_mut("tray_dock") {
@@ -115,7 +175,7 @@ fn receive(app: &AppHandle, mut value: Value) {
     if value["quit"] == true {
         app.exit(0);
     } else if value["show"] == true {
-        present(app, None);
+        present(app, (value["machine"] == true).then_some("settings"));
     } else if value["page"] == "tray_dashboard" {
         popup::receive(app, value);
     } else if let Some(window) = app.get_webview_window(shell::MAIN) {
@@ -125,6 +185,19 @@ fn receive(app: &AppHandle, mut value: Value) {
             return;
         }
         if let Some(status) = value["state"].as_str() {
+            let _ = app
+                .state::<ProgressMenu>()
+                .show(false, value["recovery"].as_str());
+            let primary = app.state::<PrimaryItem>();
+            let label = value["node"].as_str().map_or_else(
+                || "Re-establish this node as primary".into(),
+                |name| format!("Re-establish this node as primary for {name}"),
+            );
+            let enabled = status == "Passive";
+            let _ = primary.0.set_text(&label);
+            let _ = primary.0.set_enabled(enabled);
+            #[cfg(target_os = "linux")]
+            linux_tray::set_primary(&label, enabled);
             let item = app.state::<MenuItem<tauri::Wry>>();
             let text = format!("Daemon {}", status.to_lowercase());
             let _ = item.set_text(&text);

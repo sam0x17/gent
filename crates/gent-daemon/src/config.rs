@@ -40,7 +40,7 @@ struct UpdateCache {
     max_bytes: u64,
 }
 
-pub const DEFAULT_UPDATE_CACHE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const DEFAULT_UPDATE_CACHE_BYTES: u64 = 5_000_000_000;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct NodeConfig {

@@ -13,6 +13,28 @@ static GdkPixbuf *icon;
 static gint anchor_x, anchor_y;
 static GtkWidget *wayland_window, *wayland_bar;
 static GtkWidget *wayland_status;
+static GtkWidget *primary_item, *wayland_primary;
+static DbusmenuMenuitem *primary_export;
+struct progress_slot {
+    GtkWidget *item, *alternate;
+    DbusmenuMenuitem *remote;
+};
+static struct progress_slot update_slot, recovery_slot;
+
+void gent_tray_progress(bool update, const char *label) {
+    struct progress_slot *slot = update ? &update_slot : &recovery_slot;
+    bool visible = *label != 0;
+    GtkWidget *items[] = {slot->item, slot->alternate};
+    for (unsigned i = 0; i < G_N_ELEMENTS(items); ++i) {
+        if (!items[i]) continue;
+        gtk_widget_set_no_show_all(items[i], TRUE);
+        gtk_menu_item_set_label(GTK_MENU_ITEM(items[i]), label);
+        gtk_widget_set_visible(items[i], visible);
+    }
+    dbusmenu_menuitem_property_set(slot->remote, DBUSMENU_MENUITEM_PROP_LABEL, label);
+    dbusmenu_menuitem_property_set_bool(slot->remote, DBUSMENU_MENUITEM_PROP_VISIBLE, visible);
+}
+
 
 gboolean gent_tray_wayland(void) {
     return g_str_has_prefix(G_OBJECT_TYPE_NAME(gdk_display_get_default()), "GdkWayland");
@@ -184,7 +206,7 @@ static void forget_id(gpointer id, GClosure *closure G_GNUC_UNUSED) {
 static GtkWidget *append_item(GtkWidget *shell, const char *id, const char *label, bool enabled) {
     GtkWidget *item = label ? gtk_menu_item_new_with_label(label) : gtk_separator_menu_item_new();
     gtk_widget_set_sensitive(item, enabled);
-    if (id && enabled)
+    if (id && (enabled || g_strcmp0(id, "primary") == 0))
         g_signal_connect_data(item, "activate", G_CALLBACK(selected), g_strdup(id),
                               forget_id, 0);
     gtk_menu_shell_append(GTK_MENU_SHELL(shell), item);
@@ -199,17 +221,40 @@ void gent_tray_item(const char *id, const char *label, bool enabled) {
     if (label) {
         dbusmenu_menuitem_property_set(remote, DBUSMENU_MENUITEM_PROP_LABEL, label);
         dbusmenu_menuitem_property_set_bool(remote, DBUSMENU_MENUITEM_PROP_ENABLED, enabled);
-        if (enabled)
+        if (enabled || g_strcmp0(id, "primary") == 0)
             g_signal_connect_data(remote, DBUSMENU_MENUITEM_SIGNAL_ITEM_ACTIVATED,
                 G_CALLBACK(exported_selected), g_strdup(id), forget_id, 0);
     } else dbusmenu_menuitem_property_set(remote, DBUSMENU_MENUITEM_PROP_TYPE, "separator");
     dbusmenu_menuitem_child_append(root, remote);
+    if (g_strcmp0(id, "primary") == 0) {
+        primary_item = item;
+        primary_export = remote;
+        wayland_primary = alternate;
+    }
+    bool update = g_strcmp0(id, "update-progress") == 0;
+    if (update || g_strcmp0(id, "recovery-progress") == 0) {
+        struct progress_slot *slot = update ? &update_slot : &recovery_slot;
+        *slot = (struct progress_slot){item, alternate, remote};
+        gent_tray_progress(update, "");
+    }
     if (g_strcmp0(id, "state") == 0) {
         status_item = item;
         status_export = remote;
         wayland_status = alternate;
     }
     g_object_unref(remote); // The root retains its children.
+}
+
+void gent_tray_primary(const char *label, bool enabled) {
+    if (!primary_item) return;
+    gtk_menu_item_set_label(GTK_MENU_ITEM(primary_item), label);
+    gtk_widget_set_sensitive(primary_item, enabled);
+    if (wayland_primary) {
+        gtk_menu_item_set_label(GTK_MENU_ITEM(wayland_primary), label);
+        gtk_widget_set_sensitive(wayland_primary, enabled);
+    }
+    dbusmenu_menuitem_property_set(primary_export, DBUSMENU_MENUITEM_PROP_LABEL, label);
+    dbusmenu_menuitem_property_set_bool(primary_export, DBUSMENU_MENUITEM_PROP_ENABLED, enabled);
 }
 
 void gent_tray_status(const char *label) {

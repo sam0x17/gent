@@ -31,10 +31,11 @@ use std::{
 fn main() {
     let work = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("desktop-build");
     let target = env::var("TARGET").unwrap();
-    let binary = desktop_build::build(Path::new("../desktop"), &work, &target, "fixture").unwrap();
+    let revision = env::var("FIXTURE_REVISION").unwrap_or_else(|_| "fixture".into());
+    let binary = desktop_build::build(Path::new("../desktop"), &work, &target, &revision).unwrap();
     let probe = Command::new(binary).output().unwrap();
     assert!(probe.status.success());
-    assert_eq!(probe.stdout, b"fixture\n");
+    assert_eq!(probe.stdout, format!("{revision}\n").as_bytes());
 }
 RS
 
@@ -52,3 +53,15 @@ unset CARGO_BUILD_BUILD_DIR
 mkdir .cargo
 printf '[build]\nbuild-dir = "configured-cache"\n' > .cargo/config.toml
 CARGO_TARGET_DIR="$work/configured-cache" install_outer
+
+# The desktop target survives replacement of the entire outer OUT_DIR.
+shared="$work/.gent-updates/target/shared"
+for revision in first second; do
+    rm -rf -- "$shared/release"
+    FIXTURE_REVISION="$revision" CARGO_TARGET_DIR="$shared" CARGO_BUILD_BUILD_DIR="$shared" install_outer
+    test -d "$shared/desktop-target/release"
+    if [[ "$revision" == first ]]; then
+        touch "$shared/desktop-target/release/retained"
+    fi
+    test -f "$shared/desktop-target/release/retained"
+done

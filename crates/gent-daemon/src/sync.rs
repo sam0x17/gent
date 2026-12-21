@@ -422,29 +422,9 @@ pub fn start(store: SharedStore) -> Result<Option<JoinHandle<()>>> {
         .map_err(|_| anyhow::anyhow!("store lock poisoned"))?
         .transport_relay = Some(relay.clone());
     Ok(Some(tokio::spawn(async move {
-        let direct = match direct::Direct::start(store.clone(), health.clone()).await {
-            Ok(direct) => direct,
-            Err(_) => {
-                eprintln!("Gent direct transport unavailable; encrypted relay remains active");
-                None
-            }
-        };
-        let mut management = tokio::task::JoinSet::new();
-        if let Some(direct) = direct.clone() {
-            let shared = store.clone();
-            let worker = direct.clone();
-            let transfers = shared.clone();
-            management.spawn(async move { worker.file_transfer_worker(transfers).await });
-            let rename_wakeup = shared
-                .lock()
-                .expect("store lock poisoned")
-                .rename_wakeup
-                .clone();
-            management.spawn(async move { direct.rename_worker(shared, rename_wakeup).await });
-        }
         loop {
             let next = tokio::select! {
-                () = run(store.clone(), relay.clone(), wakeup.clone(), direct.clone(), health.clone()) => return,
+                () = run(store.clone(), relay.clone(), wakeup.clone(), health.clone()) => return,
                 next = route.changed(&relay.origin) => next,
             };
             relay = Relay::connected(relay.client, next, relay.authorization, relay.cluster);
@@ -453,13 +433,7 @@ pub fn start(store: SharedStore) -> Result<Option<JoinHandle<()>>> {
     })))
 }
 
-async fn run(
-    store: SharedStore,
-    relay: Relay,
-    wakeup: Arc<Notify>,
-    direct: Option<Arc<direct::Direct>>,
-    health: Arc<health::Health>,
-) {
+async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<health::Health>) {
     health.set_exchange(relay.exchange.clone());
     let files = files::Scheduler::new(crate::file_transport::FileRelay::from_relay(relay.clone()));
     let hints = Arc::new(schedule::Hints::default());
@@ -471,6 +445,31 @@ async fn run(
         hints.clone(),
         health.clone(),
     );
+    // Let the relay check for a responsive copy before opening other
+    // transports. A connection failure still permits offline/direct operation.
+    if relay.service() {
+        push.initial.notified().await;
+    }
+    let direct = match direct::Direct::start(store.clone(), health.clone()).await {
+        Ok(direct) => direct,
+        Err(_) => {
+            eprintln!("Gent direct transport unavailable; encrypted relay remains active");
+            None
+        }
+    };
+    let mut management = tokio::task::JoinSet::new();
+    if let Some(direct) = direct.clone() {
+        let shared = store.clone();
+        let worker = direct.clone();
+        let transfers = shared.clone();
+        management.spawn(async move { worker.file_transfer_worker(transfers).await });
+        let rename_wakeup = shared
+            .lock()
+            .expect("store lock poisoned")
+            .rename_wakeup
+            .clone();
+        management.spawn(async move { direct.rename_worker(shared, rename_wakeup).await });
+    }
     let peers = transfer::Peers {
         direct: direct.clone(),
         wss: push.wss.clone(),

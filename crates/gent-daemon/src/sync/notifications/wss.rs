@@ -103,6 +103,7 @@ impl Route {
 pub(in crate::sync) struct Wss {
     channel: Arc<Mutex<Option<Arc<Route>>>>,
     pub(super) metrics: Arc<Metrics>,
+    pub(super) initial: Arc<tokio::sync::Notify>,
     repair: Arc<tokio::sync::Notify>,
     stats: Arc<crate::sync::health::StatsWatch>,
 }

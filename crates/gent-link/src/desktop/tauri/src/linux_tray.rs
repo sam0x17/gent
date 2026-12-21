@@ -29,6 +29,8 @@ unsafe extern "C" {
     fn gent_tray_item(id: *const c_char, label: *const c_char, enabled: bool);
     fn gent_tray_start();
     fn gent_tray_status(label: *const c_char);
+    fn gent_tray_progress(update: bool, label: *const c_char);
+    fn gent_tray_primary(label: *const c_char, enabled: bool);
     fn gent_tray_open_menu();
     fn gent_tray_present(webview: *mut c_void, covered: bool);
     fn gent_tray_uncover(webview: *mut c_void);
@@ -97,6 +99,18 @@ pub(super) fn install(app: &App, menu: &Menu<Wry>) -> tauri::Result<()> {
     }
     unsafe { gent_tray_start() };
     Ok(())
+}
+
+pub(super) fn set_progress(update: bool, label: Option<&str>) {
+    if let Ok(label) = CString::new(label.unwrap_or_default()) {
+        unsafe { gent_tray_progress(update, label.as_ptr()) };
+    }
+}
+
+pub(super) fn set_primary(label: &str, enabled: bool) {
+    if let Ok(label) = CString::new(label) {
+        unsafe { gent_tray_primary(label.as_ptr(), enabled) };
+    }
 }
 
 pub(super) fn set_status(label: &str) {
