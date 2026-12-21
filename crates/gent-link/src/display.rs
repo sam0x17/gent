@@ -56,6 +56,8 @@ struct NodeStatus {
     suspended: Option<bool>,
     messaging_enabled: Option<bool>,
     data_link: bool,
+    #[serde(default)]
+    repairing: bool,
     can_configure: bool,
     #[serde(default)]
     is_owner: Option<bool>,
@@ -234,6 +236,8 @@ pub(crate) fn render(view: View, value: &Value) -> Result<String> {
                             .into(),
                         if node.status == "local" {
                             "local"
+                        } else if node.repairing {
+                            "repairing"
                         } else if node.data_link {
                             "paired"
                         } else {

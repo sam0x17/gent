@@ -60,6 +60,21 @@ pub(super) fn summary(output: &mut String, value: &Value) -> std::fmt::Result {
 pub(super) fn render(output: &mut String, value: &Value) -> std::fmt::Result {
     header(output, "Sync")?;
     row(output, "Status", state(value))?;
+    if let Some(repairs) = value["link_repairs"].as_array().filter(|r| !r.is_empty()) {
+        row(output, "Repairing links", &repairs.len().to_string())?;
+        for repair in repairs {
+            let stage = match repair["state"].as_str() {
+                Some("waiting_for_channel") => "waiting for relay repair channel",
+                Some("rebuilding") => "building fresh encrypted streams",
+                _ => "waiting for authenticated peer response",
+            };
+            row(
+                output,
+                &visible(repair["carrier_name"].as_str().unwrap_or("?")),
+                stage,
+            )?;
+        }
+    }
     for (label, field) in [
         ("Records to send", "records_waiting_to_send"),
         ("Transferring streams", "transferring_streams"),
@@ -179,6 +194,34 @@ mod tests {
                         | ("sync", Some(crate::Command::Sync { .. }))
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn restored_links_show_recovery_stages() {
+        let nodes = json!([{"id":"node-a","name":"a","data_link":true,"repairing":true,
+                            "status":"degraded","can_configure":true}]);
+        assert!(
+            super::super::render(View::Nodes, &nodes)
+                .unwrap()
+                .contains("repairing")
+        );
+        let mut text = String::new();
+        render(
+            &mut text,
+            &json!({"link_repairs":[
+            {"carrier_name":"a","state":"waiting_for_channel"},
+            {"carrier_name":"b","state":"negotiating"},
+            {"carrier_name":"c","state":"rebuilding"}]}),
+        )
+        .unwrap();
+        for expected in [
+            "Repairing links",
+            "relay repair channel",
+            "authenticated peer response",
+            "fresh encrypted streams",
+        ] {
+            assert!(text.contains(expected));
         }
     }
 

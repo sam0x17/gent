@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -29,6 +29,11 @@ const _: () = assert!(session::VERSION == 2);
 
 #[derive(Default)]
 pub(in crate::sync) struct Metrics {
+    repair_channel: AtomicBool,
+    repair_requests: AtomicU64,
+    repair_timeouts: AtomicU64,
+    repair_verified: AtomicU64,
+    repair_errors: AtomicU64,
     sent_bytes: AtomicU64,
     received_bytes: AtomicU64,
     stats_sent_frames: AtomicU64,
@@ -41,6 +46,11 @@ pub(in crate::sync) struct Metrics {
 impl Metrics {
     pub(in crate::sync) fn snapshot(&self) -> serde_json::Value {
         serde_json::json!({
+            "repair_channel": self.repair_channel.load(Ordering::Relaxed),
+            "repair_requests": self.repair_requests.load(Ordering::Relaxed),
+            "repair_timeouts": self.repair_timeouts.load(Ordering::Relaxed),
+            "repair_verified": self.repair_verified.load(Ordering::Relaxed),
+            "repair_errors": self.repair_errors.load(Ordering::Relaxed),
             "sent_frame_bytes": self.sent_bytes.load(Ordering::Relaxed),
             "received_frame_bytes": self.received_bytes.load(Ordering::Relaxed),
             "stats_sent_frames": self.stats_sent_frames.load(Ordering::Relaxed),
@@ -289,6 +299,7 @@ impl Connection {
             stats,
             failed: Mutex::default(),
         }));
+        route.metrics.repair_channel.store(true, Ordering::Relaxed);
         route.repair.notify_one();
         if peer_data {
             route.stats.routes.send_modify(|n| *n += 1);
@@ -489,6 +500,10 @@ impl Connection {
 
 impl Drop for Connection {
     fn drop(&mut self) {
+        self.route
+            .metrics
+            .repair_channel
+            .store(false, Ordering::Relaxed);
         self.route
             .channel
             .lock()

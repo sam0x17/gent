@@ -148,6 +148,9 @@ impl Store {
             params![peer,key,outgoing,incoming,local_writer,local_head,local_digest,receipt.encode()?,timestamp,group,writer,writer_key],
         )?;
         if changed != 0 {
+            // A restored database can contain the previous pair's backoff.
+            // Only a newly authenticated incident may reset it.
+            tx.execute("DELETE FROM link_repair_schedule WHERE peer=?1", [peer])?;
             tx.execute("DELETE FROM link_repair_probes WHERE peer=?1", [peer])?;
             network::restore::fence(tx, &state, me, peer, &outgoing, &incoming, true)?;
         }

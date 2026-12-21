@@ -15,6 +15,9 @@ use std::time::Duration;
 use tokio::{sync::Notify, task::JoinHandle, time::Instant};
 use tokio_tungstenite::tungstenite::Message;
 
+// A healthy notification subscription can outlive a failed peer upgrade or
+// an unavailable entitlement at startup. Recheck only on secure hint-only watches.
+const REOFFER_AFTER: Duration = Duration::from_secs(30);
 const COALESCE: Duration = Duration::from_millis(50);
 
 pub(super) struct Listener {
@@ -45,7 +48,7 @@ impl Listener {
         health.set_wss(wss.metrics.clone());
         let route = wss.clone();
         let stats_task = tokio::spawn(wss.clone().stats_worker(store.clone()));
-        let repair_task = tokio::spawn(wss.clone().repair_worker(store.clone()));
+        let repair_task = tokio::spawn(wss.clone().repair_worker(store.clone(), health.clone()));
         let flag = connected.clone();
         let task = tokio::spawn(async move {
             let mut delay = Duration::from_secs(1);
@@ -105,7 +108,19 @@ impl Listener {
     }
 }
 
+#[derive(Debug)]
+struct Reoffer;
+
+impl std::fmt::Display for Reoffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("retry peer watch negotiation")
+    }
+}
+
 fn safe_reason(error: &anyhow::Error) -> &'static str {
+    if error.is::<Reoffer>() {
+        return "retry_peer_watch";
+    }
     if error.is::<handshake::UpgradeRequired>() {
         return "relay_upgrade_required";
     }
@@ -141,6 +156,21 @@ async fn admitted_frame(store: &SharedStore, bytes: &[u8]) -> Result<bool> {
     )
 }
 
+// Some(false) permits repair, but keeps ordinary traffic on mailboxes.
+async fn peer_settings(store: &SharedStore, service: bool) -> Option<bool> {
+    super::local(store.clone(), move |s| {
+        s.require_node_delivery()?;
+        let direct = matches!(
+            s.configured_transport()?.direct,
+            crate::config::Direct::Auto
+        );
+        Ok((service || direct).then_some(direct))
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 async fn listen(
     relay: &Relay,
     wakeup: &Notify,
@@ -160,26 +190,20 @@ async fn listen(
     let scheme = if url.scheme() == "https" { "wss" } else { "ws" };
     url.set_scheme(scheme)
         .map_err(|_| anyhow::anyhow!("invalid push origin"))?;
-    let settings = super::local(store.clone(), |s| {
-        s.require_node_delivery()?;
-        s.configured_transport()
-    })
-    .await
-    .ok();
-    let peer_data = settings
-        .as_ref()
-        .is_some_and(|s| matches!(s.direct, crate::config::Direct::Auto));
+    let eligible = peer_settings(store, relay.service()).await;
+    let peer_data = eligible == Some(true);
     // Mailbox-only peers can repair a rolled-back pair over the cloud watch.
     // Their application traffic continues through the ordered mailboxes.
     let secure = scheme == "wss"
         || (crate::entitlements::FIXTURE_AUTHORITY && url.host_str() == Some("127.0.0.1"));
-    let offered = secure && (peer_data || (settings.is_some() && relay.service()));
+    let offered = secure && eligible.is_some();
     let (mut socket, negotiated, passive) =
         handshake::connect(relay, url.as_str(), offered, take_over, revision).await?;
     let mut peer: Option<wss::Connection> = None;
     let mut ready = false;
     let mut verifying = false;
     let mut deadline = Instant::now() + Duration::from_secs(5);
+    let mut recheck = Instant::now() + REOFFER_AFTER;
     let mut dirty = false;
     let mut next_signal = Instant::now();
     let mut version = 1;
@@ -200,6 +224,17 @@ async fn listen(
                     let text = serde_json::to_string(&value)?;
                     tokio::time::timeout(Duration::from_secs(5), socket.send(Message::Text(text.into()))).await??;
                     subscription = Some(value);
+                }
+            }
+            _ = tokio::time::sleep_until(recheck), if ready && secure && peer.is_none() => {
+                recheck = Instant::now() + REOFFER_AFTER;
+                // Retry a declined offer only for actual repair work. If delivery
+                // became available since startup, we must also be able to answer
+                // a restored peer. Never take a route back after displacement.
+                if (!offered || super::local(store.clone(), |s| s.has_data_link_rollback()).await?)
+                    && peer_settings(store, relay.service()).await.is_some()
+                {
+                    return Err(anyhow::Error::msg(Reoffer));
                 }
             }
             _ = health.verify_watch.notified(), if ready && !verifying => {

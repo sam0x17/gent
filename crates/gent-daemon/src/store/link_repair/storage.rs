@@ -284,14 +284,19 @@ fn due_peers_progress_while_an_older_peer_is_offline() -> Result<()> {
         CREATE TABLE streams(group_id,head,head_hash);
         CREATE TABLE stream_confirmed(group_id,sequence,digest);
         CREATE TABLE current_data_link_incidents(peer TEXT PRIMARY KEY);
-        INSERT INTO current_data_link_incidents VALUES('a'),('b');",
+        INSERT INTO current_data_link_incidents VALUES('a'),('b'),('c'),('d');",
     )?;
     schema(&db)?;
-    for at in [100, 102] {
-        assert_eq!(reserve_due(&db, at)?.as_deref(), Some("a"));
-        assert_eq!(reserve_due(&db, at)?.as_deref(), Some("b"));
-        assert_eq!(reserve_due(&db, at)?, None);
+    // Three retired pairs left retry rows in the backup. The fourth peer
+    // has never needed a repair. Each gets a turn before any repeated try.
+    db.execute_batch("INSERT INTO link_repair_schedule VALUES('a',10,2),('b',11,3),('c',12,5);")?;
+    for expected in ["d", "a", "b", "c"] {
+        assert_eq!(reserve_due(&db, 100)?.as_deref(), Some(expected));
     }
+    assert_eq!(reserve_due(&db, 101)?, None);
+    assert_eq!(reserve_due(&db, 102)?.as_deref(), Some("d"));
     assert_eq!(reserve_due(&db, 104)?, None);
+    assert_eq!(reserve_due(&db, 108)?.as_deref(), Some("d"));
+    assert_eq!(reserve_due(&db, 108)?.as_deref(), Some("a"));
     Ok(())
 }

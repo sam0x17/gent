@@ -419,6 +419,21 @@ fn inspect_daemon(report: &mut Report, value: Option<Value>, cfg: &config::Confi
     report.add("config_projection", if v["config_saved"] == true {Status::Pass} else {Status::Warn},
         if v["config_saved"] == true {"No committed configuration is waiting for a file write."} else {"Signed configuration is committed but its TOML projection is pending."}, json!({}),
         (v["config_saved"] != true).then_some(("Check free space and node directory permissions; normal daemon maintenance retries the write.", &[][..])));
+    if let Some(repairs) = v["sync"]["link_repairs"]
+        .as_array()
+        .filter(|r| !r.is_empty())
+    {
+        report.add(
+            "link_repair",
+            Status::Warn,
+            "Encrypted links are paused for automatic recovery.",
+            json!({"links": repairs.len()}),
+            Some((
+                "Leave both nodes online and check link repair progress.",
+                &["sync"],
+            )),
+        );
+    }
     if v["relay"]["configured"] != true {
         report.add(
             "relay",

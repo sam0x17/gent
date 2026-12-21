@@ -129,6 +129,17 @@ fn classification_uses_scope_freshness_and_whitelisted_evidence() {
             .contains("PRIVATE-SENTINEL")
     );
     report.checks.clear();
+    value["relay"]["health"]["retrying_streams"] = json!(0);
+    value["sync"]["link_repairs"] = json!([{"carrier_name":"PRIVATE-SENTINEL"}]);
+    inspect_daemon(&mut report, Some(value.clone()), &cfg);
+    assert_eq!(check(&report, "relay").status, Status::Pass);
+    assert_eq!(check(&report, "link_repair").status, Status::Warn);
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("PRIVATE-SENTINEL")
+    );
+    report.checks.clear();
     value["cluster_id"] = json!("wrong");
     inspect_daemon(&mut report, Some(value), &cfg);
     assert_eq!(report.checks.len(), 1);

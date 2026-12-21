@@ -380,7 +380,12 @@ impl StoreSession<'_> {
         };
         let links = self
             .db
-            .prepare("SELECT peer,peer_key,incoming,outgoing FROM network_links")?
+            .prepare(
+                "SELECT l.peer,l.peer_key,l.incoming,l.outgoing,
+                        i.peer IS NOT NULL OR m.peer IS NOT NULL FROM network_links l
+                      LEFT JOIN current_data_link_incidents i ON i.peer=l.peer
+                      LEFT JOIN pending_mesh_repairs m ON m.peer=l.peer",
+            )?
             .query_map([], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
@@ -388,6 +393,7 @@ impl StoreSession<'_> {
                         r.get::<_, PublicKey>(1)?,
                         r.get::<_, Vec<u8>>(2)?,
                         r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, bool>(4)?,
                     ),
                 ))
             })?
@@ -404,10 +410,13 @@ impl StoreSession<'_> {
         for (id, member) in &self.state.state().nodes {
             let host = self.state.transport_host(id)?;
             let host_key = self.state.state().nodes[host].signing_key;
-            let link = links.get(host).filter(|(key, _, _)| *key == host_key);
+            let link = links.get(host).filter(|(key, ..)| *key == host_key);
             let paired = link.is_some();
-            let transport =
-                health.peer_transport(host, link.map(|(_, rx, tx)| (rx.as_slice(), tx.as_slice())));
+            let repairing = link.is_some_and(|(_, _, _, pending)| *pending);
+            let transport = health.peer_transport(
+                host,
+                link.map(|(_, rx, tx, _)| (rx.as_slice(), tx.as_slice())),
+            );
             let saved = evidence(self.db, host)?.filter(|saved| saved.key == host_key);
             let verified = saved.as_ref().and_then(|saved| saved.verified_at);
             let issued = saved.as_ref().and_then(|saved| saved.issued_at);
@@ -428,6 +437,8 @@ impl StoreSession<'_> {
                 ("degraded", "local_node_not_enrolled")
             } else if self.config.relay.is_none() {
                 ("degraded", "relay_not_configured")
+            } else if repairing {
+                ("degraded", "link_repair")
             } else if recent && !timed_out && failed.is_none() {
                 ("connected", "recent_encrypted_round_trip")
             } else if recent {
@@ -448,7 +459,7 @@ impl StoreSession<'_> {
                 "transport_revision":member.transport_interval(),"signing_key":member.signing_key,
                 "is_owner":owner.as_ref().map(|owner| owner == id),
                 "wire_version":if host==self.identity.node.id() {crate::messages::wire::CURRENT_CAPABILITY} else {self.wire_version(host)?},
-                "data_link":paired,"status":status,"revision":self.state.checkpoint().revision,
+                "data_link":paired,"repairing":repairing,"status":status,"revision":self.state.checkpoint().revision,
                 "last_seen":verified,"presence":{"reason":reason,"observed_at":self.timestamp,
                 "probe_started_at":issued,"last_timeout_at":failed,"response_window_seconds":RESPONSE_WINDOW,
                 "freshness_seconds":FRESHNESS}}),

@@ -23,7 +23,9 @@ pub(crate) mod health;
 mod network_error;
 mod notifications;
 #[cfg(test)]
-pub(crate) use notifications::wss::tests::{exercise_peer_watch, exercise_stats_refresh};
+pub(crate) use notifications::wss::tests::{
+    exercise_peer_watch, exercise_repair_watch, exercise_stats_refresh,
+};
 mod schedule;
 mod sweep;
 #[cfg(test)]

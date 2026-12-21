@@ -255,3 +255,103 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
 
 mod stats_refresh;
 pub(crate) use stats_refresh::exercise_stats_refresh;
+
+// A functioning hint socket must not strand repair after a migration. Use a
+// real loopback watch and the ordinary repair worker, including its deadlines.
+pub(crate) async fn exercise_repair_watch(stores: &[SharedStore; 2]) -> Result<()> {
+    use super::super::{Listener, REOFFER_AFTER};
+    use futures_util::{SinkExt, StreamExt};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{
+        WebSocketStream, accept_hdr_async,
+        tungstenite::{
+            Message,
+            handshake::server::{Request, Response},
+        },
+    };
+
+    #[expect(
+        clippy::result_large_err,
+        reason = "Tungstenite fixes the handshake callback error type"
+    )]
+    async fn upgrade(listener: &TcpListener, accept: bool) -> Result<WebSocketStream<TcpStream>> {
+        let (stream, _) = listener.accept().await?;
+        let mut ws = accept_hdr_async(stream, |req: &Request, mut resp: Response| {
+            use gent_protocol::transport_wss::{HEADER, OFFER};
+            assert_eq!(req.headers()[HEADER], OFFER);
+            if accept {
+                resp.headers_mut().insert(HEADER, OFFER.parse().unwrap());
+            }
+            Ok(resp)
+        })
+        .await?;
+        ws.send(Message::text(r#"{"version":2,"event":"ready"}"#))
+            .await?;
+        Ok(ws)
+    }
+
+    let [sender, receiver] = stores;
+    let [a, b] = stores
+        .each_ref()
+        .map(|s| Uuid::parse_str(s.lock().unwrap().local_node_id()).unwrap());
+    let health = sender.lock().unwrap().sync_health.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let (mut relay, _) = test_http::server(vec![]).await;
+    relay.origin = format!("http://{}/", listener.local_addr()?).parse()?;
+    let watch = Listener::start(
+        relay,
+        sender.clone(),
+        Arc::default(),
+        health.connected.clone(),
+        Arc::default(),
+        health.clone(),
+    );
+    let _hints = upgrade(&listener, false).await?;
+    while !health.connected.load(Ordering::SeqCst) {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(health.snapshot()["wss_traffic"]["repair_channel"], false);
+    tokio::time::pause();
+    tokio::time::advance(REOFFER_AFTER + Duration::from_secs(1)).await;
+    tokio::time::resume();
+
+    let mut ws = upgrade(&listener, true).await?;
+    let mut rx = Connection::open(&Wss::default(), false);
+    let mut dropped = false;
+    let mut ping = false;
+    let mut answered = 0;
+    while answered < 2 {
+        match ws.next().await.context("watch closed")?? {
+            Message::Binary(bytes) => {
+                let frame = Frame::decode(&bytes)?;
+                assert_eq!(frame.peer, b);
+                if !frame.payload.starts_with(crate::store::link_repair::MAGIC) {
+                    continue;
+                }
+                if !dropped {
+                    dropped = true;
+                    continue;
+                }
+                rx.received(&rewrite(&bytes, a), receiver)?;
+                let reply = rx.next_send().await?;
+                assert_eq!(Frame::decode(&reply)?.kind, Kind::Receipt);
+                ws.send(Message::Binary(rewrite(&reply, b).into())).await?;
+                answered += 1;
+            }
+            Message::Text(text) if text == "gent-ping-v1" => {
+                ping = true;
+                ws.send(Message::text("gent-pong-v1")).await?;
+            }
+            _ => {}
+        }
+    }
+    assert!(ping);
+    while health.snapshot()["wss_traffic"]["repair_verified"] != 2 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let stats = &health.snapshot()["wss_traffic"];
+    assert_eq!(stats["repair_timeouts"], 1);
+    assert_eq!(stats["repair_errors"], 0);
+    drop(watch);
+    Ok(())
+}

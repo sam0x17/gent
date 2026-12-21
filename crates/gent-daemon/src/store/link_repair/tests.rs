@@ -1,12 +1,18 @@
 use super::*;
 use gent_crypto::{Digest, stream::Receipt};
 
-fn snapshot(pair: &Pair, index: usize) -> Result<()> {
+fn capture(pair: &Pair, index: usize) -> Result<()> {
     let backup = pair.homes[index].path().join("backup");
     config::write_private(&backup, &[])?;
     pair.stores[index]
         .db
         .execute("VACUUM INTO ?1", [backup.to_str().unwrap()])?;
+    Ok(())
+}
+
+fn snapshot(pair: &Pair, index: usize) -> Result<()> {
+    capture(pair, index)?;
+    let backup = pair.homes[index].path().join("backup");
     // Exercise opening a backup that predates repair state, including schema creation.
     Connection::open(backup)?.execute_batch(
         "DROP TRIGGER link_repair_installed;
@@ -756,6 +762,109 @@ async fn fork_probe_requires_a_current_bound_challenge_and_an_atomic_fence() -> 
     assert_eq!(
         (incident.local_head, incident.local_digest),
         head(writer, &group)?
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn migrated_again_with_prior_repair_and_hint_only_watch_catches_up() -> Result<()> {
+    use std::sync::{Arc, Mutex};
+    let mut p = Pair::new().await;
+    snapshot(&p, 0)?;
+    let old = p.group();
+    let ahead = advance(&mut p)?;
+    restore(&mut p, 0)?;
+    assert!(
+        p.stores[0]
+            .transport_confirm(&old, false, Some(&ahead))
+            .is_err()
+    );
+    negotiate(&mut p, 0)?;
+    cutover(&mut p)?;
+    advance(&mut p)?;
+    let generation = selected(&p.stores[0])?;
+    std::fs::remove_file(p.homes[0].path().join("backup"))?;
+    capture(&p, 0)?;
+    // The healthy node learns something new in the gap. Advancing both
+    // directions makes the restored database lag on both streams.
+    p.agent(
+        1,
+        AgentOp::Rename {
+            name: "after-backup".into(),
+            expected_generation: 1,
+        },
+    )?;
+    let groups = installed(&p.stores[0])?;
+    let ahead = advance(&mut p)?;
+    p.stores[0].transport_confirm(&groups.0, false, Some(&ahead))?;
+    restore(&mut p, 0)?;
+    assert!(
+        p.stores[0]
+            .transport_confirm(&groups.0, false, Some(&ahead))
+            .is_err()
+    );
+    assert_eq!(
+        p.stores[0].synchronization_status()?["link_repairs"][0]["state"],
+        "waiting_for_channel"
+    );
+    let nodes = p.owner(0, OwnerOp::Nodes)?;
+    let peer = nodes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["status"] != "local")
+        .unwrap();
+    assert_eq!(peer["repairing"], true);
+    assert_eq!(peer["presence"]["reason"], "link_repair");
+    let fresh = p.send(vec![])?["message_id"].clone();
+    p.reopen(0);
+    let stores = p.stores.map(|s| Arc::new(Mutex::new(s)));
+    tokio::time::timeout(
+        std::time::Duration::from_secs(65),
+        crate::sync::exercise_repair_watch(&stores),
+    )
+    .await??;
+    tokio::task::yield_now().await;
+    p.stores = stores.map(|s| {
+        Arc::into_inner(s)
+            .expect("watch released store")
+            .into_inner()
+            .unwrap()
+    });
+    assert_ne!(selected(&p.stores[0])?, generation);
+    assert_eq!(selected(&p.stores[0])?, selected(&p.stores[1])?);
+    for s in &p.stores {
+        assert_eq!(
+            s.synchronization_status()?["link_repairs"][0]["state"],
+            "rebuilding"
+        );
+    }
+    cutover(&mut p)?;
+    for s in &p.stores {
+        assert_eq!(s.synchronization_status()?["link_repairs"], json!([]));
+    }
+    let replacement = installed(&p.stores[0])?;
+    assert_ne!(replacement.0, groups.0);
+    assert_ne!(replacement.1, groups.1);
+    p.pump();
+    let peer = p.agent(
+        0,
+        AgentOp::Resolve {
+            name: "after-backup".into(),
+            node: None,
+            provider: None,
+        },
+    )?;
+    assert_eq!(peer["selected"]["id"], p.agents[1]);
+    let inbox = p.agent(1, AgentOp::Inbox)?;
+    assert_eq!(
+        inbox
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["id"] == fresh)
+            .count(),
+        1
     );
     Ok(())
 }

@@ -3,7 +3,11 @@
 use super::*;
 
 impl Wss {
-    pub(in crate::sync::notifications) async fn repair_worker(self, store: SharedStore) {
+    pub(in crate::sync::notifications) async fn repair_worker(
+        self,
+        store: SharedStore,
+        health: Arc<Health>,
+    ) {
         let mut pending = false;
         loop {
             tokio::select! {
@@ -26,9 +30,13 @@ impl Wss {
                 continue;
             }
             pending = true;
-            let Ok(Some((peer, wire))) = local(store.clone(), |s| s.next_repair_request()).await
-            else {
-                continue;
+            let (peer, wire) = match local(store.clone(), |s| s.next_repair_request()).await {
+                Ok(Some(request)) => request,
+                Ok(None) => continue,
+                Err(_) => {
+                    self.metrics.repair_errors.fetch_add(1, Ordering::Relaxed);
+                    continue;
+                }
             };
             let (reply, result) = oneshot::channel();
             if route
@@ -42,11 +50,28 @@ impl Wss {
             {
                 continue;
             }
-            if let Ok(Ok(response)) = tokio::time::timeout(REPLY_TIMEOUT, result).await {
-                let _ = local(store.clone(), move |s| {
-                    s.confirm_repair_request(&peer.to_string(), &wire, &response)
-                })
-                .await;
+            self.metrics.repair_requests.fetch_add(1, Ordering::Relaxed);
+            match tokio::time::timeout(REPLY_TIMEOUT, result).await {
+                Ok(Ok(response)) => {
+                    let verified = local(store.clone(), move |s| {
+                        s.confirm_repair_request(&peer.to_string(), &wire, &response)
+                    })
+                    .await
+                    .is_ok();
+                    let counter = if verified {
+                        &self.metrics.repair_verified
+                    } else {
+                        &self.metrics.repair_errors
+                    };
+                    counter.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(Err(_)) => {} // Peer unavailable or connection replaced.
+                Err(_) => {
+                    // With all ordinary streams fenced there may be no other
+                    // traffic to discover a half-open watch.
+                    self.metrics.repair_timeouts.fetch_add(1, Ordering::Relaxed);
+                    health.verify_watch.notify_one();
+                }
             }
         }
     }
