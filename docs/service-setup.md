@@ -10,7 +10,7 @@ On your first machine, choose **Create a cluster** and sign in with GitHub. New 
 
 Free includes Babysitter on Stable and Beta for eligible goals in managed Codex and Claude Code chats and for ordinary Codex chats when enabled. [Babysitter settings](desktop.md#dashboard-chats-and-settings)
 
-To use multiple active nodes in one cluster, open your account with `gent auth billing` on a signed-in machine. Pro costs $8 USD per month for one person and includes chat dashboards. Pro has no plan limit on active nodes per cluster. Protocol limits still apply. The account page shows whether checkout is available. [Plans and pricing](https://gent.link/pricing)
+To use multiple active nodes in one cluster, open your account with `gent auth billing` on a signed-in machine. Pro costs $8 USD per month for one person and includes Gent dashboards. Pro has no plan limit on active nodes per cluster. Protocol limits still apply. The account page shows whether checkout is available. [Plans and pricing](https://gent.link/pricing)
 
 If you already have a cluster, choose to join with a node invitation code or an invitation file. At the code prompt, paste the code itself or the full `gent cluster join CODE` command from the existing node. Setup checks the code format before starting GitHub sign-in and reuses an active Gent account session. After enrollment, the wizard saves your [node availability](#node-availability) choice before starting the per-user daemon. It then offers the integrations below. `gent daemon install` runs the same wizard.
 

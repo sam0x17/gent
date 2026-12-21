@@ -16,7 +16,7 @@ Automatic updates are on by default. To pause them on this machine, run `gent up
 
 Free includes Babysitter on Stable and Beta. Goal recovery starts on for managed Codex and Claude Code chats. Ordinary Codex chat recovery is opt-in. [Babysitter settings](desktop.md#dashboard-chats-and-settings)
 
-Pro costs $8 USD per month for one person. It adds chat dashboards and removes the plan limit on active nodes per cluster. Protocol limits still apply. [Plans and pricing](https://gent.link/pricing) · [Add another machine](service-setup.md#add-another-machine-through-gent)
+Pro costs $8 USD per month for one person. It adds Gent dashboards and removes the plan limit on active nodes per cluster. Protocol limits still apply. [Plans and pricing](https://gent.link/pricing) · [Add another machine](service-setup.md#add-another-machine-through-gent)
 
 Run `gent auth billing` on a signed-in machine and confirm sign-in on the account page to see your plan and whether checkout is available. If you subscribe, Pro renews monthly until you cancel. You can manage or cancel the subscription from the same account page. [Billing terms](https://gent.link/terms)
 
@@ -26,7 +26,7 @@ Linux uses systemd user services; macOS uses LaunchAgents. This setup needs a wo
 
 Installing the daemon also registers Gent Desktop for graphical login. Open it with `gent desktop`. The Linux GUI uses WebKitGTK 4.1 and downloads a matching presenter on first launch of an official release. [Desktop requirements and login options](desktop.md)
 
-Host installation enables [automatic incoming-message delivery](wake.md) by default for Codex and Claude Code. Codex CLI delivery also needs `gent integration start codex` and a conversation attached with `codex --remote unix://`. For its experimental [VS Code route](wake.md#vs-code-delivery), install with `--vscode`, then reload the editor and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start a custom socket server separately. Claude Code needs a host restart to load its plugin. Reinstalling preserves an existing custom socket and VS Code route; automatic delivery is always enabled. Verify a message and reply in the intended chat before leaving it unattended.
+Host installation enables [automatic incoming-message delivery](wake.md) by default for Codex and Claude Code. On a default setup, start Codex normally and call a Gent tool in the chat you want to reach. Gent can queue input to that same terminal after first sign-in. For a direct server attachment, run `gent integration start codex` and open `codex --remote unix://`. For its experimental [VS Code route](wake.md#vs-code-delivery), install with `--vscode`, then reload the editor and open or explicitly resume the original chat. Opening the IDE starts the default shared Codex server if needed. Start a custom socket server separately. Claude Code needs a host restart to load its plugin. Reinstalling preserves an existing custom socket and VS Code route; automatic delivery is always enabled. Verify a message and reply in the intended chat before leaving it unattended.
 
 ## Local development
 

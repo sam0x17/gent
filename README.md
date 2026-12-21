@@ -19,7 +19,7 @@ Automatic updates are on by default. To pause them on this machine, run `gent up
 
 Free includes Babysitter on Stable and Beta. It can resume a goal when Codex or Claude Code reports a terminal error, including a new error code. You can also opt in to recovery for ordinary Codex chats after recognized provider failures.
 
-Pro costs $8 USD per month for one person and adds chat dashboards. You can enroll multiple active nodes in a cluster, up to the protocol’s technical limits. Run `gent auth billing` on a signed-in machine to review your plan and see whether checkout is available. [Plans and pricing](https://gent.link/pricing)
+Pro costs $8 USD per month for one person and adds Gent dashboards. You can enroll multiple active nodes in a cluster, up to the protocol’s technical limits. Run `gent auth billing` on a signed-in machine to review your plan and see whether checkout is available. [Plans and pricing](https://gent.link/pricing)
 
 ## How Gent works
 

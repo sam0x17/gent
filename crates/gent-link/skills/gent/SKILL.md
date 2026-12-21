@@ -1,6 +1,6 @@
 ---
 name: gent
-description: Use Gent MCP for requested chat communication, authorized coordination, or publishing and maintaining a chat dashboard in Gent Desktop.
+description: Use Gent MCP for requested chat communication, authorized coordination, or publishing and maintaining a Gent dashboard in Gent Desktop.
 ---
 
 # Gent

@@ -1,4 +1,4 @@
-# Chat dashboards and goal recovery
+# Gent dashboards and goal recovery
 
 ## Publish a dashboard
 
