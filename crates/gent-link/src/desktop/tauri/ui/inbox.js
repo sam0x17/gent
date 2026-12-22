@@ -1,0 +1,974 @@
+// Trusted presenter shared by Gent Desktop and the paired Inbox web client.
+// Only text and typed controls cross the bridge. No agent-supplied markup.
+window.gentInbox = (() => {
+  const root = document.getElementById("inbox"),
+    mobile = document.body.hasAttribute("data-mobile");
+  const tickets = new Map(),
+    drafts = new Map();
+  let selectedChat,
+    config,
+    token,
+    view = "list",
+    thread,
+    active,
+    filter = "",
+    pending = false;
+  let generation = 0,
+    listDepth = 1,
+    threadDepth = 1,
+    sending = false;
+  const el = (tag, text, cls) => {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text != null) node.textContent = text;
+    return node;
+  };
+  const group = (...nodes) => {
+    const box = el("div", null, "actions");
+    box.append(...nodes);
+    return box;
+  };
+  const line = (...nodes) => {
+    const box = group(...nodes);
+    box.className = "card-line";
+    return box;
+  };
+  const muted = (text) => el("span", text, "muted");
+  const error = el("p", "", "error");
+  error.setAttribute("role", "alert");
+  const fail = (e) => {
+    error.textContent = e.message || String(e);
+    error.scrollIntoView({ block: "nearest" });
+  };
+  const button = (title, run, cls) => {
+    const b = el("button", title, cls);
+    b.type = "button";
+    b.onclick = async () => {
+      if (b.disabled) return;
+      b.disabled = true;
+      try {
+        error.textContent = "";
+        await run();
+      } catch (e) {
+        fail(e);
+      } finally {
+        b.disabled = false;
+      }
+    };
+    return b;
+  };
+  function labeled(title, control, cls = "field") {
+    const l = el("label", title, cls);
+    l.append(control);
+    return l;
+  }
+  function select(entries, current, name) {
+    const s = el("select");
+    s.setAttribute("aria-label", name);
+    for (const [key, text] of entries) s.add(new Option(text, key, false, key === current));
+    return s;
+  }
+  function uuid() {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    let now = Date.now();
+    for (let i = 5; i >= 0; --i) {
+      bytes[i] = now % 256;
+      now = Math.floor(now / 256);
+    }
+    bytes[6] = 112 | (bytes[6] & 15);
+    bytes[8] = 128 | (bytes[8] & 63);
+    return Array.from(
+      bytes,
+      (v, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + v.toString(16).padStart(2, "0"),
+    ).join("");
+  }
+  function receive(m) {
+    const done = tickets.get(m.ticket);
+    if (done) {
+      tickets.delete(m.ticket);
+      done(m);
+    }
+  }
+  async function send(request) {
+    if (mobile) {
+      if (!token) throw Error("Pair this device first.");
+      const response = await fetch("/api", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: JSON.stringify(request),
+        cache: "no-store",
+        credentials: "omit",
+        redirect: "error",
+        signal: AbortSignal.timeout(60000),
+      });
+      if (!response.ok)
+        throw Error(
+          response.status === 401
+            ? "Check the pairing key and origin."
+            : "Gent Inbox is unavailable. Try again.",
+        );
+      const data = await response.json();
+      if (data.error) throw Error(data.error);
+      return data.result;
+    }
+    const ticket = uuid();
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(
+        () => receive({ ticket, error: "No receipt yet. Retry this submission." }),
+        60000,
+      );
+      tickets.set(ticket, (m) => {
+        clearTimeout(timer);
+        if (m.error) reject(Error(m.error));
+        else resolve(m.result);
+      });
+      window.gentUI.request("human", { ticket, request }).catch((e) => receive({ ticket, error: e.message }));
+    });
+  }
+  const call = (kind, fields = {}) => send({ action: { kind, ...fields } });
+  function login() {
+    const card = el("div", null, "card"),
+      key = el("input");
+    key.type = "password";
+    key.autocomplete = "off";
+    card.append(
+      el("h2", "Pair this device"),
+      labeled("Inbox device key", key),
+      error,
+      button(
+        "Connect",
+        async () => {
+          token = key.value.trim();
+          try {
+            await call("revision");
+          } catch (e) {
+            token = null;
+            throw e;
+          }
+          sessionStorage.setItem("gent-inbox", token);
+          start();
+        },
+        "primary",
+      ),
+    );
+    root.replaceChildren(card);
+  }
+  function tagChoices(selected) {
+    const box = group(),
+      fields = new Map();
+    for (const [name, tag] of Object.entries(config.tags)) {
+      const input = el("input");
+      input.type = "checkbox";
+      input.checked = selected.includes(name);
+      const chip = labeled(name, input, "ib-chip");
+      chip.title = tag.description;
+      box.append(chip);
+      fields.set(name, input);
+    }
+    return [
+      box,
+      () =>
+        Array.from(fields)
+          .filter(([, i]) => i.checked)
+          .map(([key]) => key),
+    ];
+  }
+  async function settings(panel, version) {
+    const routing = el("div", null, "card");
+    const away = el("input");
+    away.type = "checkbox";
+    away.checked = config.catch_all;
+    away.onchange = async () => {
+      away.disabled = true;
+      try {
+        await call("catch_all", { enabled: away.checked });
+        config.catch_all = away.checked;
+      } catch (e) {
+        away.checked = !away.checked;
+        fail(e);
+      } finally {
+        away.disabled = false;
+      }
+    };
+    routing.append(
+      labeled("Catch all questions", away, "ib-chip"),
+      el(
+        "p",
+        "Include outstanding and new questions from every chat until you turn this off. Chat tags stay the same.",
+        "muted",
+      ),
+    );
+    const boxes = el("div", null, "ib-settings"),
+      chats = el("div", null, "card"),
+      tags = el("div", null, "card");
+    boxes.append(chats, tags);
+    panel.append(
+      routing,
+      boxes,
+      muted("Inbox hosts · " + config.hosts.map((h) => h.name + " (" + h.availability + ")").join(", ")),
+    );
+    const edit = el("div"),
+      names = Object.keys(config.tags);
+    const tag = select([["", "Create a tag"], ...names.map((n) => [n, n])], "General", "Tag");
+    tags.append(el("h2", "Tags and alerts"), labeled("Tag", tag), edit);
+    function editTag() {
+      const current = config.tags[tag.value] || {},
+        desc = el("textarea"),
+        name = el("input");
+      name.value = tag.value;
+      name.maxLength = 64;
+      desc.value = current.description || "";
+      desc.rows = 3;
+      edit.replaceChildren();
+      if (!tag.value) edit.append(labeled("New tag name", name));
+      edit.append(labeled("When to use this tag", desc));
+      const values = {};
+      for (const [key, title] of [
+        ["questions", "Questions"],
+        ["replies", "Replies to you"],
+        ["updates", "Updates"],
+      ]) {
+        values[key] = select(
+          [
+            ["default", key === "updates" ? "Default · Quiet" : "Default · Notify"],
+            ["notify", "Notify"],
+            ["quiet", "Quiet"],
+          ],
+          current[key] || "default",
+          title,
+        );
+        edit.append(labeled(title, values[key]));
+      }
+      edit.append(
+        button(
+          "Save tag",
+          async () => {
+            const settings = { description: desc.value };
+            for (const [key, input] of Object.entries(values)) settings[key] = input.value;
+            await call("tag", { name: name.value.trim(), settings });
+            await load();
+          },
+          "primary",
+        ),
+      );
+    }
+    tag.onchange = editTag;
+    editTag();
+    const directory = await send("directory");
+    if (version !== generation) return;
+    directory.sort(
+      (a, b) =>
+        Number(!!config.chats[b.id]?.tags.length) - Number(!!config.chats[a.id]?.tags.length) ||
+        a.name.localeCompare(b.name),
+    );
+    const picker = select(
+      directory.map((c) => [c.id, c.name + " · " + (c.node || c.provider) + " · " + c.id.slice(0, 8)]),
+      selectedChat || "",
+      "Chat",
+    );
+    const detail = el("div");
+    chats.append(
+      el("h2", "Chat routing"),
+      el("p", "Add a tag to enroll a chat. Remove all tags to stop new posts.", "muted"),
+      labeled("Chat", picker),
+      detail,
+    );
+    function editChat() {
+      if (!picker.value) return;
+      selectedChat = picker.value;
+      const current = config.chats[picker.value] || {},
+        [box, chosen] = tagChoices(current.tags || []),
+        prompt = el("textarea");
+      prompt.rows = 6;
+      prompt.value = current.prompt || "";
+      prompt.placeholder = config.default_prompt;
+      detail.replaceChildren(
+        box,
+        labeled("Instructions for this chat", prompt),
+        button(
+          "Save chat",
+          async () => {
+            const enrollment = { tags: chosen(), prompt: prompt.value },
+              chat = picker.value;
+            await call("chat", { chat, enrollment });
+            config.chats[chat] = enrollment;
+            error.textContent = "Saved chat routing.";
+          },
+          "primary",
+        ),
+      );
+    }
+    picker.onchange = editChat;
+    editChat();
+  }
+
+  async function upload(item) {
+    if (item.id) return item.id;
+    const f = item.file,
+      step = 192 * 1024;
+    for (let offset = 0; offset < f.size || offset === 0; offset += step) {
+      const bytes = new Uint8Array(await f.slice(offset, offset + step).arrayBuffer());
+      let raw = "";
+      for (let j = 0; j < bytes.length; j += 8192) raw += String.fromCharCode(...bytes.subarray(j, j + 8192));
+      const r = await send({
+        chunk: { upload: item.upload, name: f.name, mime: f.type, size: f.size, offset, data: btoa(raw) },
+      });
+      if (r.id) {
+        item.id = r.id;
+        return r.id;
+      }
+    }
+    throw Error(f.name + " was not imported. Retry this reply.");
+  }
+  function draftFor(id) {
+    if (!drafts.has(id))
+      drafts.set(id, { text: "", values: Object.create(null), files: new Map(), zones: new Map() });
+    return drafts.get(id);
+  }
+  const count = (d) => Array.from(d.files.values()).reduce((n, a) => n + a.length, 0);
+  function fileField(box, f, d, refreshers) {
+    const accept = f.accept || [],
+      picker = el("input"),
+      selected = el("div"),
+      capacity = el("p", null, "ib-capacity muted");
+    picker.type = "file";
+    picker.multiple = f.multiple;
+    picker.accept = accept.join(",");
+    picker.setAttribute("aria-label", f.label);
+    const items = d.files.get(f.id) || [];
+    d.files.set(f.id, items);
+    const update = () => refreshers.forEach((fn) => fn());
+    refreshers.push(() => {
+      capacity.textContent =
+        (accept.join(", ") || "Any type") + " · 32 MiB each · " + (4 - count(d)) + " of 4 slots left";
+      picker.disabled = count(d) >= 4 || (!f.multiple && items.length > 0);
+      selected.replaceChildren();
+      for (const item of items) {
+        const row = el("div", null, "ib-file");
+        row.append(
+          el("span", item.file.name + " · " + item.file.size.toLocaleString() + " bytes"),
+          button("Remove", () => {
+            items.splice(items.indexOf(item), 1);
+            update();
+          }),
+        );
+        selected.append(row);
+      }
+    });
+    picker.onchange = () => {
+      const files = Array.from(picker.files);
+      picker.value = "";
+      error.textContent = "";
+      for (const file of files) {
+        if (count(d) >= 4 || (!f.multiple && items.length)) {
+          fail(Error(file.name + " exceeds the file count. Remove another file first."));
+          break;
+        }
+        if (file.size > 32 * 1024 * 1024) {
+          fail(Error(file.name + " exceeds 32 MiB. Choose a smaller file."));
+          break;
+        }
+        if (
+          accept.length &&
+          !accept.some((s) => {
+            const type = s.toLowerCase();
+            return type.startsWith(".")
+              ? file.name.toLowerCase().endsWith(type)
+              : type.endsWith("/*")
+                ? file.type.startsWith(type.slice(0, -1))
+                : type === file.type;
+          })
+        ) {
+          fail(Error(file.name + " requires a different type. Choose " + accept.join(", ") + ". "));
+          break;
+        }
+        items.push({ file, upload: uuid() });
+      }
+      update();
+    };
+    box.append(capacity, picker, selected);
+  }
+  function control(box, f, d, refreshers) {
+    const value = d.values[f.id],
+      choices = group();
+    if (f.kind === "file") return fileField(box, f, d, refreshers);
+    if (["yes_no", "single", "multiple"].includes(f.kind)) {
+      for (const option of f.kind === "yes_no" ? [true, false] : f.options) {
+        const cb = el("input");
+        cb.type = f.kind === "multiple" ? "checkbox" : "radio";
+        cb.name = "field-" + f.id;
+        cb.checked = f.kind === "multiple" ? !!value?.includes(option) : value === option;
+        cb.onchange = () => {
+          if (f.kind !== "multiple") d.values[f.id] = option;
+          else
+            d.values[f.id] = f.options.filter((_, i) => choices.children[i].querySelector("input").checked);
+        };
+        choices.append(
+          labeled(typeof option === "boolean" ? (option ? "Yes" : "No") : option, cb, "ib-chip"),
+        );
+      }
+      box.append(choices);
+      return;
+    }
+    const input = el("input");
+    input.type = f.kind === "date_time" ? "datetime-local" : f.kind;
+    input.setAttribute("aria-label", f.label);
+    input.value = value ?? "";
+    if (f.kind === "number") {
+      input.step = "any";
+      if (f.min != null) input.min = f.min;
+      if (f.max != null) input.max = f.max;
+      box.append(
+        muted(
+          [f.unit, f.min != null ? "Min " + f.min : "", f.max != null ? "Max " + f.max : ""]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      );
+    }
+    input.oninput = () => {
+      d.values[f.id] = input.value;
+    };
+    box.append(labeled("", input));
+    if (f.kind === "date_time") {
+      const zone = el("input");
+      zone.value = d.zones.get(f.id) || Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+      zone.oninput = () => d.zones.set(f.id, zone.value);
+      zone.oninput();
+      box.append(labeled("Time zone", zone));
+    }
+  }
+  async function submit(m, mode, choice) {
+    if (sending) return;
+    const d = draftFor(m.id);
+    const answers = Object.create(null),
+      files = Object.create(null);
+    sending = true;
+    root.inert = true;
+    try {
+      if (mode === "choice") answers[m.fields[0].id] = choice;
+      if (mode === "form") {
+        for (const f of m.fields) {
+          const val = d.values[f.id];
+          if (f.kind === "file") {
+            if (!d.files.get(f.id)?.length) throw Error("Choose a file for " + f.label + ".");
+          } else {
+            if (val == null || !String(val).trim()) throw Error("Answer " + f.label + " before sending.");
+            if (f.kind === "date_time") {
+              const zone = d.zones.get(f.id).trim();
+              try {
+                new Intl.DateTimeFormat("en", { timeZone: zone });
+              } catch {
+                throw Error("Check the time zone for " + f.label + ".");
+              }
+              answers[f.id] = val + " " + zone;
+            } else if (f.kind === "number") {
+              const n = Number(val);
+              if (!Number.isFinite(n) || n < f.min || n > f.max)
+                throw Error("Check the range for " + f.label + ".");
+              answers[f.id] = n;
+            } else answers[f.id] = val;
+          }
+        }
+        for (const [key, items] of d.files) {
+          files[key] = [];
+          for (const item of items) {
+            try {
+              files[key].push(await upload(item));
+            } catch (e) {
+              throw Error(item.file.name + " · " + e.message);
+            }
+          }
+        }
+      }
+      const request = { message_id: m.id, answers, files, text: mode === "choice" ? "" : d.text };
+      const signature = JSON.stringify(request);
+      if (d.signature !== signature) {
+        d.signature = signature;
+        d.id = uuid();
+      }
+      await call("reply", { ...request, request_id: d.id });
+      drafts.delete(m.id);
+      if (banner?.dataset.messageId === m.id) dismiss();
+      active = null;
+      thread = m.thread;
+      view = "list";
+      threadDepth = 1;
+      await load();
+    } finally {
+      root.inert = false;
+      sending = false;
+    }
+  }
+  function quick(m, box, sendChoice) {
+    const f = m.fields[0];
+    for (const v of f.kind === "yes_no" ? [true, false] : f.options) {
+      box.append(button(typeof v === "boolean" ? (v ? "Yes" : "No") : v, () => sendChoice(v), "ib-choice"));
+    }
+  }
+  function composer(card, m) {
+    const d = draftFor(m.id),
+      refreshers = [];
+    const standalone =
+      m.needs_input && m.fields.length === 1 && ["yes_no", "single"].includes(m.fields[0].kind);
+    if (standalone) {
+      const choices = group(),
+        f = m.fields[0];
+      if (f.label !== m.text) card.append(el("p", f.label));
+      quick(m, choices, (v) => submit(m, "choice", v));
+      card.append(choices);
+    } else if (m.needs_input && m.fields.length) {
+      for (const f of m.fields) {
+        const box = el("fieldset");
+        box.append(el("legend", f.label));
+        control(box, f, d, refreshers);
+        card.append(box);
+      }
+      refreshers.forEach((fn) => fn());
+      card.append(button("Send answers", () => submit(m, "form"), "primary"));
+    }
+    const text = el("textarea");
+    text.value = d.text;
+    text.rows = 2;
+    text.maxLength = 32768;
+    text.placeholder = "Write a reply…";
+    text.oninput = () => {
+      d.text = text.value;
+    };
+    card.append(
+      labeled(m.needs_input && m.fields.length ? "Or reply in your own words" : "Reply", text),
+      button("Send reply", () => submit(m, "text"), "primary"),
+    );
+  }
+  function tagsFor(m, card) {
+    const chips = group(...m.tags.map((t) => el("span", t, "ib-tag")));
+    const edit = button("Edit tags", () => {
+      const [box, chosen] = tagChoices(m.tags);
+      chips.replaceChildren(
+        box,
+        button("Save", async () => {
+          await call("retag", { message_id: m.id, tags: chosen() });
+          await load();
+        }),
+        button("Cancel", load),
+      );
+    });
+    chips.append(edit);
+    card.append(chips);
+  }
+  const status = (m) =>
+    m.needs_input
+      ? "Needs input"
+      : m.resolution === "answered_in_chat"
+        ? "Answered in chat"
+        : m.resolution === "answered"
+          ? "Answered"
+          : m.resolution === "withdrawn"
+            ? "Withdrawn"
+            : m.delivery
+              ? {
+                  pending: "Delivery pending",
+                  delivered: "Delivered",
+                  refused: "Refused",
+                  expired: "Expired",
+                }[m.delivery]
+              : "";
+  function when(m) {
+    const date = new Date(m.at * 1000),
+      time = el(
+        "time",
+        date.toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+        }),
+        "muted",
+      );
+    time.title = date.toLocaleString();
+    return time;
+  }
+  function message(m, messages) {
+    const card = el("article");
+    card.dataset.own = m.user;
+    card.dataset.active = active === m.id;
+    card.append(line(el("strong", m.user ? "You" : m.name), when(m)));
+    if (m.reply_to) {
+      const p = messages.find((a) => a.id === m.reply_to);
+      card.append(muted("In reply to " + (p ? p.text.slice(0, 90) : m.reply_to.slice(0, 8))));
+    }
+    card.append(el("p", m.text, "ib-message"));
+    for (const f of m.attachments)
+      card.append(el("p", f.name + " · " + f.byte_length.toLocaleString() + " bytes"));
+    if (m.attachments.length)
+      card.append(muted("Delivery confirms the message only. File download is unconfirmed."));
+    if (status(m)) card.append(el("p", status(m), "ib-state"));
+    if (active === m.id) {
+      tagsFor(m, card);
+      composer(card, m);
+    } else card.append(button(m.needs_input ? "Answer" : "Reply", () => open(m)));
+    return card;
+  }
+  async function pageThrough(query, depth) {
+    let messages = [],
+      next = null;
+    for (let i = 0; i < depth; i++) {
+      const page = await call("list", { ...query, after: next });
+      messages = messages.concat(page.messages);
+      next = page.next;
+      if (!next) break;
+    }
+    return { messages, next };
+  }
+  async function open(m) {
+    if (thread !== m.thread) threadDepth = listDepth;
+    thread = m.thread;
+    active = m.id;
+    view = "list";
+    await load();
+    root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
+  }
+  function back() {
+    active = null;
+    thread = null;
+    return load();
+  }
+  async function messages(panel, version) {
+    const list = el("div", null, "ib-list"),
+      detail = el("div", null, "ib-thread"),
+      layout = el("div", null, "ib-layout");
+    const top = line(
+      group(
+        ...[false, true].map((p) => {
+          const b = button(p ? "Needs input" : "All threads", () => {
+            pending = p;
+            listDepth = 1;
+            return back();
+          });
+          b.setAttribute("aria-pressed", String(pending));
+          return b;
+        }),
+      ),
+    );
+    top.classList.add("ib-top");
+    const tag = select(
+      [["", "All tags"], ...Object.keys(config.tags).map((k) => [k, k])],
+      filter,
+      "Filter by tag",
+    );
+    tag.onchange = () => {
+      filter = tag.value;
+      listDepth = 1;
+      back().catch(fail);
+    };
+    top.append(tag);
+    panel.append(top, layout);
+    const [page, opened] = await Promise.all([
+      pageThrough({ tag: filter || null, pending }, listDepth),
+      thread ? pageThrough({ thread }, threadDepth) : null,
+    ]);
+    if (version !== generation) return;
+    const grouped = new Map();
+    for (const m of page.messages) {
+      if (!grouped.has(m.thread)) grouped.set(m.thread, []);
+      grouped.get(m.thread).push(m);
+    }
+    for (const items of grouped.values()) {
+      const m = items[0],
+        needs = items.some((i) => i.needs_input),
+        unread = items.some((i) => !i.read);
+      const row = button("", () => open(m));
+      row.setAttribute("aria-current", String(thread === m.thread));
+      row.setAttribute("aria-label", m.name + " · " + m.text.slice(0, 180) + (needs ? " · Needs input" : ""));
+      row.append(
+        line(el("strong", m.name, unread ? "ib-unread" : ""), when(m)),
+        el("span", (m.user ? "You · " : "") + m.text, "ib-snippet"),
+        group(
+          ...(needs ? [el("span", "Needs input", "ib-state")] : []),
+          ...m.tags.map((t) => el("span", t, "ib-tag")),
+        ),
+      );
+      list.append(row);
+    }
+    if (!grouped.size)
+      list.append(
+        el(
+          "div",
+          pending ? "No questions need input." : "No threads here yet. Add a chat in Inbox settings.",
+          "ib-empty",
+        ),
+      );
+    if (page.next)
+      list.append(
+        button("Older threads", () => {
+          listDepth++;
+          return load();
+        }),
+      );
+    layout.dataset.open = !!opened;
+    if (opened) {
+      detail.append(button("‹ All threads", back, "ib-back"));
+      if (opened.next)
+        detail.append(
+          button("Earlier messages", () => {
+            threadDepth++;
+            return load();
+          }),
+        );
+      if (!active) active = opened.messages[0]?.id;
+      for (const m of opened.messages.slice().reverse()) detail.append(message(m, opened.messages));
+      for (const m of opened.messages) {
+        if (version !== generation) return;
+        if (!m.read && !root.hidden && focused()) await call("read", { message_id: m.id });
+      }
+    } else detail.append(el("div", "Select a thread to read and reply.", "ib-empty"));
+    layout.append(list, detail);
+  }
+  async function load() {
+    const version = ++generation;
+    const panel = el("div"),
+      action = button(view === "settings" ? "Back to inbox" : "Inbox settings", () => {
+        view = view === "settings" ? "list" : "settings";
+        return load();
+      });
+    const header = line(el("h1", view === "settings" ? "Inbox settings" : "Inbox"), action);
+    header.className = "page-head";
+    try {
+      const next = await call("settings");
+      if (version !== generation) return;
+      if (config && config.inbox !== next.inbox) {
+        drafts.clear();
+        active = thread = selectedChat = null;
+        filter = "";
+        queue.length = 0;
+        dismiss();
+      }
+      config = next;
+      if (config.incomplete)
+        panel.append(
+          el(
+            "p",
+            "This node ran out of Inbox storage. Some messages may be missing. Check another inbox host.",
+            "error",
+          ),
+        );
+      if (view === "settings") await settings(panel, version);
+      else await messages(panel, version);
+      if (version !== generation) return;
+      const scroll = root.scrollTop,
+        listScroll = root.querySelector(".ib-list")?.scrollTop || 0;
+      const focused = root.contains(document.activeElement)
+        ? Array.from(root.querySelectorAll("input,textarea,select")).indexOf(document.activeElement)
+        : -1;
+      const caret = document.activeElement?.selectionStart;
+      root.replaceChildren(header, error, panel);
+      const list = root.querySelector(".ib-list");
+      if (list) list.scrollTop = listScroll;
+      const control = root.querySelectorAll("input,textarea,select")[focused];
+      if (control) {
+        control.focus({ preventScroll: true });
+        if (caret != null && control.selectionStart != null) control.setSelectionRange(caret, caret);
+      }
+      root.scrollTop = scroll;
+    } catch (e) {
+      if (version !== generation) return;
+      if (!root.contains(error)) root.replaceChildren(header, error);
+      fail(e);
+    }
+  }
+  // Background surfaces cannot reliably attest to unlock or truncation.
+  // They receive only a change hint. Quick actions are confined to the
+  // visible, focused presenter and revalidated on every tap.
+  const queue = [],
+    memoryCursor = new Map();
+  let banner,
+    polling = false,
+    desktopVisible = false,
+    selectTab;
+  const focused = () => !document.hidden && (mobile || desktopVisible) && document.hasFocus();
+  function dismiss() {
+    banner?.remove();
+    banner = null;
+    if (queue.length) show(queue.shift());
+  }
+  function show(m) {
+    if (banner) {
+      queue.push(m);
+      return;
+    }
+    const card = el("aside", null, "ib-alert");
+    banner = card;
+    card.dataset.messageId = m.id;
+    card.setAttribute("role", "status");
+    const sender = el("strong", m.name),
+      question = el("p", m.text),
+      buttons = group();
+    card.append(sender, question);
+    const f = m.fields[0];
+    if (m.needs_input && m.fields.length === 1 && f.kind === "yes_no" && f.label !== m.text)
+      card.append(el("p", f.label));
+    card.append(buttons);
+    document.body.append(card);
+    const visible = () => {
+      const r = card.getBoundingClientRect();
+      return (
+        card.isConnected &&
+        focused() &&
+        r.top >= 0 &&
+        r.bottom <= innerHeight &&
+        r.left >= 0 &&
+        r.right <= innerWidth &&
+        card.scrollHeight <= card.clientHeight &&
+        card.scrollWidth <= card.clientWidth
+      );
+    };
+    const review = async () => {
+      dismiss();
+      selectTab?.();
+      await open(m);
+    };
+    if (m.needs_input && m.fields.length === 1 && f.kind === "yes_no" && visible()) {
+      quick(m, buttons, async (v) => {
+        if (!visible()) return review();
+        const latest = await call("list", { thread: m.thread });
+        if (!latest.messages.some((a) => a.id === m.id && a.needs_input) || !visible()) return review();
+        try {
+          await submit(m, "choice", v);
+        } catch (e) {
+          await review();
+          throw e;
+        }
+      });
+      if (!visible()) buttons.replaceChildren();
+    }
+    buttons.append(button("Open", review), button("Dismiss", dismiss));
+    if (!visible()) buttons.replaceChildren(button("Open", review), button("Dismiss", dismiss));
+    const hide = () => {
+      if (card === banner) {
+        buttons.replaceChildren(button("Open", review), button("Dismiss", dismiss));
+      }
+    };
+    window.addEventListener("blur", hide, { once: true });
+    document.addEventListener("visibilitychange", hide, { once: true });
+  }
+  async function alertItem(m) {
+    if (focused()) return show(m);
+    if (!mobile) {
+      try {
+        await send({ notice: { message_id: m.id } });
+        return;
+      } catch {
+        /* use the presenter */
+      }
+    } else if ("Notification" in window && Notification.permission === "granted") {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration();
+        if (!registration?.active) throw Error("Alerts offline");
+        await registration.showNotification("Gent Inbox", {
+          body: "Open Gent to review a new message.",
+          tag: m.id,
+          data: { thread: m.thread, id: m.id },
+        });
+        return;
+      } catch {
+        /* no OS notification surface */
+      }
+    }
+    show(m);
+  }
+  async function changes({ revision, inbox }) {
+    const key = "gent-alerts-" + inbox;
+    let cursor = 0;
+    if (!mobile) {
+      if (!memoryCursor.has(key)) memoryCursor.set(key, (await send({ desktop_cursor: { inbox } })).previous);
+      cursor = memoryCursor.get(key);
+    } else {
+      try {
+        cursor = Number(localStorage.getItem(key) || 0);
+      } catch {
+        cursor = memoryCursor.get(key) || 0;
+      }
+    }
+    if (cursor >= revision) return;
+    let next = null,
+      fresh = [];
+    do {
+      const page = await call("list", { after: next });
+      fresh.push(...page.messages.filter((m) => m.seq > cursor && m.seq <= revision && m.notify && !m.read));
+      next = page.next;
+    } while (next && next > cursor);
+    if (!mobile) {
+      // Multiple presenters can share a profile. Only the one advancing the
+      // cursor may show each alert. A dismissal never marks a question read.
+      cursor = (await send({ desktop_cursor: { inbox, through: revision } })).previous;
+      memoryCursor.set(key, Math.max(revision, cursor));
+    } else {
+      try {
+        localStorage.setItem(key, String(revision));
+      } catch {
+        memoryCursor.set(key, revision);
+      }
+    }
+    for (const m of fresh.reverse()) if (m.seq > cursor) await alertItem(m);
+  }
+  async function poll() {
+    if (polling || sending || (!token && mobile) || (!mobile && !window.gent)) return;
+    polling = true;
+    try {
+      const info = await call("revision");
+      if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
+      else await changes(info);
+      if (view === "list" && !root.hidden && config?.revision !== info.revision && !sending) await load();
+    } catch (e) {
+      if (!root.hidden && !config) fail(e);
+    } finally {
+      polling = false;
+    }
+  }
+  function start() {
+    if (mobile) {
+      const disconnect = document.getElementById("disconnect");
+      disconnect.hidden = false;
+      disconnect.onclick = () => {
+        sessionStorage.removeItem("gent-inbox");
+        location.reload();
+      };
+      if ("serviceWorker" in navigator) {
+        navigator.serviceWorker.register("/alerts.js").catch(() => {});
+        navigator.serviceWorker.addEventListener("message", (event) => {
+          if (event.data?.thread) open(event.data).catch(fail);
+        });
+      }
+      if ("Notification" in window && Notification.permission === "default") {
+        const enable = button("Enable alerts", async () => {
+          await Notification.requestPermission();
+          enable.remove();
+        });
+        disconnect.before(enable);
+      }
+      load();
+    }
+    setInterval(poll, 2500);
+    window.addEventListener("focus", poll);
+  }
+  if (mobile) {
+    token = sessionStorage.getItem("gent-inbox");
+    if (token) start();
+    else login();
+  } else start();
+  function configure(chat) {
+    selectedChat = chat;
+    view = "settings";
+    selectTab?.();
+    load();
+  }
+  return {
+    load,
+    receive,
+    configure,
+    visibility: (visible, select) => {
+      desktopVisible = visible;
+      selectTab = select;
+    },
+  };
+})();

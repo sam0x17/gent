@@ -1,0 +1,7 @@
+{
+  "name": "Gent Inbox",
+  "short_name": "Gent",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/inkling.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

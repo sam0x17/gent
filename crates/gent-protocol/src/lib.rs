@@ -9,6 +9,7 @@ pub mod directory;
 pub mod file_objects;
 pub mod history;
 pub mod hosted_mcp;
+pub mod inbox;
 pub mod notifications;
 pub mod owner_transfer;
 pub mod permissions;
@@ -269,6 +270,23 @@ pub struct Message {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentOp {
+    UserContext,
+    UserPost {
+        request_id: String,
+        text: String,
+        #[serde(default)]
+        question: bool,
+        #[serde(default)]
+        fields: Vec<inbox::Field>,
+        #[serde(default)]
+        tags: Vec<String>,
+        reply_to: Option<String>,
+    },
+    UserResolve {
+        message_id: String,
+        #[serde(default)]
+        withdraw: bool,
+    },
     WakeSchedule {
         name: String,
         prompt: String,
@@ -839,6 +857,9 @@ pub enum ConfigurationEdit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerOp {
+    HumanInbox {
+        action: Box<inbox::Action>,
+    },
     WakeTriggers {
         node: Option<String>,
         after: Option<String>,

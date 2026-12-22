@@ -1,0 +1,242 @@
+// Optional end-to-end tests run by smoke_inbox.py --browser. Install
+// playwright-core outside the repository and set NODE_PATH and CHROME.
+import { createRequire } from "node:module";
+import fs from "node:fs";
+import assert from "node:assert/strict";
+import path from "node:path";
+import { randomUUID } from "node:crypto";
+const { chromium } = createRequire(import.meta.url)("playwright-core");
+const browser = await chromium.launch({ executablePath: process.env.CHROME });
+
+async function paired() {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const key = fs.readFileSync(process.argv[3], "utf8").trim();
+  const base = "http://127.0.0.1:" + process.argv[2];
+  page.setDefaultTimeout(4200);
+  page.on("pageerror", (e) => console.log("page error", e.message));
+  page.on("console", (m) => {
+    if (m.type() === "error") console.log(m.text());
+  });
+  const find = (name) => page.getByRole("button", { name, exact: true });
+  const click = async (name) => await find(name).first().click();
+  const snap = async (name) => {
+    if (process.env.INBOX_SCREENSHOTS)
+      await page.screenshot({ path: path.join(process.env.INBOX_SCREENSHOTS, name + ".png") });
+  };
+
+  await page.goto(base);
+  await page.locator("input[type=password]").fill(key);
+  await click("Connect");
+  await click("Needs input");
+  await page.locator(".ib-list button").filter({ hasText: "Run tests?" }).first().click();
+  await find("No").first().waitFor();
+  await snap("phone");
+  await find("No").first().dblclick();
+  await page.getByText("Answered", { exact: true }).first().waitFor();
+  await click("‹ All threads");
+  await page.locator(".ib-list button").filter({ hasText: "Review build files." }).first().click();
+  const picker = page.locator("input[type=file]");
+  await picker.nth(0).setInputFiles([]);
+  assert.equal(await page.locator(".ib-file").count(), 0);
+  await picker
+    .nth(0)
+    .setInputFiles({ name: "bad.exe", mimeType: "application/octet-stream", buffer: Buffer.from("ignored") });
+  await page.getByText(/requires a different type/).waitFor();
+  await picker
+    .nth(0)
+    .setInputFiles({ name: "report.txt", mimeType: "text/plain", buffer: Buffer.from("report") });
+  const png = (n) => ({ name: "image" + n + ".png", mimeType: "image/png", buffer: Buffer.alloc(250000, n) });
+  await picker.nth(1).setInputFiles([1, 2, 3, 4].map(png));
+  await page.getByText(/exceeds the file count/).waitFor();
+  await click("Remove");
+  await click("Remove");
+  await click("Remove");
+  await picker
+    .nth(0)
+    .setInputFiles({ name: "report.txt", mimeType: "text/plain", buffer: Buffer.from("report") });
+  await page.getByRole("radio", { name: "No" }).check();
+  await snap("form");
+  let failed = false;
+  await page.route("**/api", async (route) => {
+    const body = route.request().postDataJSON();
+    if (body.chunk?.offset > 0 && !failed) {
+      failed = true;
+      await route.fulfill({ json: { error: "Upload interrupted" } });
+      return;
+    }
+    await route.continue();
+  });
+  await click("Send answers");
+  await page.getByText(/Upload interrupted/).waitFor();
+  await click("Send answers");
+  await page
+    .getByText(/Rerun\? — No/)
+    .first()
+    .waitFor();
+  await click("Inbox settings");
+  await page.getByLabel("Catch all questions").check();
+  await page.getByLabel("Chat", { exact: true }).waitFor();
+  await page.waitForTimeout(300);
+  await snap("settings");
+  await click("Back to inbox");
+  await page.setViewportSize({ width: 1150, height: 850 });
+  await click("All threads");
+  await page.locator(".ib-list button").first().click();
+  await page.waitForTimeout(500);
+  await snap("desktop");
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  console.log("Phone and desktop layout, No, attachment validation and upload retry passed");
+
+  await page.close();
+}
+
+async function alerts() {
+  const base = "http://127.0.0.1:12867/";
+  const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
+
+  for (const mobile of [false, true]) {
+    const page = await browser.newPage({
+      viewport: mobile ? { width: 390, height: 844 } : { width: 1160, height: 850 },
+    });
+    page.setDefaultTimeout(4500);
+    const pending = [],
+      replies = [],
+      errors = [];
+    let revision = 0,
+      cursor = 0;
+    const settings = () => ({
+      revision,
+      inbox: "test",
+      tags: { General: {} },
+      chats: {},
+      hosts: [],
+      catch_all: false,
+    });
+    const post = (text, form = false) => {
+      const id = randomUUID(),
+        fields = [{ label: text, id: "choice", kind: "yes_no" }];
+      if (form) fields.push({ label: "Notes", id: "note", kind: "text" });
+      const m = {
+        id,
+        thread: id,
+        at: 1788600000,
+        seq: ++revision,
+        read: false,
+        name: "Release",
+        question: true,
+        needs_input: true,
+        user: false,
+        notify: true,
+        fields,
+        text,
+        tags: ["General", "Work"],
+        attachments: [],
+      };
+      pending.unshift(m);
+      return m;
+    };
+    const handle = (req) => {
+      if (req.desktop_cursor) {
+        const previous = cursor;
+        cursor = Math.max(cursor, req.desktop_cursor.through || 0);
+        return { previous };
+      }
+      const a = req.action;
+      if (!a) return {};
+      if (["revision", "settings"].includes(a.kind)) return settings();
+      if (a.kind === "list")
+        return { messages: pending.filter((m) => !a.thread || a.thread === m.thread), next: null };
+      const item = pending.find((m) => m.id === a.message_id);
+      if (a.kind === "read") item.read = true;
+      if (a.kind === "reply") {
+        replies.push(a);
+        item.needs_input = false;
+        item.resolution = "answered";
+        revision++;
+      }
+      return {};
+    };
+    await page.exposeFunction("mock", handle);
+    await page.addInitScript(
+      ({ mobile }) => {
+        sessionStorage.setItem("gent-inbox", "stub");
+        if (!mobile)
+          window.gent = {
+            ready: async () => {
+              window.dispatchEvent(
+                new CustomEvent("gent-message", { detail: { show: true, visible: true, tab: "inbox" } }),
+              );
+            },
+            send: async ({ ticket, request, op }) => {
+              if (op === "human") {
+                const result = await window.mock(request);
+                window.dispatchEvent(
+                  new CustomEvent("gent-message", { detail: { page: "inbox", ticket, result } }),
+                );
+              }
+            },
+          };
+        const realTimer = window.setInterval;
+        window.setInterval = (fn, n, ...a) => realTimer(fn, n === 2500 ? 100 : n, ...a);
+      },
+      { mobile },
+    );
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", (route) => {
+      const url = new URL(route.request().url());
+      if (url.pathname === "/api")
+        return route.fulfill({ json: { result: handle(route.request().postDataJSON()) } });
+      if (url.pathname === "/alerts.js") return route.abort();
+      const file = path.join(
+        ui,
+        url.pathname === "/" ? (mobile ? "inbox.html" : "index.html") : url.pathname.slice(1),
+      );
+      return fs.existsSync(file) ? route.fulfill({ path: file }) : route.abort();
+    });
+    await page.goto(base);
+    await page.locator("#inbox h1").waitFor();
+    const banner = page.locator(".ib-alert");
+    const no = banner.getByRole("button", { name: "No", exact: true });
+    const dismiss = async () => banner.getByText("Dismiss", { exact: true }).click();
+    post("Ship now?");
+    await no.click();
+    await page.waitForTimeout(300);
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].answers.choice, false);
+    assert.equal(await banner.count(), 0);
+    post("Run later?");
+    await no.waitFor();
+    await page.evaluate(() => window.dispatchEvent(new Event("blur")));
+    assert.equal(await no.count(), 0);
+    await dismiss();
+    post("Long ".repeat(900));
+    await banner.waitFor();
+    assert.equal(await no.count(), 0);
+    await dismiss();
+    post("Dangerous form?", true);
+    await banner.waitFor();
+    assert.equal(await no.count(), 0);
+    await dismiss();
+    const stale = post("Changed elsewhere?");
+    await no.waitFor();
+    stale.needs_input = false;
+    stale.resolution = "answered_in_chat";
+    stale.notify = false;
+    await no.click();
+    await page.getByText("Answered in chat", { exact: true }).first().waitFor();
+    assert.equal(replies.length, 1);
+    assert.deepEqual(errors, []);
+    console.log(
+      mobile ? "Paired web" : "Desktop",
+      "alerts passed with No, blur, truncation, grouped form and stale answer",
+    );
+    await page.close();
+  }
+}
+
+try {
+  await paired();
+  await alerts();
+} finally {
+  await browser.close();
+}

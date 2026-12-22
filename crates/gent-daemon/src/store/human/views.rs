@@ -1,0 +1,169 @@
+use super::*;
+
+impl StoreSession<'_> {
+    fn docs(&self, glob: &str) -> Result<Vec<Doc>> {
+        let mut q = self
+            .db
+            .prepare("SELECT doc FROM human_items WHERE k GLOB ?1 ORDER BY k")?;
+        q.query_map([glob], |r| r.get::<_, String>(0))?
+            .map(|s| Ok(serde_json::from_str(&s?)?))
+            .collect()
+    }
+    pub(super) fn tag_settings(&self) -> Result<BTreeMap<String, Tag>> {
+        let mut tags = BTreeMap::from([(GENERAL.into(), Tag::default())]);
+        for d in self.docs("tag/*")? {
+            if let Doc::Tag { name, settings } = d {
+                tags.insert(name, settings);
+            }
+        }
+        Ok(tags)
+    }
+    pub(super) fn human_settings(&self) -> Result<Value> {
+        let mut chats = BTreeMap::new();
+        for doc in self.docs("chat/*")? {
+            if let Doc::Chat { chat, enrollment } = doc {
+                chats.insert(chat, enrollment);
+            }
+        }
+        let revision: i64 =
+            self.db
+                .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
+                    r.get(0)
+                })?;
+        let incomplete = self
+            .db
+            .prepare_cached("SELECT 1 FROM metadata WHERE key='human_overflow'")?
+            .exists([])?;
+        Ok(
+            json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"catch_all":self.catch_all()?,
+            "default_prompt":DEFAULT_PROMPT,"tags":self.tag_settings()?,"chats":chats,"hosts":self.human_hosts()?}),
+        )
+    }
+    pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
+        let mut stmt=self.db.prepare("SELECT doc FROM human_items m WHERE k GLOB 'm/*' AND json_extract(doc,'$.chat')=?1 AND json_extract(doc,'$.question')
+        AND NOT EXISTS(SELECT 1 FROM human_items c WHERE c.k='closed/'||json_extract(m.doc,'$.id'))
+        UNION ALL SELECT entry FROM human_held WHERE chat=?1 LIMIT ?2")?;
+        let mut entries = Vec::new();
+        for r in stmt.query_map(params![chat, MAX_OPEN as i64], |r| r.get::<_, String>(0))? {
+            let e: Value = serde_json::from_str(&r?)?;
+            entries.push(json!({"message_id":e["id"],"question":e["text"].as_str().unwrap_or("").chars().take(180).collect::<String>()}));
+        }
+        Ok(entries)
+    }
+    pub(in crate::store) fn user_context(&self, chat: &str) -> Result<Value> {
+        let settings = self.enrollment(chat)?;
+        let away = self.catch_all()?;
+        let mut context = json!({"enrolled":!settings.tags.is_empty(),"catch_all":away});
+        if away || !settings.tags.is_empty() {
+            context["prompt"] = json!(if settings.tags.is_empty() {
+                "Catch-all is on. Send questions requiring human input with gent_user_post(question=true)."
+            } else if settings.prompt.trim().is_empty() {
+                DEFAULT_PROMPT
+            } else {
+                &settings.prompt
+            });
+            context["tags"] = json!(settings.tags);
+            let tags = self
+                .tag_settings()?
+                .into_iter()
+                .map(|(k, v)| (k, v.description))
+                .collect::<BTreeMap<_, _>>();
+            context["available_tags"] = json!(tags);
+        }
+        let pending = self.pending_questions(chat)?;
+        if !pending.is_empty() {
+            context["pending"] = json!(pending);
+            context["reminder"] = json!(
+                "If the user answered one of these questions here, call gent_user_resolve with its message_id. Leave unrelated or ambiguous questions open."
+            );
+        }
+        Ok(context)
+    }
+
+    pub(super) fn human_list(
+        &self,
+        after: Option<i64>,
+        thread: Option<String>,
+        tag: Option<String>,
+        pending: bool,
+    ) -> Result<Value> {
+        let tags = self.tag_settings()?;
+        let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL
+         FROM human_items m
+         LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
+         LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
+         LEFT JOIN human_items d ON d.k='received/'||json_extract(m.doc,'$.id')
+         WHERE m.k GLOB 'm/*' AND m.seq<?1
+           AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)
+           AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
+               (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND t.value=?3))
+           AND (?4=0 OR (c.k IS NULL AND json_extract(m.doc,'$.question')))
+         ORDER BY m.seq DESC LIMIT 65")?;
+        let mut rows = q.query(params![after.unwrap_or(i64::MAX), thread, tag, pending])?;
+        let mut messages = vec![];
+        let mut next = None;
+        let mut bytes = 0;
+        let mut last = 0i64;
+        while let Some(row) = rows.next()? {
+            let body: String = row.get(1)?;
+            bytes += body.len();
+            if messages.len() == 64 || bytes > MAX_FRAME_BYTES / 3 {
+                next = Some(last);
+                break;
+            }
+            last = row.get(0)?;
+            let Doc::Entry(mut e) = serde_json::from_str(&body)? else {
+                continue;
+            };
+            if let Some(Doc::Retag { tags, .. }) = self.human_doc(&format!("retag/{}", e.id))? {
+                e.tags = tags;
+            }
+            let closed: Option<String> = row.get(2)?;
+            let reason = match closed
+                .as_deref()
+                .map(serde_json::from_str::<Doc>)
+                .transpose()?
+            {
+                Some(Doc::Closed { reason, .. }) => Some(reason),
+                _ => None,
+            };
+            let is_reply = if let Some(parent) = &e.reply_to {
+                self.human_entry(parent)?.is_some_and(|p| p.user)
+            } else {
+                false
+            };
+            let alert = !e.user
+                && inbox::notify(
+                    e.tags.iter().filter_map(|t| tags.get(t)),
+                    e.question,
+                    is_reply,
+                );
+            let received = row.get::<_, bool>(4)?;
+            let delivery = if e.user {
+                Some(if received {
+                    "delivered"
+                } else if self.message_rejected(&e.id)? {
+                    "refused"
+                } else if e.at + EXCHANGE_TTL_SECONDS <= self.timestamp {
+                    "expired"
+                } else {
+                    "pending"
+                })
+            } else {
+                None
+            };
+            let mut view = serde_json::to_value(&e)?;
+            let obj = view.as_object_mut().context("invalid message")?;
+            obj.remove("fingerprint");
+            obj.remove("type");
+            obj.insert("seq".into(), json!(last));
+            obj.insert("read".into(), json!(e.user || row.get::<_, bool>(3)?));
+            obj.insert("needs_input".into(), json!(e.question && reason.is_none()));
+            obj.insert("resolution".into(), json!(reason));
+            obj.insert("notify".into(), json!(alert && reason.is_none()));
+            obj.insert("delivery".into(), json!(delivery));
+            messages.push(view);
+        }
+        Ok(json!({"messages":messages,"next":next}))
+    }
+}

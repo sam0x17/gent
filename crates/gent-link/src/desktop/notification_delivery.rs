@@ -6,7 +6,11 @@ use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
-pub(crate) struct Destination(mpsc::Sender<Delivery>);
+#[derive(Clone)]
+pub(crate) struct Destination(
+    mpsc::Sender<Delivery>,
+    std::sync::Arc<tokio::sync::Mutex<()>>,
+);
 
 struct Delivery {
     banner: Value,
@@ -22,7 +26,7 @@ pub(crate) struct Deliveries {
 pub(crate) fn channel() -> (Destination, Deliveries) {
     let (sender, inbox) = mpsc::channel(1);
     (
-        Destination(sender),
+        Destination(sender, Default::default()),
         Deliveries {
             inbox,
             pending: None,
@@ -32,6 +36,7 @@ pub(crate) fn channel() -> (Destination, Deliveries) {
 
 impl Destination {
     pub(crate) async fn display(&self, id: Uuid, title: &str, body: String) -> Result<()> {
+        let _serial = self.1.lock().await;
         let (result, reply) = oneshot::channel();
         // The OS request ID is stable on retry. A late GUI reply can acknowledge
         // only its own attempt, even if another attempt is displaying the same row.

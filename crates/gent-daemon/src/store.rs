@@ -45,6 +45,7 @@ pub(crate) use files::FileJob;
 pub(crate) mod handoff;
 mod history;
 pub(crate) mod hosted;
+mod human;
 pub mod invitations;
 pub(crate) mod link_repair;
 mod mesh;
@@ -204,6 +205,7 @@ impl Store {
         activity::schema(&db)?;
         wire::schema(&db)?;
         dashboards::schema(&db)?;
+        human::schema(&db)?;
         babysitter::schema(&db)?;
         ordinary_babysitter::schema(&db)?;
         notifications::schema(&db)?;
@@ -426,6 +428,16 @@ impl Store {
             }
         );
         let read_only = match &request {
+            Request::Owner {
+                action: OwnerOp::HumanInbox { action },
+                ..
+            } if matches!(
+                **action,
+                inbox::Action::Revision | inbox::Action::Settings | inbox::Action::List { .. }
+            ) =>
+            {
+                !projection_pending
+            }
             // The suspension preflight only reads signed membership and local authority,
             // even if an earlier configuration still needs filesystem projection.
             Request::Owner {
@@ -451,7 +463,7 @@ impl Store {
             }
             | Request::HostedStatus { .. }
             | Request::Agent {
-                action: AgentOp::BabysitterChatProbe { .. },
+                action: AgentOp::BabysitterChatProbe { .. } | AgentOp::UserContext,
                 ..
             } => !projection_pending,
             _ => false,
@@ -997,6 +1009,7 @@ impl StoreSession<'_> {
     }
     fn owner(&mut self, action: OwnerOp, health: &crate::sync::health::Health) -> Result<Value> {
         match action {
+            OwnerOp::HumanInbox { action } => self.human_owner(*action),
             OwnerOp::WebDeliveryDemand { node_id } => self.web_delivery_demand(&node_id),
             OwnerOp::WebDeliveryChecked {
                 node_id,
@@ -1424,7 +1437,8 @@ impl StoreSession<'_> {
         let who = self.registered_agent(node, &digest)?;
         if !matches!(
             &action,
-            AgentOp::BabysitterClaim { .. }
+            AgentOp::UserContext
+                | AgentOp::BabysitterClaim { .. }
                 | AgentOp::BabysitterChatProbe { .. }
                 | AgentOp::BabysitterChatClaim { .. }
                 | AgentOp::BabysitterChatCheck { .. }
@@ -1447,7 +1461,22 @@ impl StoreSession<'_> {
             )?;
         }
         match action {
-            AgentOp::Register { .. } | AgentOp::Identity => self.agent_identity(&who.id),
+            AgentOp::Register { .. } | AgentOp::Identity => {
+                let mut value = self.agent_identity(&who.id)?;
+                if self
+                    .authorize_registration_admin(self.identity.node.id())
+                    .is_ok()
+                {
+                    let context = self.user_context(&who.id)?;
+                    if context["enrolled"] == true
+                        || context["catch_all"] == true
+                        || context.get("pending").is_some()
+                    {
+                        value["user_inbox"] = context;
+                    }
+                }
+                Ok(value)
+            }
             AgentOp::Rename {
                 name,
                 expected_generation,
@@ -1500,6 +1529,10 @@ impl StoreSession<'_> {
             AgentOp::BabysitterChatCheck { attempt } => self.babysitter_chat_check(&who, attempt),
             AgentOp::BabysitterChatSubmitted { attempt } => {
                 self.babysitter_chat_submitted(&who, attempt)
+            }
+            op
+            @ (AgentOp::UserPost { .. } | AgentOp::UserContext | AgentOp::UserResolve { .. }) => {
+                self.human_agent(&who, op)
             }
             AgentOp::DashboardGet => self.dashboard_get(&who),
             op @ (AgentOp::DashboardPublish { .. }
@@ -1886,6 +1919,7 @@ impl StoreSession<'_> {
         )?;
         let sender = self.get_agent(&message.sender)?;
         if changed == 1 {
+            self.human_received(message_id)?;
             self.web_state_changed(&sender.node_id)?;
         }
         if !self.local_node(&sender.node_id) {
@@ -2135,6 +2169,7 @@ impl StoreSession<'_> {
         self.record_gent_message(&sender.id, message.created_at)?;
         if !remote {
             self.record_gent_message(&recipient.id, message.created_at)?;
+            self.inbox_follow_up(&message)?;
         }
         if remote {
             self.record_web_demand(&recipient.node_id, &message.id)?;

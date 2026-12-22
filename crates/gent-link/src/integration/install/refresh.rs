@@ -123,6 +123,7 @@ fn refresh_one(home: &Path, layout: &Layout, binary: &Path) -> Result<Value> {
             desired.claude_wake = Some(claude_wake::Installation::new(&cfg));
         }
     }
+    desired.inbox_hooks = layout.host != Host::Quip;
     let changed = state.installed.as_ref() != Some(&desired)
         || layout
             .edits(state.installed.as_ref(), Some(&desired), false, true)?

@@ -103,6 +103,7 @@ fn refresh_recovers_interrupted_removal_and_keeps_custom_codex_routes() {
         Some(vscode::Installation::select(layout.directory.join("vscode-settings.json")).unwrap());
     mutate(&layout, &spec.home, Some(spec.clone())).unwrap();
     refresh_one(&spec.home, &layout, &spec.binary).unwrap();
+    spec.inbox_hooks = true;
     assert_eq!(layout.read().unwrap().1.installed, Some(spec.clone()));
     let (snapshot, mut state) = layout.read().unwrap();
     state.pending = Some(Transition { after: None });
@@ -150,6 +151,7 @@ fn codex_refresh_preserves_tool_approval_preferences_but_rejects_changed_command
     put(&layout.server, &(get(&layout.server) + preferences));
     let mut updated = spec.clone();
     updated.wake_socket = Some(layout.directory.join("native.sock"));
+    updated.inbox_hooks = true;
     mutate(&layout, &spec.home, Some(updated.clone())).unwrap();
     let text = get(&layout.server);
     let doc = Document::parse(Some(&text), Host::Codex).unwrap();
@@ -203,4 +205,37 @@ fn quip_refresh_retains_profile_binary_pin_and_host_approval() {
     put(&layout.server, &saved);
     retire_quip(std::slice::from_ref(&spec.home)).unwrap();
     assert!(!layout.server.exists());
+}
+
+#[test]
+fn inbox_upgrade_preserves_other_hooks_and_blocks_edits_to_managed_commands() {
+    for host in [Host::Codex, Host::ClaudeCode] {
+        let (_root, layout, spec) = fixture(host);
+        config::initialize(&spec.home, "refresh").unwrap();
+        let path = layout
+            .settings
+            .clone()
+            .unwrap_or_else(|| layout.directory.join("hooks.json"));
+        let user = json!({"hooks":[{"type":"command","command":"my-hook"}]});
+        put(&path, &json!({"hooks":{"PostToolUse":[user]}}).to_string());
+        mutate(&layout, &spec.home, Some(spec.clone())).unwrap();
+        assert_eq!(
+            refresh_one(&spec.home, &layout, &spec.binary).unwrap()["state"],
+            "refreshed"
+        );
+        let installed = layout.read().unwrap().1.installed.unwrap();
+        assert!(installed.inbox_hooks && layout.has_context(&installed).unwrap());
+        let original = get(&path);
+        let edited = original.replace("inbox-context", "user-command");
+        assert_ne!(edited, original);
+        put(&path, &edited);
+        assert!(refresh_one(&spec.home, &layout, &spec.binary).is_err());
+        assert!(mutate(&layout, &spec.home, None).is_err());
+        assert_eq!(get(&path), edited);
+        put(&path, &original);
+        mutate(&layout, &spec.home, None).unwrap();
+        let remaining: Value = serde_json::from_str(&get(&path)).unwrap();
+        assert_eq!(remaining["hooks"]["PostToolUse"], json!([user]));
+        assert!(!get(&path).contains("inbox-context"));
+    }
 }

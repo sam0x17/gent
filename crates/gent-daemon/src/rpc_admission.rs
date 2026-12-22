@@ -20,7 +20,8 @@ pub(super) async fn check(store: Arc<Mutex<Store>>, request: &Request) -> Result
             OwnerOp::WebCheckpoint { node_id }
             | OwnerOp::WebDeliveryDemand { node_id }
             | OwnerOp::WebDeliveryChecked { node_id, .. } => Some(node_id),
-            OwnerOp::DashboardClick { .. }
+            OwnerOp::HumanInbox { .. }
+            | OwnerOp::DashboardClick { .. }
             | OwnerOp::DashboardRefresh { .. }
             | OwnerOp::WorkReconcile { .. }
             | OwnerOp::WakeSpawnPending { .. }

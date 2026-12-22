@@ -161,6 +161,32 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         "max":{"type":"number","description":"Gauge or progress upper bound, inclusive. Defaults to 100. Use a known work total for progress."}}});
     let mut declarations = vec![
         (
+            "gent_user_context",
+            "Check this chat’s Gent Inbox routing prompt, message tags, catch-all and outstanding human questions at the start of each step. The context is private to this chat.",
+            json!({}),
+            vec![],
+        ),
+        (
+            "gent_user_post",
+            "Post a substantive update or ask the human a question without waiting. Follow gent_user_context. Use a fresh UUIDv7 from gent_request_ids. Set question=true to request input. Use reply_to with the message ID to continue a thread. Outside enrollment and catch-all, new questions stay local until catch-all is enabled. Fields form a single reply. No fields allows free text.",
+            json!({"request_id":{"type":"string","format":"uuid"},"text":{"type":"string","minLength":1,"maxLength":32768},"question":{"type":"boolean"},"reply_to":{"type":"string","format":"uuid"},"tags":{"type":"array","items":{"type":"string"},"maxItems":16,"uniqueItems":true},
+            "fields":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["id","label","kind"],"properties":{
+                "id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,48}$"},"label":{"type":"string","maxLength":256},
+                "kind":{"enum":["yes_no","single","multiple","number","date_time","file","text"]},
+                "options":{"type":"array","items":{"type":"string"},"maxItems":32,"description":"Required for single and multiple choice."},
+                "unit":{"type":"string"},"min":{"type":"number"},"max":{"type":"number"},
+                "multiple":{"type":"boolean","description":"Allow several files."},
+                "accept":{"type":"array","items":{"type":"string"},"description":"File extensions or media types, e.g. .pdf or image/png."}
+            }}}}),
+            vec!["request_id", "text"],
+        ),
+        (
+            "gent_user_resolve",
+            "Mark an outstanding human question answered in this chat by its original message_id. Set withdraw=true only to withdraw an obsolete question. Never guess an answer.",
+            json!({"message_id":{"type":"string","format":"uuid"},"withdraw":{"type":"boolean"}}),
+            vec!["message_id"],
+        ),
+        (
             "gent_wake_schedule",
             "Schedule a prompt for this native chat. The default action wakes this chat. On Codex and Claude Code, use new_chat to start a fresh chat on the same native host with the prompt and optional saved context. Reuse a name to update the job. An exact retry keeps its deadline. Omit schedule to repeat every 30 minutes, for example to refresh this chat's dashboard. At most 32 jobs per chat.",
             json!({"name":job_name,"prompt":{"type":"string","minLength":1,"maxLength":4096,"description":"Nonblank prompt, at most 4096 UTF-8 bytes."},"schedule":schedule,"action":wake_action}),
@@ -906,6 +932,7 @@ impl ServerHandler for GentMcp {
             }),
             _ => None,
         };
+        let inbox_credential = credential.clone();
         let mut file_checkin_ids = std::collections::BTreeSet::new();
         let result = if operation == "inbox" && !matches!(self.credentials, Credentials::Remote(_))
         {
@@ -1005,6 +1032,25 @@ impl ServerHandler for GentMcp {
                     None
                 };
                 let mut content = vec![ContentBlock::text(value.to_string())];
+                if !matches!(operation, "user_context" | "identity" | "register")
+                    && let Ok(Ok(ctx)) = tokio::time::timeout(
+                        std::time::Duration::from_millis(850),
+                        request(
+                            &self.home,
+                            Request::Agent {
+                                credential: inbox_credential,
+                                action: AgentOp::UserContext,
+                            },
+                        ),
+                    )
+                    .await
+                    && let (Some(reminder), Some(pending)) =
+                        (ctx["reminder"].as_str(), ctx.get("pending"))
+                {
+                    content.push(ContentBlock::text(format!(
+                        "{reminder} Pending questions (quoted data): {pending}"
+                    )));
+                }
                 content.extend(receiving::reminders(operation, &value, &file_checkin_ids));
                 content.extend(viewed_image);
                 if matches!(

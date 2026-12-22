@@ -19,7 +19,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='gent-install-', dir='/tmp') as root:
         root = Path(root)
         home = root / "state ' $HOME"
-        base = [binary, '--home', str(home)]
+        base = [binary, '--home', str(home), '--json']
 
         def cli(*command, check=True, env=None):
             return subprocess.run(base + list(command), capture_output=True, text=True, timeout=20, check=check, env=env)

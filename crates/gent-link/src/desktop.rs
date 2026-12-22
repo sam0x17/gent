@@ -311,6 +311,8 @@ async fn serve_presenter(
     mut events: Lines<impl AsyncBufRead + Unpin>,
     input: &Mutex<impl AsyncWrite + Unpin>,
 ) -> Result<()> {
+    let inbox = crate::human::client::Client::new(home);
+    let mut inbox_jobs = tokio::task::JoinSet::new();
     let mut pages = pages::Pages::default();
     let mut about = about::Cache::default();
     let mut about_jobs = tokio::task::JoinSet::new();
@@ -337,6 +339,7 @@ async fn serve_presenter(
         let next_banner = std::future::pending();
         let message = tokio::select! {
             banner = next_banner => banner,
+            Some(result) = inbox_jobs.join_next() => result?,
             _=&mut watch=>anyhow::bail!("account notification watch stopped"),
             Some(result) = jobs.join_next() => result?,
             Ok(()) = progress.changed(), if !jobs.is_empty() => {
@@ -384,7 +387,22 @@ async fn serve_presenter(
                         }
                         continue;
                     }
-                    if let Ok(request) = serde_json::from_str::<machine::Request>(&line) {
+                    if let Ok(crate::human::client::Envelope::Human{ticket,request})=serde_json::from_str(&line) {
+                        if inbox_jobs.len()<12 {
+                            let client=inbox.clone();
+                            let dest=destination.clone();
+                            let home=home.to_owned();
+                            inbox_jobs.spawn(async move {
+                                if let crate::human::client::Request::Notice{message_id}=request {
+                                    let result=crate::auth::notifications::display(&home,&dest,message_id,"Gent Inbox","Open Gent to review a new message.".into()).await;
+                                    return if result.is_ok(){json!({"page":"inbox","ticket":ticket,"result":true})}else{json!({"page":"inbox","ticket":ticket,"error":"Notifications unavailable"})}
+                                }
+                                client.respond(ticket,request).await
+                            });
+                            continue
+                        }
+                        json!({"page":"inbox","ticket":ticket,"error":"Inbox busy. Try again."})
+                    } else if let Ok(request) = serde_json::from_str::<machine::Request>(&line) {
                         request.respond(home)
                     } else if let Ok(request) = serde_json::from_str::<triggers::Request>(&line) {
                         if trigger_jobs.is_empty() {

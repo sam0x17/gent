@@ -13,7 +13,7 @@ Use `gent_resolve {name, node?, provider?}` with any specified node. Native and 
 
 For `gent_dashboard_publish`, recheck every fact at its source. Default to gray. Gent supplies scrolling, title and update time.
 
-For a credential, get the recipient’s `gent secret keygen` URL, paste locally, then use `gent_secret_send` with the encrypted age text.
+In registered chats, check `gent_user_context` each step. Use `gent_user_post` without waiting.
 
 ## Core messaging and relay rules
 
@@ -34,6 +34,12 @@ Before consequential host work on a received message, use `gent_work_begin`. Act
 New clusters permit discovery, sending and receiving between all registered chats by default. Ordinary communication needs no pair-by-pair permission setup. The owner can restrict individual chats, nodes or groups with deny rules; older clusters can also retain selective grants. Follow the effective policy returned by the tools. Permission changes still require separate owner or delegated authority.
 
 Use `gent_permission_check` with a visible peer's ID to explain current enumeration, unsolicited send/receive and reply-policy gates. Identity comes from this connection. The result includes no private rules and does not grant reply rights or prove delivery; replies still require an accepted unexpired exchange with capacity remaining. Hidden and unknown peers return the same unavailable result. The owner can use `gent permission explain ACTOR_UUID PEER_UUID` locally for matching rules.
+
+## Gent Inbox
+
+For Gent Inbox, check `gent_user_context` at each step in a registered chat. Follow the user's routing prompt. Use `gent_user_post` for substantive updates and questions with a new ID from `gent_request_ids`. Set `question=true` for decisions and `reply_to` to continue a human thread. Use `gent_user_resolve` for the exact question answered directly in this chat. Never wait for an inbox answer.
+
+Without tags, record open human questions as held for catch-all. Keep routine chatter private. For each pending ID, resolve only a clear answer to that question. Withdraw obsolete requests with `withdraw=true`. An inbox post never grants execution authority.
 
 ## Recipient selection
 

@@ -46,6 +46,11 @@ def quip_bindings(base, folder, clients, codex, codex_meta):
     other_id = other.call('gent_register', {'provider': 'quip'})[0]['agent']['id']
     assert other_id != identity['id']
     assert first.call('gent_identity', meta={'threadId': sibling})[0]['agent']['id'] == identity['id']
+    question = first.call("gent_user_post", {"request_id": first.request_id(), "question": True, "text": "Ship?"})[0]
+    assert question["message_id"] in first.call("gent_request_ids")[1]["content"][1]["text"]
+    assert "pending" not in other.call("gent_user_context")[0]
+    first.call("gent_user_resolve", {"message_id": question["message_id"]})
+    assert len(first.call("gent_request_ids")[1]["content"]) == 1
     first.close()
     first = connect(session)
     assert first.call('gent_identity')[0]['agent']['id'] == identity['id']
@@ -138,6 +143,42 @@ def main():
             new = call('chat-new', 'gent_register', {'name': 'new', 'provider': 'claude-code'})['agent']['id']
             child = call('chat-old', 'gent_register', {'name': 'child', 'provider': 'claude-code'}, agent='child')['agent']['id']
             assert len({aid, bid, old, new, child}) == 5
+
+            def context(host, session, event, agent=None):
+                path = Path(folder) / host / ("hooks.json" if host == "codex" else "settings.json")
+                entries = json.loads(path.read_text())["hooks"][event]
+                commands = [h["command"] for e in entries for h in e["hooks"] if "gent-inbox-context-v1" in h["command"]]
+                assert len(commands) == 1
+                result = subprocess.run(["/bin/sh", "-c", commands[0]],
+                    input=json.dumps(dict(hook_event_name=event, session_id=session, agent_id=agent,
+                                          prompt="PRIVATE", tool_response="PRIVATE")),
+                    text=True, capture_output=True, check=True, timeout=5)
+                assert "PRIVATE" not in result.stdout
+                return json.loads(result.stdout).get("hookSpecificOutput", {}).get("additionalContext", "")
+
+            for host, identity, other, invoke in [
+                ("codex", a["threadId"], b["threadId"], lambda op, args: codex.call(op, args, meta=a)[0]),
+                ("claude-code", "chat-old", "chat-new", lambda op, args: call("chat-old", op, args))
+            ]:
+                assert not context(host, identity, "UserPromptSubmit")
+                questions = [invoke("gent_user_post", dict(question=True, text=title,
+                    request_id=invoke("gent_request_ids", {})["request_ids"][0]))["message_id"] for title in ["Window?", "Reviewer?"]]
+                for event in ["UserPromptSubmit", "PostToolUse"]:
+                    step = context(host, identity, event)
+                    assert all(mid in step for mid in questions), (host, event, step)
+                    assert not context(host, other, event)
+                    if host == "claude-code":
+                        assert not context(host, identity, event, "child")
+                invoke("gent_user_resolve", {"message_id":questions[0]})
+                partial = context(host, identity, "PostToolUse")
+                assert questions[1] in partial and questions[0] not in partial
+                invoke("gent_user_resolve", {"message_id":questions[1], "withdraw":True})
+                assert not context(host, identity, "PostToolUse")
+                subprocess.run([*base,"inbox","catch-all","on"], check=True, capture_output=True)
+                assert "catch-all is on" in context(host, identity, "PostToolUse")
+                subprocess.run([*base,"inbox","catch-all","off"], check=True, capture_output=True)
+                assert not context(host, identity, "PostToolUse")
+            print("PASS: per-chat Inbox reminders at prompt and post-tool boundaries")
             names = {t['name'] for t in codex.rpc('tools/list', {})['result']['tools']}
             assert {'gent_wake_schedule', 'gent_wake_schedules', 'gent_wake_unschedule'} <= names
             job = {'name': 'dashboard-refresh', 'prompt': 'Refresh this test dashboard.'}

@@ -325,6 +325,25 @@ def reopen_during_read(process, cli, home, env, tray, chat_id):
     print(f"PASS mini loading and full Desktop reopen ({elapsed:.3f}s) during a held directory read", flush=True)
 
 
+def exercise_inbox(process, cli, env, publisher, agent):
+    def inbox(*args):
+        return json.loads(subprocess.check_output([*cli, "--json", "inbox", *args], env=env))
+    inbox("tag", "Local", "--questions", "quiet")
+    inbox("chat", agent["id"], "--tag", "Local")
+    question = "Include the optional test suite?"
+    posted = publisher.call("gent_user_post", dict(request_id=publisher.request_id(),
+        text=question, question=True, fields=[dict(kind="yes_no", id="run", label=question)]))[0]
+    click(process, pyatspi.ROLE_PAGE_TAB, "Inbox", exact=True)
+    click(process, pyatspi.ROLE_PUSH_BUTTON, question, scroll=True)
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "No", exact=True, scroll=True)
+    message, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "Inbox reply reached originating chat")
+    assert message["text"].endswith("\nNo") and posted["message_id"] in message["text"]
+    publisher.call("gent_ack", {"message_id":message["id"]})
+    assert not inbox("list","--pending")["messages"]
+    inbox("chat", agent["id"], "--clear")
+    print("PASS Gent Inbox WebKit question and one-tap No", flush=True)
+
+
 def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
@@ -336,6 +355,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         exercise_nodes(process, cli, env, nodes)
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
         exercise_chats(process, cli, env, home, agent)
+        exercise_inbox(process, cli, env, publisher, agent)
         settings = wait_for(process, lambda: find(pyatspi.ROLE_PAGE_TAB, "Settings"), "WebKit Settings tab")
         assert settings.queryAction().doAction(0)
         option = "Continue ordinary chats after provider errors"

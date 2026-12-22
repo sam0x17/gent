@@ -112,6 +112,7 @@ window.gentUI = (() => {
     });
   }
   function openAction(page, spec, row) {
+    if (spec.kind==="inbox_settings") { window.gentInbox.configure(row.id); return; }
     if (managing || (spec.row && !row?.actions.includes(spec.kind))) return;
     const action = {...spec.values, kind:spec.kind};
     if (row) action.id = row.id;
@@ -342,6 +343,7 @@ window.gentUI = (() => {
       const eligible = specs.filter(spec => row.actions?.includes(spec.kind));
       const label = row.name + " (" + row.id + ")";
       const more = eligible.filter(spec => !spec.destructive);
+      if (page==="chats" && row.state==="Registered") more.push({kind:"inbox_settings",title:"Inbox settings…"});
       if (more.length) {
         const trigger = manageButton("⋯",() => showMenu(trigger,more,page,row),"row-action");
         trigger.setAttribute("aria-label","More actions for " + label);

@@ -71,7 +71,7 @@ async fn details(home: &Path, notice: &Notice) -> (&'static str, String) {
     }
 }
 
-async fn display(
+pub(crate) async fn display(
     _home: &Path,
     destination: &Destination,
     _id: Uuid,

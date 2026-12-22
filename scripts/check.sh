@@ -63,6 +63,7 @@ target_dir="$(cargo metadata --no-deps --format-version 1 --locked |
 binary="$target_dir/debug/gent"
 python3 scripts/smoke_cli.py "$binary"
 python3 scripts/smoke_mcp.py "$binary"
+python3 scripts/smoke_inbox.py "$binary"
 python3 scripts/smoke_host_bindings.py "$binary"
 python3 scripts/prove_chat_names.py --gent "$binary"
 python3 scripts/smoke_config_edit.py "$binary"

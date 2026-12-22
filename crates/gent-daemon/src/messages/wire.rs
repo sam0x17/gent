@@ -22,7 +22,8 @@ pub const WEB_SUSPENSION_REVIEW_CAPABILITY: u8 = 16;
 // Capability 13 advertises a separate QUIC ALPN. Ordered record versions
 // remain unchanged in both directions, including after either peer rolls back.
 pub const CURRENT: u8 = PUBLICATION_VERSION;
-pub const CURRENT_CAPABILITY: u8 = WEB_SUSPENSION_REVIEW_CAPABILITY;
+pub const INBOX_CAPABILITY: u8 = 17;
+pub const CURRENT_CAPABILITY: u8 = INBOX_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -39,6 +40,7 @@ pub const NEGOTIATED: &[u8] = &[
     DASHBOARD_TIME_VERSION,
     NODE_SUSPENSION_CAPABILITY,
     WEB_SUSPENSION_REVIEW_CAPABILITY,
+    INBOX_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

@@ -279,6 +279,16 @@ impl Document {
             }
         }
     }
+    pub(super) fn hook_document(text: Option<&str>) -> Result<Self> {
+        // Both hosts' command hooks use a JSON file.
+        Self::parse(text, Host::ClaudeCode)
+    }
+    pub(super) fn inbox_hook(&self, event: &str) -> Result<Option<&Value>> {
+        self.selected_hook(event, super::inbox::ours)
+    }
+    pub(super) fn set_inbox_hook(self, event: &str, value: Option<&Value>) -> Result<String> {
+        self.set_selected_hook(event, super::inbox::ours, value)
+    }
     pub fn hooks_disabled(&self) -> bool {
         self.value["disableAllHooks"] == true
     }

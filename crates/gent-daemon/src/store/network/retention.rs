@@ -104,6 +104,7 @@ impl StoreSession<'_> {
                 Some(receipt_expires.context("receipt lacks a retention deadline")?),
                 None,
             ),
+            Event::HumanInbox { .. } => ("data", None, None),
             Event::Dashboard { .. } => ("control", None, None),
             Event::ConversationActivity { .. } => ("control", Some(timestamp + 86400), None),
             Event::Direct { address } => ("control", Some(address.expires_at), None),
@@ -129,7 +130,8 @@ impl StoreSession<'_> {
         // The per-peer dashboard revision serves the same deduplication role
         // as an announcement generation. Keep queued snapshots until they
         // enter the ordered stream; neither needs a sent retry ID per change.
-        let watermarked = announcement.is_some() || matches!(event, Event::Dashboard { .. });
+        let watermarked = announcement.is_some()
+            || matches!(event, Event::HumanInbox { .. } | Event::Dashboard { .. });
         // Replayed expired messages must not recreate negative receipts forever.
         // The same check prevents old local message snapshots from requeueing.
         if deadline.is_some_and(|d| d <= timestamp) {
@@ -174,7 +176,13 @@ impl StoreSession<'_> {
         // Only a published document needs V12. Ordinary records remain readable
         // by a V11 peer even if its daemon rolls back after enqueue.
         let compatible = negotiated.min(messages::wire::MESSAGE_DATES_VERSION);
-        let version = if matches!(&event, Event::Directory { envelope } if matches!(envelope.as_ref(), crate::messages::directory::Envelope::Push { .. }))
+        let version = if matches!(event, Event::HumanInbox { .. }) {
+            ensure!(
+                negotiated >= messages::wire::INBOX_CAPABILITY,
+                "inbox peer needs update"
+            );
+            messages::wire::PUBLICATION_VERSION
+        } else if matches!(&event, Event::Directory { envelope } if matches!(envelope.as_ref(), crate::messages::directory::Envelope::Push { .. }))
         {
             ensure!(negotiated >= 4, "directory push requires a version 4 peer");
             compatible

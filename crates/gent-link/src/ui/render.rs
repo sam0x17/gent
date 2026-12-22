@@ -95,6 +95,59 @@ fn fields(out: &mut String, value: &Value, depth: usize) {
     }
 }
 
+fn inbox_field(out: &mut String, field: &Value) {
+    let words = |key: &str| {
+        field[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(visible)
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    let kind = match field["kind"].as_str().unwrap_or("") {
+        "yes_no" => "Yes / No".to_owned(),
+        "single" => format!("Choose one — {}", words("options")),
+        "multiple" => format!("Choose one or more — {}", words("options")),
+        "file" => {
+            let kind = if field["multiple"] == true {
+                "Files"
+            } else {
+                "File"
+            };
+            let accept = words("accept");
+            format!(
+                "{kind} — {} (32 MiB each, four per reply)",
+                if accept.is_empty() {
+                    "any type"
+                } else {
+                    &accept
+                }
+            )
+        }
+        "date_time" => "Date and time with time zone".into(),
+        "number" => {
+            let mut desc = "Number".to_string();
+            for key in ["min", "max", "unit"] {
+                if !field[key].is_null()
+                    && let Some(v) = scalar(&field[key])
+                {
+                    let _ = write!(desc, " · {key} {v}");
+                }
+            }
+            desc
+        }
+        _ => "Text".into(),
+    };
+    let _ = writeln!(
+        out,
+        "    {}   {kind}   [{}]",
+        visible(field["label"].as_str().unwrap_or_default()),
+        visible(field["id"].as_str().unwrap_or_default())
+    );
+}
+
 pub(super) fn response(title: &str, value: &Value) -> String {
     let mut out = format!(
         "{}  {}\n",
@@ -122,6 +175,60 @@ pub(super) fn response(title: &str, value: &Value) -> String {
         }
         if let Some(next) = value["next"].as_str() {
             let _ = writeln!(out, "\n  {}", visible(next));
+        }
+    } else if title == "Inbox"
+        && let Some(messages) = value["messages"].as_array()
+    {
+        if messages.is_empty() {
+            out.push_str("  No matching messages.\n");
+        }
+        for m in messages {
+            let from = if m["user"] == true {
+                "You"
+            } else {
+                m["name"].as_str().unwrap_or("Chat")
+            };
+            let status = if m["needs_input"] == true {
+                "Needs input".into()
+            } else if let Some(s) = m["resolution"].as_str().or(m["delivery"].as_str()) {
+                label(s)
+            } else if m["read"] == true {
+                "Read".into()
+            } else {
+                "Unread".into()
+            };
+            let tags = m["tags"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(visible)
+                .collect::<Vec<_>>()
+                .join(" · ");
+            let _ = writeln!(
+                out,
+                "\n  {}   {}   {}",
+                super::paint(&visible(from), "1"),
+                status,
+                tags
+            );
+            let _ = writeln!(out, "  {}", visible(m["text"].as_str().unwrap_or_default()));
+            if m["needs_input"] == true {
+                for field in m["fields"].as_array().into_iter().flatten() {
+                    inbox_field(&mut out, field);
+                }
+            }
+            let _ = writeln!(
+                out,
+                "  Reply   gent inbox reply {} '…'",
+                m["id"].as_str().unwrap_or("")
+            );
+            if m["thread"] != m["id"] {
+                let _ = writeln!(out, "  Thread  {}", m["thread"].as_str().unwrap_or(""));
+            }
+        }
+        if let Some(next) = value["next"].as_i64() {
+            let _ = writeln!(out, "\n  Older messages   gent inbox list --after {next}");
         }
     } else if title == "Updates" {
         updates(&mut out, value);

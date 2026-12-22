@@ -456,6 +456,7 @@ impl StoreSession<'_> {
             )?;
         }
         match event {
+            Event::HumanInbox { batch } => self.receive_human(peer, batch),
             Event::Dashboard {
                 agent,
                 revision,
@@ -540,6 +541,7 @@ impl StoreSession<'_> {
                     )?
                 };
                 if delivered {
+                    self.human_received(&message.id)?;
                     self.save_message_date(&message.recipient, "gent", message.created_at)?;
                 }
                 if changed == 1 {
@@ -685,6 +687,7 @@ impl StoreSession<'_> {
                 // recipient becomes recent when it actually reaches this inbox.
                 self.record_gent_message(&recipient.id, self.timestamp)?;
                 self.record_relay_message(&message)?;
+                self.inbox_follow_up(&message)?;
                 self.web_state_changed(&recipient.node_id)?;
                 Ok(())
             }
@@ -955,15 +958,17 @@ impl Store {
         else {
             return Ok(());
         };
-        let (body, offset, control, compress): (Vec<u8>, usize, bool, bool) = self.db.query_row(
-            "SELECT body,offset,traffic<>'data',compress FROM network_events WHERE id=?1",
+        let (body, offset, control, compress, inbox): (Vec<u8>, usize, bool, bool,bool) = self.db.query_row(
+            "SELECT body,offset,traffic<>'data',compress,EXISTS(SELECT 1 FROM human_outbox WHERE event=?1) FROM network_events WHERE id=?1",
             [&id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?,r.get(4)?)),
         )?;
         let id = Uuid::parse_str(&id)?;
         let state = self.identity.state(&self.db)?;
         let session = self.network_session(&self.db, state);
-        let cancelled = cancelled || !session.queued_record_allowed(&peer, &body)?;
+        let cancelled = cancelled
+            || (inbox && !session.inbox_link_allowed(&peer))
+            || !session.queued_record_allowed(&peer, &body)?;
         if cancelled {
             let tx = self.db.unchecked_transaction()?;
             tx.execute(
@@ -1005,7 +1010,8 @@ impl Store {
                 if !cancelled {
                     let session = self.network_session(db, state.clone());
                     ensure!(
-                        session.queued_record_allowed(&peer, &body)?,
+                        (!inbox || session.inbox_link_allowed(&peer))
+                            && session.queued_record_allowed(&peer, &body)?,
                         "node suspension changed before encryption"
                     );
                     if let Some(subject) = &subject {

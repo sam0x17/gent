@@ -142,7 +142,8 @@ impl StoreSession<'_> {
                 }
                 None => vec![],
             },
-            Event::Direct { .. }
+            Event::HumanInbox { .. }
+            | Event::Direct { .. }
             | Event::NodeInvite { .. }
             | Event::Presence { .. }
             | Event::ConfigurationResult {

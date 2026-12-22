@@ -16,6 +16,7 @@ mod files;
 mod gateway;
 mod groups;
 mod hooks;
+mod human;
 mod integration;
 mod invitations;
 mod lifecycle;
@@ -120,6 +121,11 @@ enum Command {
     },
     /// Diagnose local setup without repairing state or running a model.
     Doctor(doctor::Options),
+    /// Read the human inbox, answer questions or configure chat enrollment.
+    Inbox {
+        #[command(subcommand)]
+        command: Option<human::Command>,
+    },
     /// Authorize a scheduled publisher or use its board-scoped credential.
     Dashboard {
         #[command(subcommand)]
@@ -763,14 +769,16 @@ async fn execute(mut cli: Cli) -> Result<()> {
         return Ok(());
     }
     let request_id = cli.request_id.unwrap_or_else(|| {
-        if matches!(
-            &cli.command,
-            Some(Command::Node {
-                command: Some(NodeCommand::Web {
-                    command: web::Command::Move { .. }
+        if matches!(&cli.command, Some(Command::Inbox { .. }))
+            || matches!(
+                &cli.command,
+                Some(Command::Node {
+                    command: Some(NodeCommand::Web {
+                        command: web::Command::Move { .. }
+                    })
                 })
-            })
-        ) {
+            )
+        {
             uuid::Uuid::now_v7().to_string()
         } else {
             uuid::Uuid::new_v4().to_string()
@@ -778,6 +786,18 @@ async fn execute(mut cli: Cli) -> Result<()> {
     });
     let explicit_binding_scope = cli.home.is_some() || cli.context.is_some();
     let root = root.context("cannot locate home; pass --home")?;
+    if let Some(Command::Integration {
+        command:
+            integration::Command::InboxContext {
+                host,
+                ref config_dir,
+            },
+    }) = cli.command
+    {
+        let result = integration::install::inbox::execute(&root, host, config_dir.clone()).await;
+        println!("{}", serde_json::to_string(&result)?);
+        return Ok(());
+    }
     // A retained host guard must pass unrelated human input even after Gent
     // is removed or archived. Its notification path still checks all scope
     // and recovery guards; errors become a blocking hook response.
@@ -1162,6 +1182,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
                 "this daemon does not report sync progress; update Gent and restart its daemon",
             )?,
         Some(Command::Nodes) => node::connections(&home).await?,
+        Some(Command::Inbox { command }) => human::run(&home, command, &request_id).await?,
         Some(Command::Dashboard { command }) => dashboard::run(&home, command).await?,
         Some(Command::Stats) => refresh_stats(&home).await?,
         Some(Command::Files { command }) => {

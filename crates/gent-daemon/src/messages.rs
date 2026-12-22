@@ -54,6 +54,9 @@ impl Registration {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Event {
+    HumanInbox {
+        batch: serde_json::Value,
+    },
     Dashboard {
         agent: Registration,
         revision: u64,
@@ -131,7 +134,8 @@ impl Event {
             | Self::ConversationActivity { .. }
             | Self::Directory { .. }
             | Self::Direct { .. } => true,
-            Self::NodeInvite { .. }
+            Self::HumanInbox { .. }
+            | Self::NodeInvite { .. }
             | Self::Mesh { .. }
             | Self::OwnerPreparation { .. }
             | Self::ConfigurationRequest { .. }

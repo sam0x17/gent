@@ -9,6 +9,8 @@
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="directory.css">
   <link rel="stylesheet" href="dashboard.css">
+  <link rel="stylesheet" href="inbox.css">
+  <script defer src="inbox.js"></script>
   <script defer src="ui.js"></script>
   <script defer src="controls.js"></script>
   <script defer src="settings.js"></script>
@@ -32,6 +34,7 @@
   </section>
   <main>
     <section id="dashboard" class="page dashboard-page" hidden><div id="dashboard-content"></div></section>
+    <section id="inbox" class="page" hidden></section>
     <section id="triggers" class="page" hidden>
       <header class="page-head"><h1>Triggers</h1><button id="trigger-add" type="button" disabled>Create trigger</button></header>
       <label class="field">Machine<select id="trigger-machine" disabled></select></label>

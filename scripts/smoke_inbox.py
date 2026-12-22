@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Prove the owner and agent APIs against a disposable Gent node."""
+
+import json
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from mcp_client import Client
+
+
+def run(binary, browser=None):
+    with tempfile.TemporaryDirectory(prefix="gent-inbox-") as root:
+        home = Path(root) / "state"
+        base = [str(binary), "--home", str(home)]
+
+        def cli(*args):
+            proc = subprocess.run(base + ["--json", *args], capture_output=True, text=True)
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+            return json.loads(proc.stdout)
+
+        cli("cluster", "new", "proof", "--local")
+        daemon = subprocess.Popen(base + ["daemon", "run"], stdout=subprocess.DEVNULL)
+        clients = []
+
+        def chat(name):
+            client = Client(base + ["mcp", "serve", "--binding", str(home / "bindings" / name)])
+            clients.append(client)
+            return client, client.call("gent_register", {"name": name, "provider": "agents"})[0]["agent"][
+                "id"
+            ]
+
+        try:
+            deadline = time.monotonic() + 15
+            while not (home / "daemon.sock").exists():
+                assert daemon.poll() is None and time.monotonic() < deadline
+                time.sleep(0.05)
+            a, aid = chat("Builder")
+            b, _ = chat("QA")
+
+            def post(client, text, fields=None, **kwargs):
+                args = dict(
+                    text=text,
+                    question=fields is not None,
+                    fields=fields or [],
+                    request_id=client.request_id(),
+                    **kwargs,
+                )
+                return client.call("gent_user_post", args)[0]
+
+            assert not a.call("gent_user_context")[0]["enrolled"]
+            question = [dict(id="go", label="Run tests?", kind="yes_no")]
+            hidden = post(b, "Run tests?", question)
+            assert hidden["held"] and not cli("inbox")["messages"]
+            cli("inbox", "catch-all", "on")
+            assert cli("inbox", "list", "--pending")["messages"][0]["id"] == hidden["message_id"]
+            cli("inbox", "catch-all", "off")
+            b.call("gent_user_resolve", {"message_id": hidden["message_id"]})
+            assert not cli("inbox", "list", "--pending")["messages"]
+            cli("inbox", "tag", "Work", "--description", "Builds", "--questions", "quiet")
+            cli("inbox", "chat", aid, "--tag", "Work", "--prompt", "Report progress")
+            ctx = a.call("gent_user_context")[0]
+            assert ctx["prompt"] == "Report progress" and ctx["tags"] == ["Work"]
+            update = post(a, "First build finished.")
+            first = post(a, "Run tests?", question)
+            second = post(a, "Which build?", [], reply_to=first["message_id"])
+            assert second["thread"] == first["thread"]
+            assert len(a.call("gent_user_context")[0]["pending"]) == 2
+            assert "pending" not in b.call("gent_user_context")[0]
+            b.call("gent_user_resolve", {"message_id": second["message_id"]}, error=True)
+            a.call("gent_user_resolve", {"message_id": second["message_id"]})
+            assert len(a.call("gent_user_context")[0]["pending"]) == 1
+            assert not cli("inbox", "list", "--pending")["messages"][0]["notify"]
+            cli("inbox", "retag", second["message_id"], "--tag", "General")
+            assert len(cli("inbox", "list", "--tag", "General")["messages"]) == 2
+            cli("inbox", "read", first["message_id"])
+            req = a.request_id()
+            args = ["--request-id", req, "inbox", "reply", first["message_id"], "--answers", '{"go":false}']
+            sent = cli(*args)
+            assert cli(*args)["duplicate"] and sent["message_id"]
+            assert "pending" not in a.call("gent_user_context")[0]
+            received = a.call("gent_inbox")[0]
+            assert len(received) == 1 and received[0]["text"].endswith("No")
+            a.call("gent_ack", {"message_id": sent["message_id"]})
+            follow = post(a, "Skipping tests.", reply_to=sent["message_id"])
+            assert follow["thread"] == first["thread"]
+            assert cli("inbox")["messages"][0]["notify"]
+            fields = [
+                dict(id="build", label="Build report", kind="file", accept=[".txt"]),
+                dict(id="platforms", label="Platforms", kind="multiple", options=["Mac", "Linux"]),
+                dict(id="run", label="Rerun?", kind="yes_no"),
+                dict(id="target", label="Where?", kind="single", options=["Dev", "Prod"]),
+                dict(id="count", label="Builders", kind="number", min=1, max=6, unit="workers"),
+                dict(id="when", label="Start", kind="date_time"),
+                dict(id="notes", label="Notes", kind="text"),
+            ]
+            form = post(a, "Choose a test plan.", fields)
+            report = home / "report.txt"
+            report.write_text("Test results")
+            answers = dict(
+                platforms=["Mac", "Linux"],
+                run=False,
+                target="Dev",
+                count=2,
+                when="2027-12-22T13:45 UTC",
+                notes="Ready",
+            )
+            args = [
+                "--request-id",
+                a.request_id(),
+                "inbox",
+                "reply",
+                form["message_id"],
+                "--answers",
+                json.dumps(answers),
+                "--file",
+                "build=" + str(report),
+            ]
+            cli(*args)
+            assert cli(*args)["duplicate"]
+            message = a.call("gent_inbox")[0][0]
+            assert "2 workers" in message["text"] and "Rerun? — No" in message["text"]
+            assert message["attachments"][0]["name"] == "report.txt" and str(home) not in message["text"]
+            assert a.call("gent_file_status", {"file_id": message["attachments"][0]["id"]})[0]
+            cli("inbox", "chat", aid, "--clear")
+            cli("inbox", "reply", update["message_id"], "Tell me more")
+            assert not a.call("gent_user_context")[0]["enrolled"]
+            if browser:
+                cli("inbox", "chat", aid, "--tag", "General")
+                post(
+                    a,
+                    "Review build files.",
+                    [
+                        fields[0],
+                        dict(
+                            id="images",
+                            label="Screenshots",
+                            kind="file",
+                            accept=["image/png"],
+                            multiple=True,
+                        ),
+                        fields[2],
+                    ],
+                )
+                post(a, "Run tests?", question)
+                browser(base, home, a)
+            print("Gent Inbox CLI and MCP proof passed")
+        finally:
+            for c in clients:
+                c.close()
+            daemon.terminate()
+            daemon.wait(timeout=15)
+
+
+def check_browser(base, home, sender):
+    """Optional extended proof with playwright-core on NODE_PATH and CHROME set."""
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    key = home / "inbox.key"
+    server = subprocess.Popen(base + ["inbox", "serve", "--port", str(port), "--token-file", str(key)])
+    try:
+        deadline = time.monotonic() + 10
+        while not key.is_file() or not key.stat().st_size:
+            assert server.poll() is None and time.monotonic() < deadline
+            time.sleep(0.05)
+        script = Path(__file__).resolve().with_name("inbox_browser.mjs")
+        subprocess.run(["node", script, str(port), key], cwd=script.parent.parent, check=True, timeout=90)
+        items = sender.call("gent_inbox")[0]
+        assert sum(m["text"].endswith("\nNo") for m in items) == 1
+        assert any(len(m.get("attachments", [])) == 2 for m in items)
+    finally:
+        server.terminate()
+        server.wait(timeout=5)
+
+
+if __name__ == "__main__":
+    run(Path(sys.argv[1]).resolve(), check_browser if "--browser" in sys.argv[2:] else None)

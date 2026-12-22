@@ -2,7 +2,7 @@
   const {byId,el,notice,readNotice,request,send,button,setActions,completed,operationProgress,external,directory,closeDialog} = window.gentUI;
   const settings = window.gentSettings, dashboards = window.gentDashboards;
   const pages = [
-    ["dashboard","Dashboard"], ["triggers","Triggers"], ["status","Nodes"], ["chats","Chats"],
+    ["dashboard","Dashboard"], ["inbox","Inbox"], ["triggers","Triggers"], ["status","Nodes"], ["chats","Chats"],
     ["stats","Stats"], ["settings","Settings"], ["permissions","Permissions"], ["about","About"]
   ];
   const tabs = new Map(), reads = new Set(), reread = new Set();
@@ -86,6 +86,7 @@
     if (!visible) return;
     switch (current) {
       case "dashboard": if (live) dashboards?.refresh?.(); break;
+      case "inbox": window.gentInbox.load(); break;
       case "status": service(); read("cluster"); read("node_suspension_status"); break;
       case "triggers": window.gentTriggers.load(); break;
       case "settings": settings.load(); break;
@@ -117,6 +118,7 @@
     const wasVisible=visible, old=current;
     if (message.show) { visible=true; request("machine_choice"); }
     if (typeof message.visible==="boolean") visible=message.visible;
+    window.gentInbox?.visibility(visible,()=>select("inbox"));
     if (message.show && tabs.has(message.tab)) current=message.tab;
     if (!visible && lastStatusRead === null) service();
     if (wasVisible===visible && old===current) return;
@@ -238,6 +240,7 @@
     reads.delete(m.page);
     switch (m.page) {
       case "dashboard": dashboards?.receive(m); break;
+      case "inbox": window.gentInbox.receive(m); break;
       case "cluster":
         byId("account-title").textContent=m.title==="Set up this node" ? "Account and setup" : m.title || "Account";
         byId("account-detail").textContent=m.detail || ""; setActions("cluster",m.actions);

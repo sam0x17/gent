@@ -77,6 +77,9 @@ impl StoreSession<'_> {
             && network::active_peer(&self.state, peer, &member.signing_key, self.timestamp).is_ok()
         {
             self.dashboard_sync(peer, &member.signing_key)?;
+            if version >= crate::messages::wire::INBOX_CAPABILITY {
+                self.human_sync_peer(peer)?;
+            }
             // An idle publisher may learn of a reader's upgrade only from the
             // reader's incoming record. Send its retained dates on that proof.
             if learned_message_dates {

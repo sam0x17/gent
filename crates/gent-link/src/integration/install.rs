@@ -3,6 +3,7 @@ mod claude_runtime;
 mod quip;
 pub(crate) use quip::quip_installed;
 pub(super) mod document;
+pub(crate) mod inbox;
 pub(crate) mod refresh;
 use crate::managed_file as files;
 pub(super) use claude_runtime::{ClaudeRuntime, claude_runtime_pinned, claude_runtime_target};
@@ -50,6 +51,8 @@ struct Spec {
     binary: PathBuf,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quip_created_settings: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    inbox_hooks: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wake_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -485,6 +488,7 @@ impl Layout {
             || after.is_some_and(|s| s.claude_wake.is_some());
         let plugin_before = self.plugin_files(before)?;
         let plugin_after = self.plugin_files(after)?;
+        let context_specs = (before, after);
         let guard_before = self.guard_fragment(before)?;
         let guard_after = self.guard_fragment(after)?;
         let before = before.map(|s| s.fragments(self.host)).transpose()?;
@@ -561,6 +565,7 @@ impl Layout {
                 });
             }
         }
+        self.context_edits(&mut edits, context_specs.0, context_specs.1, recovery)?;
         edits.append(&mut ide_edits);
         Ok(edits)
     }
@@ -710,6 +715,7 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
             home: home.clone(),
             binary: std::fs::canonicalize(std::env::current_exe()?)?,
             quip_created_settings: false,
+            inbox_hooks: args.host != Host::Quip,
             wake_socket,
             claude_wake: None,
             codex_ide: None,
@@ -867,6 +873,12 @@ fn inspect(layout: &Layout, home: &Path) -> Result<Value> {
         for (path, content) in layout.plugin_files(state.installed.as_ref())? {
             exact &= Snapshot::read(&path)?.text == content;
         }
+    }
+    if let Some(spec) = state.installed.as_ref().filter(|s| s.inbox_hooks) {
+        let installed = layout.has_context(spec)?;
+        exact &= installed;
+        result["inbox_context"] =
+            json!({"hooks_configured":installed,"activation":"host_controlled"});
     }
     let mut disabled = false;
     if let Some(path) = &layout.settings {

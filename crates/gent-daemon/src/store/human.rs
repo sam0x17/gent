@@ -1,0 +1,605 @@
+//! Human inbox. Owner access is separate from a chat's message mailbox.
+//! Every write, including the Gent message that carries a human reply,
+//! commits in the enclosing daemon transaction.
+use super::*;
+use gent_protocol::inbox::{Action, DEFAULT_PROMPT, Enrollment, Field, Tag};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+mod forms;
+mod replication;
+mod replies;
+mod views;
+
+const MAX_RECORD: usize = 128 * 1024;
+const GENERAL: &str = "General";
+const MAX_OPEN: usize = 64;
+const MAX_STORAGE: i64 = 256 * 1024 * 1024;
+
+#[derive(Debug)]
+struct Full;
+impl std::fmt::Display for Full {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("Gent Inbox storage is full")
+    }
+}
+impl std::error::Error for Full {}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Entry {
+    id: String,
+    thread: String,
+    chat: String,
+    name: String,
+    at: i64,
+    user: bool,
+    question: bool,
+    text: String,
+    tags: Vec<String>,
+    fields: Vec<Field>,
+    reply_to: Option<String>,
+    fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    submission: Option<String>,
+    attachments: Vec<FileDescriptor>,
+}
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Doc {
+    Entry(Box<Entry>),
+    Tag {
+        name: String,
+        settings: Tag,
+    },
+    Chat {
+        chat: String,
+        enrollment: Enrollment,
+    },
+    Retag {
+        id: String,
+        tags: Vec<String>,
+    },
+    CatchAll {
+        enabled: bool,
+    },
+    Read {
+        id: String,
+    },
+    Closed {
+        id: String,
+        chat: String,
+        reason: Reason,
+    },
+    Received {
+        id: String,
+    },
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    Answered,
+    AnsweredInChat,
+    Withdrawn,
+}
+
+fn valid_tags(names: &[String]) -> Result<()> {
+    ensure!(
+        names.len() <= 16 && names.iter().collect::<BTreeSet<_>>().len() == names.len(),
+        "expected at most 16 distinct inbox tags"
+    );
+    for s in names {
+        ensure!(
+            !s.is_empty() && s.len() <= 64 && s.trim() == s && !s.chars().any(char::is_control),
+            "invalid inbox tag"
+        );
+    }
+    Ok(())
+}
+fn id(s: &str) -> Result<()> {
+    ensure!(
+        Uuid::parse_str(s).is_ok_and(|u| !u.is_nil() && u.to_string() == s),
+        "invalid inbox ID"
+    );
+    Ok(())
+}
+impl Doc {
+    fn key(&self) -> Result<String> {
+        Ok(match self {
+            Self::Entry(e) => {
+                id(&e.id)?;
+                id(&e.chat)?;
+                id(&e.thread)?;
+                if let Some(parent) = &e.reply_to {
+                    id(parent)?;
+                }
+                if let Some(submission) = &e.submission {
+                    id(submission)?;
+                    ensure!(e.user, "invalid submission");
+                }
+                config::label(&e.name)?;
+                valid_tags(&e.tags)?;
+                forms::validate(&e.fields)?;
+                ensure!(
+                    e.text.len() <= 32768
+                        && !e.text.trim().is_empty()
+                        && !e.text.contains('\0')
+                        && (e.fields.is_empty() || e.question)
+                        && e.at > 0
+                        && e.attachments.len() <= 4,
+                    "invalid inbox message"
+                );
+                format!("m/{}", e.id)
+            }
+            Self::Tag { name, settings } => {
+                valid_tags(std::slice::from_ref(name))?;
+                ensure!(
+                    settings.description.len() <= 512,
+                    "tag description exceeds 512 bytes"
+                );
+                format!("tag/{name}")
+            }
+            Self::Chat { chat, enrollment } => {
+                id(chat)?;
+                valid_tags(&enrollment.tags)?;
+                ensure!(enrollment.prompt.len() <= 4096, "prompt exceeds 4096 bytes");
+                format!("chat/{chat}")
+            }
+            Self::Retag { id: msg, tags } => {
+                id(msg)?;
+                valid_tags(tags)?;
+                format!("retag/{msg}")
+            }
+            Self::CatchAll { .. } => "away".into(),
+            Self::Read { id: msg } => {
+                id(msg)?;
+                format!("read/{msg}")
+            }
+            Self::Received { id: msg } => {
+                id(msg)?;
+                format!("received/{msg}")
+            }
+            Self::Closed { id: msg, chat, .. } => {
+                id(msg)?;
+                id(chat)?;
+                format!("closed/{msg}")
+            }
+        })
+    }
+}
+pub(super) fn schema(db: &Connection) -> Result<()> {
+    db.execute_batch("CREATE TABLE IF NOT EXISTS human_items(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE NOT NULL, clock INTEGER NOT NULL,
+        origin TEXT NOT NULL, doc TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS human_conversation ON human_items(json_extract(doc,'$.chat'),seq) WHERE k GLOB 'm/*';
+        CREATE INDEX IF NOT EXISTS human_clock ON human_items(clock);
+        CREATE TABLE IF NOT EXISTS human_held(id TEXT PRIMARY KEY,chat TEXT NOT NULL,entry TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS human_resolved(id TEXT PRIMARY KEY,chat TEXT NOT NULL,fingerprint TEXT NOT NULL,thread TEXT NOT NULL,retire_after INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS human_outbox(event TEXT PRIMARY KEY,away INTEGER);
+        CREATE TRIGGER IF NOT EXISTS human_event_done AFTER DELETE ON network_events BEGIN DELETE FROM human_outbox WHERE event=OLD.id; END;
+        CREATE INDEX IF NOT EXISTS human_submission ON human_items(json_extract(doc,'$.submission')) WHERE k GLOB 'm/*';
+        CREATE TABLE IF NOT EXISTS human_peers(peer TEXT PRIMARY KEY,link BLOB NOT NULL,cursor INTEGER NOT NULL,availability INTEGER,seen INTEGER);
+        CREATE TRIGGER IF NOT EXISTS human_forget AFTER DELETE ON network_links BEGIN DELETE FROM human_peers WHERE peer=OLD.peer; END;
+        CREATE TABLE IF NOT EXISTS human_usage(singleton INTEGER PRIMARY KEY,bytes INTEGER NOT NULL);
+        INSERT OR IGNORE INTO human_usage VALUES(1,0);
+        CREATE TRIGGER IF NOT EXISTS human_usage_add AFTER INSERT ON human_items BEGIN UPDATE human_usage SET bytes=bytes+length(CAST(NEW.doc AS BLOB)); END;
+        CREATE TRIGGER IF NOT EXISTS human_usage_drop AFTER DELETE ON human_items BEGIN UPDATE human_usage SET bytes=bytes-length(CAST(OLD.doc AS BLOB)); END;")?;
+    Ok(())
+}
+
+impl StoreSession<'_> {
+    fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
+        let body: Option<String> = self
+            .db
+            .query_row("SELECT doc FROM human_items WHERE k=?1", [key], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        body.map(|v| Ok(serde_json::from_str(&v)?)).transpose()
+    }
+    fn human_entry(&self, id: &str) -> Result<Option<Box<Entry>>> {
+        Ok(match self.human_doc(&format!("m/{id}"))? {
+            Some(Doc::Entry(e)) => Some(e),
+            _ => None,
+        })
+    }
+    fn human_held(&self, id: &str) -> Result<Option<Box<Entry>>> {
+        let s: Option<String> = self
+            .db
+            .query_row("SELECT entry FROM human_held WHERE id=?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        s.map(|v| Ok(serde_json::from_str(&v)?)).transpose()
+    }
+    fn enrollment(&self, chat: &str) -> Result<Enrollment> {
+        Ok(match self.human_doc(&format!("chat/{chat}"))? {
+            Some(Doc::Chat { enrollment, .. }) => enrollment,
+            _ => Enrollment::default(),
+        })
+    }
+    fn catch_all(&self) -> Result<bool> {
+        Ok(matches!(
+            self.human_doc("away")?,
+            Some(Doc::CatchAll { enabled: true })
+        ))
+    }
+
+    fn human_put(&self, doc: Doc) -> Result<()> {
+        let clock: i64 = self.db.query_row(
+            "SELECT coalesce(max(clock),0)+1 FROM human_items",
+            [],
+            |r| r.get(0),
+        )?;
+        self.merge_item(doc, clock, self.identity.node.id())?;
+        Ok(())
+    }
+    fn merge_item(&self, doc: Doc, clock: i64, origin: &str) -> Result<bool> {
+        let k = doc.key()?;
+        let current: Option<(i64, String, i64)> = self
+            .db
+            .query_row(
+                "SELECT clock,origin,length(CAST(doc AS BLOB)) FROM human_items WHERE k=?1",
+                [&k],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let answer_wins = matches!(
+            doc,
+            Doc::Closed {
+                reason: Reason::Answered,
+                ..
+            }
+        ) && matches!(
+            self.human_doc(&k)?,
+            Some(Doc::Closed {
+                reason: Reason::AnsweredInChat | Reason::Withdrawn,
+                ..
+            })
+        );
+        if !answer_wins
+            && current
+                .as_ref()
+                .is_some_and(|(c, o, _)| (*c, o.as_str()) >= (clock, origin))
+        {
+            return Ok(false);
+        }
+        // Never let a concurrent in-chat cleanup obscure an accepted answer.
+        if let Doc::Closed { id, reason, .. } = &doc
+            && !matches!(reason, Reason::Answered)
+            && matches!(
+                self.human_doc(&format!("closed/{id}"))?,
+                Some(Doc::Closed {
+                    reason: Reason::Answered,
+                    ..
+                })
+            )
+        {
+            return Ok(false);
+        }
+        let body = serde_json::to_string(&doc)?;
+        ensure!(body.len() <= MAX_RECORD, "inbox record too large");
+        let used: i64 = self
+            .db
+            .query_row("SELECT bytes FROM human_usage", [], |r| r.get(0))?;
+        // Leave space for receipts and answers to questions already admitted.
+        let limit = if matches!(&doc, Doc::Entry(e) if !e.user) {
+            MAX_STORAGE - 8 * 1024 * 1024
+        } else {
+            MAX_STORAGE
+        };
+        if used - current.as_ref().map_or(0, |r| r.2) + body.len() as i64 > limit {
+            return Err(Full.into());
+        }
+        if let Doc::CatchAll { enabled } = &doc {
+            // An offline peer must not momentarily enable a superseded switch.
+            // Replay current records for any batch retired with the old switch.
+            self.db.execute("UPDATE human_peers SET cursor=0 WHERE peer IN (SELECT n.peer FROM network_events n JOIN human_outbox o ON o.event=n.id WHERE o.away<>?1)",[enabled])?;
+            self.db.execute("UPDATE network_events SET cancelled=1 WHERE id IN (SELECT event FROM human_outbox WHERE away<>?1)",[enabled])?;
+        }
+        if current.is_some() {
+            self.db
+                .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
+        }
+        self.db.execute(
+            "INSERT INTO human_items(k,clock,origin,doc) VALUES(?1,?2,?3,?4)",
+            params![k, clock, origin, body],
+        )?;
+        Ok(true)
+    }
+
+    // Storage pressure in an optional replica must not stop the ordered
+    // transport carrying unrelated traffic. Expose incomplete sync to owners.
+    fn replica_result<T>(&self, result: Result<T>) -> Result<Option<T>> {
+        match result {
+            Ok(v) => Ok(Some(v)),
+            Err(e) if e.is::<Full>() => {
+                self.db.execute(
+                    "INSERT OR IGNORE INTO metadata VALUES('human_overflow','1')",
+                    [],
+                )?;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
+    fn publish_held(&self) -> Result<()> {
+        if !self.catch_all()? {
+            return Ok(());
+        }
+        let mut stmt = self.db.prepare("SELECT entry FROM human_held")?;
+        let entries = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for body in entries {
+            let e: Box<Entry> = serde_json::from_str(&body)?;
+            let id = e.id.clone();
+            if self
+                .get_agent(&e.chat)
+                .is_ok_and(|a| !a.revoked && self.local_node(&a.node_id))
+                && self.human_doc(&format!("closed/{}", e.id))?.is_none()
+                && self
+                    .replica_result(self.human_put(Doc::Entry(e)))?
+                    .is_none()
+            {
+                break;
+            }
+            self.db
+                .execute("DELETE FROM human_held WHERE id=?1", [id])?;
+        }
+        Ok(())
+    }
+
+    fn check_tag_names(&self, tags: &[String]) -> Result<()> {
+        valid_tags(tags)?;
+        for name in tags {
+            ensure!(
+                name == GENERAL || self.human_doc(&format!("tag/{name}"))?.is_some(),
+                "unknown inbox tag"
+            );
+        }
+        Ok(())
+    }
+    pub(super) fn human_agent(&mut self, who: &Agent, op: AgentOp) -> Result<Value> {
+        self.authorize_registration_admin(self.identity.node.id())?;
+        let fingerprint = hash(&serde_json::to_string(&op)?);
+        match op {
+            AgentOp::UserContext => self.user_context(&who.id),
+            AgentOp::UserResolve {
+                message_id,
+                withdraw,
+            } => {
+                if self
+                    .db
+                    .prepare_cached("SELECT 1 FROM human_resolved WHERE id=?1 AND chat=?2")?
+                    .exists(params![message_id, who.id])?
+                {
+                    return Ok(json!({"duplicate":true,"resolved":true}));
+                }
+                let item = self
+                    .human_entry(&message_id)?
+                    .or(self.human_held(&message_id)?)
+                    .context(UNAVAILABLE)?;
+                ensure!(item.chat == who.id && item.question, UNAVAILABLE);
+                if let Some(status) = self.human_doc(&format!("closed/{message_id}"))? {
+                    return Ok(json!({"duplicate":true,"status":status}));
+                }
+                if self
+                    .db
+                    .execute("DELETE FROM human_held WHERE id=?1", [&message_id])?
+                    == 0
+                {
+                    self.human_put(Doc::Closed {
+                        id: message_id,
+                        chat: who.id.clone(),
+                        reason: if withdraw {
+                            Reason::Withdrawn
+                        } else {
+                            Reason::AnsweredInChat
+                        },
+                    })?;
+                    self.sync_human()?;
+                } else {
+                    self.db.execute(
+                        "DELETE FROM human_resolved WHERE retire_after<=?1",
+                        [self.timestamp],
+                    )?;
+                    self.db.execute(
+                        "INSERT INTO human_resolved VALUES(?1,?2,?3,?4,?5)",
+                        params![
+                            message_id,
+                            who.id,
+                            item.fingerprint,
+                            item.thread,
+                            self.timestamp + requests::LIFETIME + requests::CLOCK_SKEW
+                        ],
+                    )?;
+                }
+                Ok(json!({"resolved":true}))
+            }
+            AgentOp::UserPost {
+                request_id,
+                text,
+                question,
+                fields,
+                mut tags,
+                reply_to,
+            } => {
+                // A post is not an ordinary send. Keep the two ID spaces
+                // disjoint even if the agent accidentally reuses a request ID.
+                let mid = gent_crypto::scoped_id(
+                    b"gent/inbox-post/v1\0",
+                    &[
+                        Uuid::parse_str(&who.id)?.as_bytes(),
+                        Uuid::parse_str(&request_id)?.as_bytes(),
+                    ],
+                )
+                .to_string();
+                if let Some(old) = self.human_entry(&mid)?.or(self.human_held(&mid)?) {
+                    ensure!(
+                        old.fingerprint == fingerprint,
+                        "request ID already used for a different post"
+                    );
+                    return Ok(
+                        json!({"message_id":mid,"thread":old.thread,"duplicate":true,"held":self.human_held(&mid)?.is_some()}),
+                    );
+                }
+                if let Some((old, thread)) = self
+                    .db
+                    .query_row(
+                        "SELECT fingerprint,thread FROM human_resolved WHERE id=?1 AND chat=?2",
+                        params![mid, who.id],
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                    )
+                    .optional()?
+                {
+                    ensure!(
+                        old == fingerprint,
+                        "request ID already used for a different post"
+                    );
+                    return Ok(
+                        json!({"message_id":mid,"thread":thread,"duplicate":true,"resolved":true}),
+                    );
+                }
+                requests::admit(&request_id, self.timestamp)?;
+                let enroll = self.enrollment(&who.id)?;
+                let parent = if let Some(target) = &reply_to {
+                    let e = self.human_entry(target)?.context(UNAVAILABLE)?;
+                    ensure!(e.chat == who.id, UNAVAILABLE);
+                    Some(e)
+                } else {
+                    None
+                };
+                self.check_tag_names(&tags)?;
+                let enrolled = !enroll.tags.is_empty();
+                for name in enroll.tags {
+                    if !tags.contains(&name) {
+                        tags.push(name);
+                    }
+                }
+                let thread = parent
+                    .as_ref()
+                    .map_or_else(|| mid.clone(), |e| e.thread.clone());
+                let held =
+                    !enrolled && !self.catch_all()? && !parent.as_ref().is_some_and(|p| p.user);
+                ensure!(
+                    enrolled || question || parent.as_ref().is_some_and(|p| p.user),
+                    "chat is not enrolled in Gent Inbox"
+                );
+                if question {
+                    ensure!(
+                        self.pending_questions(&who.id)?.len() < MAX_OPEN,
+                        "too many open inbox questions for this chat"
+                    );
+                }
+                let doc = Doc::Entry(Box::new(Entry {
+                    id: mid.clone(),
+                    thread: thread.clone(),
+                    chat: who.id.clone(),
+                    name: who.name.clone(),
+                    at: self.timestamp,
+                    user: false,
+                    question,
+                    text,
+                    tags,
+                    fields,
+                    reply_to,
+                    fingerprint,
+                    submission: None,
+                    attachments: vec![],
+                }));
+                doc.key()?;
+                if held {
+                    let Doc::Entry(e) = doc else { unreachable!() };
+                    let body = serde_json::to_string(&e)?;
+                    ensure!(
+                        body.len() <= MAX_RECORD
+                            && self
+                                .db
+                                .query_row("SELECT COUNT(*) FROM human_held", [], |r| r
+                                    .get::<_, u64>(0))?
+                                < 512,
+                        "held questions quota exceeded"
+                    );
+                    self.db.execute(
+                        "INSERT INTO human_held VALUES(?1,?2,?3)",
+                        params![mid, who.id, body],
+                    )?;
+                } else {
+                    self.human_put(doc)?;
+                    self.sync_human()?;
+                }
+                Ok(json!({"message_id":mid,"thread":thread,"held":held,"duplicate":false}))
+            }
+            _ => unreachable!(),
+        }
+    }
+    pub(super) fn human_owner(&mut self, action: Action) -> Result<Value> {
+        self.authorize_registration_admin(self.identity.node.id())?;
+        let change = match action {
+            Action::Revision => {
+                let revision: i64 =
+                    self.db
+                        .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
+                            r.get(0)
+                        })?;
+                return Ok(json!({"revision":revision,"inbox":self.human_scope()}));
+            }
+            Action::Retag { message_id, tags } => {
+                ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);
+                self.check_tag_names(&tags)?;
+                Doc::Retag {
+                    id: message_id,
+                    tags,
+                }
+            }
+            Action::Settings => return self.human_settings(),
+            Action::Chat { chat, enrollment } => {
+                let target = self.get_agent(&chat)?;
+                ensure!(
+                    !target.revoked && self.state.may_exchange_data(&target.node_id),
+                    UNAVAILABLE
+                );
+                self.check_tag_names(&enrollment.tags)?;
+                Doc::Chat { chat, enrollment }
+            }
+            Action::Tag { name, settings } => {
+                ensure!(
+                    self.tag_settings()?.contains_key(&name) || self.tag_settings()?.len() < 128,
+                    "too many inbox tags"
+                );
+                Doc::Tag { name, settings }
+            }
+            Action::CatchAll { enabled } => Doc::CatchAll { enabled },
+            Action::Read { message_id } => {
+                ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);
+                if self.human_doc(&format!("read/{message_id}"))?.is_some() {
+                    return Ok(json!({"read":true}));
+                }
+                Doc::Read { id: message_id }
+            }
+            Action::List {
+                after,
+                thread,
+                tag,
+                pending,
+            } => return self.human_list(after, thread, tag, pending),
+            Action::Paths => {
+                let a = self.inbox_sender()?;
+                return self.file_paths(&a);
+            }
+            Action::Import {
+                request_id,
+                name,
+                media_type,
+            } => {
+                let a = self.inbox_sender()?;
+                return self.file_import(&a, &request_id, &name, &media_type);
+            }
+            action @ Action::Reply { .. } => return self.human_reply(action),
+        };
+        self.human_put(change)?;
+        self.publish_held()?;
+        self.sync_human()?;
+        Ok(json!({"saved":true}))
+    }
+}

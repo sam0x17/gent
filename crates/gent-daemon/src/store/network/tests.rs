@@ -57,6 +57,8 @@ mod wire_tests;
 
 #[path = "dashboard_tests.rs"]
 mod dashboard_tests;
+#[path = "human_tests.rs"]
+mod human_tests;
 #[path = "ordinary_babysitter_tests.rs"]
 mod ordinary_babysitter_tests;
 #[path = "stats_encryption_tests.rs"]

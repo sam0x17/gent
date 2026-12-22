@@ -5,7 +5,7 @@ pub(crate) mod claude_wake;
 pub(crate) mod codex_files;
 pub(crate) mod discovery;
 mod executable;
-mod install;
+pub(crate) mod install;
 pub(crate) mod naming;
 pub(crate) mod pending;
 pub(crate) mod quip;
@@ -104,6 +104,13 @@ pub enum Command {
     /// Receive a host's PreToolUse event on stdin. For host configuration only.
     #[command(hide = true)]
     Hook { host: Host },
+    /// Refresh current-chat reminders from a host-owned hook on stdin.
+    #[command(hide = true)]
+    InboxContext {
+        host: Host,
+        #[arg(long)]
+        config_dir: PathBuf,
+    },
     /// Local native Claude plugin bridge. Input is bounded JSON on stdin.
     #[command(hide = true)]
     ClaudeWake {
@@ -130,6 +137,7 @@ pub fn execute(home: &Path, command: Command) -> Result<Value> {
         Command::ClaudeWake { .. }
         | Command::CodexIde(_)
         | Command::CodexWrapper(_)
+        | Command::InboxContext { .. }
         | Command::ClaudeWakeGuard { .. }
         | Command::Start(_)
         | Command::Recovery { .. }
