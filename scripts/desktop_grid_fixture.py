@@ -25,6 +25,17 @@ window.gent = {
   send: async message => {
     if (message.op === "dashboard") { setTimeout(reply, 0); return; }
     if (message === "refresh") return;
+    // The main window also watches Inbox while the gallery is visible.
+    // Answer only the revision read. A mutation must still fail this test.
+    if (message.op === "human" && message.request?.action?.kind === "revision") {
+      emit({page:"inbox", ticket:message.ticket, result:{revision:0, inbox:"grid-test"}});
+      return;
+    }
+    if (message.op === "human" && message.request?.desktop_cursor?.inbox === "grid-test"
+        && message.request.desktop_cursor.through === undefined) {
+      emit({page:"inbox", ticket:message.ticket, result:{previous:0}});
+      return;
+    }
     edits.push(message);
     if (message.op === "dashboard_grid") {
       columns = message.columns; rows = message.rows;
@@ -289,5 +300,5 @@ def exercise_grid(f, ui, wait):
             assert not f.js("return gridControlsVisible()"), (shell, flags)
             f.js("boards=sourceRows; flags={}; reply()")
             assert f.js("return shown(size())")
-        assert not f.js("return edits.length")
+        assert not f.js("return edits.length"), f.js("return edits")
     print("PASS WebKit fullscreen grid sizing, card spans, scrolling, paging, reflow and standalone layout")
