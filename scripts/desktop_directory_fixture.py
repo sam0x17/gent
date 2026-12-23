@@ -79,6 +79,7 @@ def keyboard_menu(process, remote):
                                               exact=True, showing=False), "remote node menu trigger")
     trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     assert trigger.queryComponent().grabFocus()
+    wait_for(process, lambda: trigger.getState().contains(pyatspi.STATE_FOCUSED), "node menu trigger focused")
     subprocess.run(["xdotool", "key", "Down"], check=True)
     def focused_item(label):
         item = find(pyatspi.ROLE_MENU_ITEM, label, exact=True)
@@ -96,8 +97,13 @@ def exercise_nodes(process, cli, env, nodes):
     window, = subprocess.check_output(["xdotool", "search", "--onlyvisible", "--name", "^Gent Desktop$"], text=True).splitlines()
     geometry = dict(line.split("=", 1) for line in subprocess.check_output(
         ["xdotool", "getwindowgeometry", "--shell", window], text=True).splitlines())
-    subprocess.run(["xdotool", "windowsize", window, "560", "420"], check=True)
+    tab = find(pyatspi.ROLE_PAGE_TAB, "Nodes", exact=True)
+    document = pyatspi.findAncestor(tab, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
+    subprocess.run(["xdotool", "windowactivate", "--sync", window, "windowsize", window, "560", "420"], check=True)
     try:
+        # X11 can report the new window size before WebKit has reflowed the table.
+        wait_for(process, lambda: document.queryComponent().getExtents(pyatspi.DESKTOP_COORDS).width == 560,
+                 "narrow Nodes layout")
         keyboard_menu(process, nodes[1])
     finally:
         subprocess.run(["xdotool", "windowsize", window, geometry["WIDTH"], geometry["HEIGHT"]], check=True)
