@@ -60,6 +60,7 @@ fn enroll(p: &mut Pair, who: usize, tags: &[&str]) -> Result<Value> {
             enrollment: Enrollment {
                 tags: tags.iter().map(|s| s.to_string()).collect(),
                 prompt: "Send decisions".into(),
+                ..Default::default()
             },
         },
     )
@@ -106,7 +107,7 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
     let summary = owner(&mut p, 0, Action::Overview)?;
     assert_eq!(summary["pending"], 1);
     assert_eq!(summary["unread"], 2);
-    assert_eq!(summary["tags"]["Work"], 2);
+    assert_eq!(summary["tags"]["work"], 2);
     let posted = summary["recent"][&p.agents[1]].clone();
     assert!(posted.as_i64().is_some_and(|at| at > 0));
     let mut query = gent_protocol::inbox::Activity {
@@ -393,5 +394,308 @@ async fn human_concurrent_marker_and_offline_reply_converge_after_restart() -> R
     }
     assert_eq!(p.agent(1, AgentOp::Inbox)?.as_array().unwrap().len(), 1);
     assert!(p.agent(1, AgentOp::UserContext)?.get("reminder").is_none());
+    Ok(())
+}
+
+fn set_availability(p: &Pair, i: usize, value: config::Availability) -> Result<()> {
+    config::edit_local(p.homes[i].path(), |cfg| cfg.set_availability(value))
+}
+
+fn renew(p: &mut Pair) -> Result<()> {
+    for i in 0..2 {
+        let other = 1 - i;
+        let group: Vec<u8> =
+            p.stores[i]
+                .db
+                .query_row("SELECT outgoing FROM network_links", [], |r| r.get(0))?;
+        let receipt = p.stores[other].transport_receipt(&group, false)?;
+        p.stores[i].transport_confirm(&group, false, Some(&receipt))?;
+        p.stores[i]
+            .db
+            .execute("UPDATE node_presence SET next_probe_at=0", [])?;
+    }
+    directory_push_tests::negotiate(p);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_empty_inbox_discovers_permanent_hosts_and_tracks_live_changes() -> Result<()> {
+    use config::Availability::{Always, Occasional};
+    let mut p = Pair::new().await;
+    let ids = p.stores.each_ref().map(|s| s.local_node_id().to_owned());
+    set_availability(&p, 0, Occasional)?;
+    set_availability(&p, 1, Always)?;
+    directory_push_tests::negotiate(&mut p);
+    for i in 0..2 {
+        let settings = owner(&mut p, i, Action::Settings)?;
+        assert_eq!(settings["revision"], 0);
+        assert!(settings["tags"].get("general").is_some());
+        assert_eq!(settings["hosts"].as_array().unwrap().len(), 1);
+        assert_eq!(settings["hosts"][0]["node"], ids[1]);
+        assert_eq!(settings["hosts"][0]["availability"], "always");
+        assert_eq!(settings["replicas"][0]["node"], ids[0]);
+        assert_eq!(list(&mut p, i)?, json!([]));
+        p.reopen(i);
+        assert!(!p.stores[i].presence_tick()?);
+        assert_eq!(
+            owner(&mut p, i, Action::Settings)?["hosts"],
+            settings["hosts"]
+        );
+    }
+    // Repeated proofs must not create a background stream of Inbox events.
+    for store in &p.stores {
+        store.db.execute_batch(
+            "CREATE TRIGGER no_empty_repeat BEFORE INSERT ON human_outbox
+            BEGIN SELECT RAISE(ABORT,'duplicate availability'); END;",
+        )?;
+    }
+    renew(&mut p)?;
+    for store in &p.stores {
+        store.db.execute_batch("DROP TRIGGER no_empty_repeat")?;
+    }
+    set_availability(&p, 0, Always)?;
+    renew(&mut p)?;
+    let both = owner(&mut p, 0, Action::Settings)?;
+    assert_eq!(both["hosts"].as_array().unwrap().len(), 2);
+    assert_eq!(both["hosts"], owner(&mut p, 1, Action::Settings)?["hosts"]);
+    assert_eq!(both["replicas"], json!([]));
+    set_availability(&p, 1, Occasional)?;
+    renew(&mut p)?;
+    assert_eq!(
+        owner(&mut p, 0, Action::Settings)?["hosts"][0]["node"],
+        ids[0]
+    );
+    assert_eq!(owner(&mut p, 1, Action::Settings)?["revision"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_fallback_keeps_posts_and_rejoins_permanent_host_without_new_edits() -> Result<()> {
+    let mut p = cluster().await?;
+    let ids = p.stores.each_ref().map(|s| s.local_node_id().to_owned());
+    set_availability(&p, 0, config::Availability::Occasional)?;
+    set_availability(&p, 1, config::Availability::Always)?;
+    renew(&mut p)?;
+    enroll(&mut p, 0, &["General"])?;
+    p.pump();
+    p.stores[0].db.execute_batch(
+        "UPDATE node_presence SET failed_at=verified_at;
+        DELETE FROM presence_requests;",
+    )?;
+    assert_eq!(
+        owner(&mut p, 0, Action::Settings)?["hosts"][0]["node"],
+        ids[0]
+    );
+    p.stores[0].db.execute_batch(
+        "UPDATE node_presence SET failed_at=NULL,verified_at=0,next_probe_at=1;
+        UPDATE wire_peers SET confirmed_at=0;",
+    )?;
+    assert_eq!(
+        owner(&mut p, 0, Action::Settings)?["hosts"][0]["node"],
+        ids[0]
+    );
+    assert!(
+        !p.stores[0]
+            .db
+            .prepare("SELECT 1 FROM presence_requests")?
+            .exists([])?
+    );
+    owner(&mut p, 0, Action::RefreshHosts)?;
+    assert!(
+        p.stores[0]
+            .db
+            .prepare("SELECT 1 FROM presence_requests")?
+            .exists([])?
+    );
+    let mid = p.agent(0, post(false))?["message_id"].clone();
+    assert_eq!(list(&mut p, 1)?, json!([]));
+    renew(&mut p)?;
+    assert_eq!(
+        owner(&mut p, 0, Action::Settings)?["hosts"][0]["node"],
+        ids[1]
+    );
+    assert_eq!(list(&mut p, 1)?[0]["id"], mid);
+    // Removing admin access immediately removes the peer from both lists.
+    p.owner(
+        0,
+        OwnerOp::DelegateConfiguration {
+            node_id: ids[1].clone(),
+            allow: false,
+        },
+    )?;
+    let settings = owner(&mut p, 0, Action::Settings)?;
+    assert_eq!(settings["hosts"][0]["node"], ids[0]);
+    assert_eq!(settings["replicas"], json!([]));
+    Ok(())
+}
+
+fn profile(chat: &str, name: &str, tags: &[&str]) -> Action {
+    Action::Chat {
+        chat: chat.to_string(),
+        enrollment: Enrollment {
+            chat_tag: Some(gent_protocol::inbox::ChatTag {
+                name: name.into(),
+                color: "violet".into(),
+                disabled: false,
+            }),
+            tags: tags.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        },
+    }
+}
+
+#[tokio::test]
+async fn human_hashtags_follow_chat_identity_and_shared_tags_are_optional() -> Result<()> {
+    let mut p = cluster().await?;
+    let [a, b] = p.agents.clone();
+    for invalid in [
+        "two words",
+        "#",
+        "-prefix",
+        "end-",
+        "bad--tag",
+        "a/b",
+        &"x".repeat(65),
+    ] {
+        assert!(owner(&mut p, 0, profile(&a, invalid, &[])).is_err());
+        assert!(
+            owner(
+                &mut p,
+                0,
+                Action::Tag {
+                    name: invalid.into(),
+                    settings: Tag::default()
+                }
+            )
+            .is_err()
+        );
+    }
+    owner(
+        &mut p,
+        0,
+        Action::Tag {
+            name: "#Incidents".into(),
+            settings: Tag {
+                color: Some("orange".into()),
+                ..Default::default()
+            },
+        },
+    )?;
+    owner(&mut p, 0, profile(&b, "#Build-Bot", &[]))?;
+    assert!(owner(&mut p, 0, profile(&a, "build-bot", &[])).is_err());
+    assert!(owner(&mut p, 0, profile(&a, "#general", &[])).is_err());
+    assert!(
+        owner(
+            &mut p,
+            0,
+            Action::Tag {
+                name: "build-bot".into(),
+                settings: Tag::default()
+            }
+        )
+        .is_err()
+    );
+    p.pump();
+    p.reopen(1);
+    let ctx = p.agent(1, AgentOp::UserContext)?;
+    assert_eq!(ctx["enrolled"], true);
+    assert_eq!(ctx["chat_tag"], "build-bot");
+    assert_eq!(ctx["tags"], json!([]));
+    let mut op = post(false);
+    if let AgentOp::UserPost { tags, .. } = &mut op {
+        tags.push("#incidents".into());
+    }
+    p.agent(1, op.clone())?;
+    if let AgentOp::UserPost {
+        tags, request_id, ..
+    } = &mut op
+    {
+        *request_id = Uuid::now_v7().to_string();
+        *tags = vec!["build-bot".into()];
+    }
+    assert!(p.agent(1, op).is_err());
+    p.pump();
+    owner(&mut p, 0, profile(&b, "deploy", &["general"]))?;
+    p.pump();
+    p.agent(1, post(false))?;
+    p.pump();
+    for i in 0..2 {
+        let cfg = owner(&mut p, i, Action::Settings)?;
+        assert_eq!(cfg["tags"]["incidents"]["color"], "orange");
+        assert_eq!(cfg["chats"][&b]["chat_tag"]["color"], "violet");
+        let tagged = |name: &str| {
+            Action::Activity(gent_protocol::inbox::Activity {
+                tag: Some(name.to_string()),
+                ..Default::default()
+            })
+        };
+        let history = owner(&mut p, i, tagged("#deploy"))?;
+        assert_eq!(history["messages"][0]["tags"], json!(["general"]));
+        assert_eq!(history["messages"][1]["tags"], json!(["incidents"]));
+        assert_eq!(history["messages"][1]["chat_tag"], "deploy");
+        assert_eq!(
+            owner(&mut p, i, tagged("#build-bot"))?["messages"],
+            json!([])
+        );
+        assert_eq!(
+            owner(&mut p, i, tagged("#incidents"))?["messages"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_v17_replica_gets_base_then_full_profile_without_duplicate_posts() -> Result<()> {
+    let mut p = cluster().await?;
+    let chat = p.agents[1].clone();
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=17", [])?;
+    }
+    owner(
+        &mut p,
+        0,
+        Action::Tag {
+            name: "general".into(),
+            settings: Tag {
+                color: Some("pink".into()),
+                description: "default".into(),
+                ..Default::default()
+            },
+        },
+    )?;
+    owner(&mut p, 0, profile(&chat, "builder-custom", &["#general"]))?;
+    p.pump();
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["enrolled"], true);
+    let cfg = owner(&mut p, 1, Action::Settings)?;
+    assert_eq!(cfg["tags"]["general"]["description"], "default");
+    assert!(cfg["tags"]["general"].get("color").is_none());
+    assert_ne!(cfg["chats"][&chat]["chat_tag"]["name"], "builder-custom");
+    let sent = p.agent(1, post(false))?;
+    p.pump();
+    owner(
+        &mut p,
+        0,
+        Action::Read {
+            message_id: sent["message_id"].as_str().unwrap().into(),
+        },
+    )?;
+    p.pump();
+    let before = list(&mut p, 1)?[0]["seq"].clone();
+    p.reopen(1);
+    renew(&mut p)?;
+    p.reopen(1);
+    let cfg = owner(&mut p, 1, Action::Settings)?;
+    assert_eq!(cfg["tags"]["general"]["color"], "pink");
+    assert_eq!(cfg["chats"][&chat]["chat_tag"]["name"], "builder-custom");
+    let items = list(&mut p, 1)?;
+    assert_eq!(items.as_array().unwrap().len(), 1);
+    assert_eq!(items[0]["read"], true);
+    assert_eq!(items[0]["seq"], before);
+    assert_eq!(items[0]["chat_tag"], "builder-custom");
+    assert_eq!(owner(&mut p, 1, Action::Overview)?["unread"], 0);
     Ok(())
 }

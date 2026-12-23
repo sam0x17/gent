@@ -1,4 +1,4 @@
-//! Node-local preference for future web connector placement.
+//! Node-local preference for future web connector placement and Inbox host preference.
 use super::*;
 use std::sync::OnceLock;
 

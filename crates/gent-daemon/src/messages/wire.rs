@@ -23,7 +23,9 @@ pub const WEB_SUSPENSION_REVIEW_CAPABILITY: u8 = 16;
 // remain unchanged in both directions, including after either peer rolls back.
 pub const CURRENT: u8 = PUBLICATION_VERSION;
 pub const INBOX_CAPABILITY: u8 = 17;
-pub const CURRENT_CAPABILITY: u8 = INBOX_CAPABILITY;
+// V18 adds chat tags and colors to the replicated Inbox settings.
+pub const INBOX_TAGS_CAPABILITY: u8 = 18;
+pub const CURRENT_CAPABILITY: u8 = INBOX_TAGS_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -41,6 +43,7 @@ pub const NEGOTIATED: &[u8] = &[
     NODE_SUSPENSION_CAPABILITY,
     WEB_SUSPENSION_REVIEW_CAPABILITY,
     INBOX_CAPABILITY,
+    INBOX_TAGS_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

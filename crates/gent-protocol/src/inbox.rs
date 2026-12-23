@@ -48,6 +48,8 @@ pub enum Alert {
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Tag {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
     pub description: String,
     pub questions: Alert,
     pub replies: Alert,
@@ -74,9 +76,44 @@ pub fn notify<'a>(tags: impl Iterator<Item = &'a Tag>, question: bool, reply: bo
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Enrollment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chat_tag: Option<ChatTag>,
     pub tags: Vec<String>,
     pub prompt: String,
 }
+
+impl Enrollment {
+    pub fn active(&self) -> bool {
+        self.chat_tag
+            .as_ref()
+            .map_or(!self.tags.is_empty(), |tag| !tag.disabled)
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatTag {
+    pub name: String,
+    pub color: String,
+    #[serde(default)]
+    pub disabled: bool,
+}
+
+/// Store the token without the display prefix. Accept mixed case from
+/// earlier CLI clients, including the original General tag.
+pub fn tag_token(raw: &str) -> Option<String> {
+    let name = raw.strip_prefix('#').unwrap_or(raw);
+    (!name.is_empty()
+        && name.len() <= 64
+        && name
+            .split('-')
+            .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric())))
+    .then(|| name.to_ascii_lowercase())
+}
+
+pub const TAG_COLORS: &[&str] = &[
+    "blue", "cyan", "mint", "amber", "orange", "red", "pink", "violet", "slate",
+];
 
 /// Desktop activity filters apply before pagination. The existing thread
 /// and tag list remains available to paired clients and the CLI.
@@ -95,6 +132,8 @@ pub struct Activity {
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Settings,
+    /// Explicitly refresh the availability of eligible native Inbox hosts.
+    RefreshHosts,
     Overview,
     Activity(Activity),
     Chat {

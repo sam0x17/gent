@@ -58,6 +58,7 @@ window.gentDashboards = (() => {
       return;
     }
     reading = true;
+    window.gentUI.checking("dashboard",true);
     void readClock();
     retry.disabled = true;
     request("dashboard").catch(() => {
@@ -69,6 +70,7 @@ window.gentDashboards = (() => {
 
   function finishRead() {
     reading = false;
+    window.gentUI.checking("dashboard",false);
     if (refreshQueued) {
       refreshQueued = false;
       refresh();

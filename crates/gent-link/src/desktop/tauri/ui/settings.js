@@ -33,6 +33,7 @@ window.gentSettings = (() => {
   function perform(op, fields) {
     if (busy) return;
     requestFocus = document.activeElement;
+    if (op === "settings") window.gentUI.checking("settings",true);
     busy = op; sync(); notice("settings-notice","");
     if (op === "set") switches.get(fields.key).closest(".preference").after(feedback);
     else if (op === "settings") form.before(feedback);
@@ -94,6 +95,7 @@ window.gentSettings = (() => {
   function receive(reply) {
     const operation = busy, wasDraft = draft;
     const keepFocus = document.activeElement === requestFocus || document.activeElement === document.body;
+    if (operation === "settings") window.gentUI.checking("settings",false);
     busy = null;
     if (operation === "settings" && reply.error) values = null;
     if (reply.values) values = reply.values;

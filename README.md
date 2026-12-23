@@ -65,7 +65,7 @@ The daemon applies [signed cluster authority](docs/security.md#live-daemon-autho
 
 ## Desktop and CLI
 
-[Gent Inbox](docs/inbox.md) collects questions and milestones from chats you choose. Open **Inbox** in Gent Desktop or run `gent inbox`. Enroll a chat with a tag, answer a form, or return to any thread later. You can also pair a phone through a private connection.
+[Gent Inbox](docs/inbox.md) collects questions and milestones from chats you choose. Open **Inbox** in Gent Desktop or run `gent inbox`. Connect chats in Inbox settings, filter by hashtag, answer a form, or return to any thread later. You can also pair a phone through a private connection.
 
 `gent desktop` opens **Dashboard** on macOS and Linux. A publishing chat can use HTML, CSS and SVG to show its work. Choose **Refresh** on a dashboard to ask that chat for an update. Open **Nodes** for daemon health and cluster membership, or **Stats** for message traffic and Babysitter activity. [Desktop setup](docs/desktop.md) · [Publishing a dashboard](docs/dashboards.md)
 

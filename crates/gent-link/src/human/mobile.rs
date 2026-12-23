@@ -147,6 +147,7 @@ fn routes(state: App) -> Router {
     );
     asset!("/inbox.css", "inbox.css", "text/css");
     asset!("/style.css", "style.css", "text/css");
+    asset!("/inbox-tags.js", "inbox-tags.js", "text/javascript");
     asset!("/inbox.js", "inbox.js", "text/javascript");
     asset!("/alerts.js", "alerts.js", "text/javascript");
     asset!("/inkling.svg", "inkling.svg", "image/svg+xml");

@@ -43,6 +43,17 @@ struct Evidence {
     failed_at: Option<i64>,
 }
 
+impl Evidence {
+    fn recent(&self, now: i64) -> bool {
+        self.verified_at
+            .is_some_and(|at| at <= now && now - at <= FRESHNESS)
+    }
+    fn timed_out(&self, now: i64) -> bool {
+        self.issued_at
+            .is_some_and(|at| at <= now && now - at > RESPONSE_WINDOW)
+    }
+}
+
 fn evidence(db: &Connection, peer: &str) -> Result<Option<Evidence>> {
     type Row = (
         PublicKey,
@@ -101,6 +112,19 @@ fn event_id(peer: &str, challenge: Uuid, reply: bool) -> Uuid {
 }
 
 impl StoreSession<'_> {
+    pub(super) fn recent_round_trip(&self, peer: &str) -> Result<bool> {
+        Ok(evidence(self.db, peer)?.is_some_and(|e| {
+            self.state
+                .state()
+                .nodes
+                .get(peer)
+                .is_some_and(|m| m.signing_key == e.key)
+                && e.recent(self.timestamp)
+                && !e.timed_out(self.timestamp)
+                && e.failed_at.is_none()
+        }))
+    }
+
     /// Keep a probe while reliable delivery can still carry it. A request in a
     /// retired stream cannot deliver on the replacement link.
     fn probe_in_transit(&self, peer: &str, group: &[u8], challenge: Uuid) -> Result<bool> {
@@ -421,10 +445,8 @@ impl StoreSession<'_> {
             let verified = saved.as_ref().and_then(|saved| saved.verified_at);
             let issued = saved.as_ref().and_then(|saved| saved.issued_at);
             let failed = saved.as_ref().and_then(|saved| saved.failed_at);
-            let recent =
-                verified.is_some_and(|at| at <= self.timestamp && self.timestamp - at <= FRESHNESS);
-            let timed_out = issued
-                .is_some_and(|at| at <= self.timestamp && self.timestamp - at > RESPONSE_WINDOW);
+            let recent = saved.as_ref().is_some_and(|e| e.recent(self.timestamp));
+            let timed_out = saved.as_ref().is_some_and(|e| e.timed_out(self.timestamp));
             let (status, reason) = if id == self.identity.node.id() {
                 ("local", "local_daemon")
             } else if host == self.identity.node.id() && local_authorized {
@@ -471,6 +493,7 @@ impl StoreSession<'_> {
 
 impl Store {
     pub(crate) fn presence_tick(&mut self) -> Result<bool> {
+        self.refresh_inbox_availability()?;
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let state = self.identity.state(&tx)?;
         let timestamp = requests::clock(&tx, now())?;

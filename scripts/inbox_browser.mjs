@@ -75,7 +75,7 @@ async function paired() {
     .waitFor();
   await click("Inbox settings");
   await page.getByLabel("Catch all questions").check();
-  await page.getByLabel("Chat", { exact: true }).waitFor();
+  await page.getByRole("combobox", { name: "Connected chats" }).waitFor();
   await page.waitForTimeout(300);
   await snap("settings");
   await click("Back to inbox");
@@ -352,6 +352,102 @@ async function desktopUpdates(page) {
   console.log("About update offer, exact install request, progress, stale release and retry passed");
 }
 
+async function inboxNavigation(page) {
+  const button = (name) => page.locator("#inbox").getByRole("button", {name, exact:true});
+  const side = (name) => page.locator("#side-list").getByRole("button", {name, exact:true});
+  const idle = () => page.locator('#refresh[aria-busy="false"]').waitFor();
+  const messages = page.locator(".feed .post-text");
+  const mention = messages.locator(".ib-inline");
+  const draft = page.locator(".compose-bar textarea");
+  const back = page.locator("#go-back"), forward = page.locator("#go-forward");
+  await idle();
+  assert.deepEqual(await mention.allTextContents(), ["#incidents"]);
+  await messages.filter({hasText:"First build finished."}).click();
+  await draft.fill("Unsent navigation draft");
+  await mention.scrollIntoViewIfNeeded();
+  const scroll = await page.locator(".feed").evaluate(node => node.scrollTop);
+  // Freeze one activity response. Even a first visit can use exact matches
+  // in the unfiltered page before the daemon returns a complete result.
+  await page.evaluate(() => {
+    const send = window.gent.send;
+    window.gent.send = async (m) => {
+      if (m.request?.action?.tag === "incidents" && !window.releaseFilter) {
+        await new Promise(resolve => { window.releaseFilter = resolve; });
+      }
+      return send(m);
+    };
+  });
+  await mention.click();
+  await page.waitForFunction(() => !!window.releaseFilter);
+  assert.deepEqual(await messages.allTextContents(), ["Service restored."]);
+  assert.equal(await page.locator("#breadcrumb strong").innerText(), "incidents");
+  assert.match(await page.locator("#checking").textContent(), /Checking/);
+  await back.click();
+  await idle();
+  await page.evaluate(() => window.releaseFilter());
+  assert.equal(await draft.inputValue(), "Unsent navigation draft");
+  assert.equal(await page.locator(".feed").evaluate(node => node.scrollTop), scroll);
+  await forward.click();
+  await idle();
+  assert.deepEqual(await messages.allTextContents(), ["Service restored."]);
+  await page.locator("#tab-dashboard").click();
+  await page.keyboard.press("Alt+ArrowLeft");
+  await idle();
+  assert.deepEqual(await messages.allTextContents(), ["Service restored."]);
+  await page.keyboard.press("Alt+ArrowRight");
+  assert.equal(await page.locator("#dashboard").isVisible(), true);
+  await back.click();
+  await side("all-messages").click();
+  assert.equal(await forward.isDisabled(), true);
+  await idle();
+
+  // Keep settings and directory requests pending on the second visit.
+  await side("Tags").click();
+  await idle();
+  await page.getByLabel("New shared tag",{exact:true}).fill("Release Notes");
+  await button("orange").click();
+  await button("Create tag").click();
+  await page.getByText("#release-notes saved.",{exact:true}).waitFor();
+  await button("Done editing tags").click();
+  const chats = page.getByRole("combobox",{name:"Connected chats"});
+  await chats.fill("QA");
+  await chats.press("Enter");
+  await button("#qa").waitFor();
+  await page.getByLabel("Chat tag",{exact:true}).fill("quality");
+  await button("violet").click();
+  const shared = page.getByRole("combobox",{name:"Shared tags"});
+  await shared.fill("release");
+  await shared.press("Enter");
+  await button("#release-notes").waitFor();
+  await button("Save chat").click();
+  await button("#quality").waitFor();
+  await button("Back to inbox").click();
+  await idle();
+  await page.evaluate(() => {
+    const send = window.gent.send;
+    window.gent.send = async (m) => {
+      if (m.request === "directory" && !window.releaseDirectory) {
+        await new Promise(resolve => { window.releaseDirectory = resolve; });
+      }
+      return send(m);
+    };
+  });
+  await side("Inbox settings").click();
+  await page.waitForFunction(() => !!window.releaseDirectory);
+  await button("#quality").click();
+  assert.equal(await button("#release-notes").isVisible(),true);
+  const prompt = page.getByLabel("Instructions for this chat");
+  await prompt.fill("Keep this during a refresh");
+  await page.evaluate(() => window.releaseDirectory());
+  await idle();
+  assert.equal(await prompt.inputValue(),"Keep this during a refresh");
+  await button("Remove #quality").click();
+  await button("#quality").waitFor({state:"detached"});
+  await button("Back to inbox").click();
+  await idle();
+  console.log("Tag picker, inline links, Back and Forward, cached views and out-of-order refresh passed");
+}
+
 async function desktop() {
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
   const base = "http://127.0.0.1:" + process.argv[2];
@@ -452,6 +548,7 @@ async function desktop() {
   await resizePanels(page);
   await dashboardViews(page);
   await desktopUpdates(page);
+  await inboxNavigation(page);
   const search = page.locator("#activity-search");
   await search.fill("skipping");
   await page.locator(".feed .post").last().filter({ hasText: "Skipping tests." }).waitFor();
@@ -579,6 +676,7 @@ async function alerts() {
       return m;
     };
     const handle = (req) => {
+      if (req === "directory") return [];
       if (req.desktop_cursor) {
         const previous = cursor;
         cursor = Math.max(cursor, req.desktop_cursor.through || 0);

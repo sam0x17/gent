@@ -162,14 +162,14 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
     let mut declarations = vec![
         (
             "gent_user_context",
-            "Check this chat’s Gent Inbox routing prompt, message tags, catch-all and outstanding human questions at the start of each step. The context is private to this chat.",
+            "Check this chat’s Gent Inbox routing prompt, chat_tag, automatic tags, available shared tags, catch-all and outstanding human questions at the start of each step. The context is private to this chat.",
             json!({}),
             vec![],
         ),
         (
             "gent_user_post",
-            "Post a substantive update or ask the human a question without waiting. Follow gent_user_context. Use a fresh UUIDv7 from gent_request_ids. Set question=true to request input. Use reply_to with the message ID to continue a thread. Outside enrollment and catch-all, new questions stay local until catch-all is enabled. Fields form a single reply. No fields allows free text.",
-            json!({"request_id":{"type":"string","format":"uuid"},"text":{"type":"string","minLength":1,"maxLength":32768},"question":{"type":"boolean"},"reply_to":{"type":"string","format":"uuid"},"tags":{"type":"array","items":{"type":"string"},"maxItems":16,"uniqueItems":true},
+            "Post a substantive update or ask the human a question without waiting. Follow gent_user_context. Gent adds the chat tag and automatic shared tags. Use a fresh UUIDv7 from gent_request_ids. Set question=true to request input. Use reply_to with the message ID to continue a thread. Outside enrollment and catch-all, new questions stay local until catch-all is enabled. Fields form a single reply. No fields allows free text.",
+            json!({"request_id":{"type":"string","format":"uuid"},"text":{"type":"string","minLength":1,"maxLength":32768},"question":{"type":"boolean"},"reply_to":{"type":"string","format":"uuid"},"tags":{"type":"array","description":"Optional extra shared hashtags from available_tags, even if not automatic. Use lowercase names such as incidents. A hashtag in text only links to the filter. At most 16 shared tags total.","items":{"type":"string"},"maxItems":16,"uniqueItems":true},
             "fields":{"type":"array","maxItems":16,"items":{"type":"object","additionalProperties":false,"required":["id","label","kind"],"properties":{
                 "id":{"type":"string","pattern":"^[a-zA-Z0-9_-]{1,48}$"},"label":{"type":"string","maxLength":256},
                 "kind":{"enum":["yes_no","single","multiple","number","date_time","file","text"]},

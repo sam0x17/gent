@@ -105,6 +105,7 @@ window.gentCenter = (() => {
   }
   function navigate(id) {
     if (id === "chats" && chat) {
+      window.gentHistory.record();
       inbox().reset();
       chat = null;
     }
@@ -114,6 +115,7 @@ window.gentCenter = (() => {
     } else go(id);
   }
   function openChat(item) {
+    window.gentHistory.record();
     if (current !== "chats") go("chats");
     chat = item;
     display("chats");
@@ -129,6 +131,8 @@ window.gentCenter = (() => {
     body.dataset.page = id;
     byId("chats").hidden = id !== "chats" || !!chat;
     byId("inbox").hidden = id !== "inbox" && !chat;
+    if (byId("inbox").hidden) window.gentInbox.leave();
+    window.gentUI.checking();
     byId("tab-chats").setAttribute("aria-controls", chat ? "inbox" : "chats");
     byId("inbox").setAttribute("aria-labelledby", chat ? "tab-chats" : "tab-inbox");
     byId("brand-page").textContent =
@@ -202,7 +206,19 @@ window.gentCenter = (() => {
     for (const item of rows) list.append(chatButton(item));
     side.append(heading, list);
   }
+  let chatList;
   function drawSide() {
+    // A conversation change updates the highlight. Avoid rebuilding every
+    // chat button and SVG in large directories on each navigation.
+    if (current === "chats" && chatList === chats) {
+      title(chat?.name);
+      for (const b of side.querySelectorAll("[data-chat]")) {
+        const active = String(b.dataset.chat === chat?.id);
+        if (b.getAttribute("aria-current") !== active) b.setAttribute("aria-current", active);
+      }
+      return;
+    }
+    chatList = current === "chats" ? chats : undefined;
     const y = side.scrollTop;
     side.replaceChildren();
     title(chat?.name);
@@ -366,6 +382,14 @@ window.gentCenter = (() => {
     display,
     navigate,
     openChat,
+    restore(page, id) {
+      if (current !== page) go(page, true);
+      if (page === "chats") {
+        chat = id && chats.find(c => c.id === id);
+        if (!chat) inbox().reset();
+        display(page);
+      }
+    },
     paintDock,
     drawSide,
     boards,
@@ -412,6 +436,7 @@ window.gentCenter = (() => {
       if (scope && scope !== data.inbox) {
         panels.restore();
         window.gentDashboards.clearGallery();
+        window.gentHistory.clear();
         window.gentViews.reset();
         changed.clear();
         seen.clear();
@@ -425,6 +450,7 @@ window.gentCenter = (() => {
       }
       scope = data.inbox;
       tally = data;
+      chatList = undefined;
       drawShortcuts();
       counts();
       if (current === "inbox" || current === "chats") drawSide();

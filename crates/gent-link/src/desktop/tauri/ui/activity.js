@@ -47,7 +47,59 @@ window.gentActivity = (api) => {
     lastRevision,
     generation = 0;
 
+  // Bounded, window-only cache. Never persist a message, answer or file.
+  // The unfiltered page also supplies a first look at a never-opened filter.
+  const pages = new Map();
+  const key = () => JSON.stringify([query, depth]);
+  const all = JSON.stringify([{}, 1]);
+  let savedScroll, renderedKey;
+  function remember(id, data) {
+    if (data.messages.length > 128) return;
+    pages.delete(id);
+    pages.set(id, data);
+    if (pages.size > 16) pages.delete(pages.keys().next().value);
+  }
+  function preview(config) {
+    const id = key();
+    const opened = conversation && pages.get(conversation);
+    const exact = pages.get(id);
+    const pool = pages.get(all);
+    const matches = (m) =>
+      (!query.chat || m.chat === query.chat) &&
+      (!query.tag || m.tags.includes(query.tag)) &&
+      (!query.pending || m.needs_input) &&
+      (!query.unread || (!m.user && !m.read));
+    const partial = pool && !query.search && pool.messages.filter(matches);
+    const next = exact || (partial?.length && { messages: partial, next: null });
+    if (renderedKey === id && page && root.classList.contains("activity")) {
+      if (conversation && !thread) {
+        thread = opened || { messages: page.messages.filter((m) => m.thread === conversation) };
+        redraw();
+      }
+    } else if (config && next) {
+      render(config, next, opened, true);
+    } else {
+      page = null;
+      compose.replaceChildren();
+      feed.replaceChildren(el("p", "Loading messages…", "feed-empty muted"));
+      root.classList.add("activity");
+      chatHeading(center().chat());
+      root.replaceChildren(pageTitle, chatHeader, api.error, feed, compose);
+      center().drawSide();
+      center().paintDock();
+    }
+  }
+  function clearCache() {
+    pages.clear();
+    settings = null;
+    agents = [];
+    quickRows = [];
+    overview = null;
+    generation++;
+    reset();
+  }
   function reset() {
+    savedScroll = renderedKey = undefined;
     clearTimeout(queryTimer);
     search.value = "";
     query = {};
@@ -59,6 +111,16 @@ window.gentActivity = (api) => {
     compose.replaceChildren();
   }
   function channel(next) {
+    if (
+      query.chat !== next.chat ||
+      query.tag !== next.tag ||
+      query.unread !== next.unread ||
+      query.pending !== next.pending ||
+      query.search ||
+      conversation ||
+      !root.classList.contains("activity")
+    )
+      window.gentHistory?.record();
     reset();
     query = next;
     center().overlayOff();
@@ -100,28 +162,45 @@ window.gentActivity = (api) => {
     return m.needs_input && m.fields.length === 1 && ["yes_no", "single"].includes(m.fields[0].kind);
   }
   function navigation(side, totals) {
-    const filter = (name, key, value, n, glyph, who) => {
+    const editor = api.editor();
+    const filter = (name, key, value, n, glyph, who, tone) => {
       const b = button("", () => channel(key ? { [key]: value } : {}), "side-option");
       b.setAttribute(
         "aria-current",
-        String(key ? query[key] === value : !query.pending && !query.unread && !query.tag && !query.chat),
+        String(
+          !editor &&
+            (key ? query[key] === value : !query.pending && !query.unread && !query.tag && !query.chat),
+        ),
       );
       b.title = who ? [name, who.node, who.id].join(" · ") : name;
-      b.append(who ? avatar(who.id) : icon(glyph), el("span", name), badge(n));
+      if (tone) b.dataset.color = tone;
+      b.append(who && !tone ? avatar(who.id) : icon(glyph), el("span", name), badge(n));
       side.append(b);
     };
     filter("Needs input", "pending", true, totals.pending, "circle-help");
     filter("Unread", "unread", true, totals.unread, "bell");
-    side.append(el("h4", "Channels"));
+
     filter("all-messages", null, null, null, "hash");
-    for (const tag of Object.keys(settings?.tags || {})) filter(tag, "tag", tag, totals.tags?.[tag], "hash");
-    side.append(el("h4", "Agents"));
-    for (const a of agents) filter(a.name, "chat", a.id, totals.chats?.[a.id], null, a);
+    const manage = button("Tags", () => api.configure(null, true), "side-option");
+    manage.prepend(icon("tag"));
+    manage.setAttribute("aria-current", String(editor === "Tags"));
+    manage.title = "Edit shared tags";
+    side.append(manage);
+    for (const [name, tag] of Object.entries(settings?.tags || {}))
+      filter(name, "tag", name, totals.tags?.[name], "hash", null, tag.color || "blue");
+    side.append(el("h4", "Chat tags"));
+    for (const a of agents) {
+      const tag = settings?.chats[a.id]?.chat_tag;
+      filter(tag?.name || a.name, "chat", a.id, totals.chats?.[a.id], "hash", a, tag?.color);
+    }
     const routing = button("Inbox settings", () => api.configure(query.chat), "side-option");
+    routing.setAttribute("aria-current", String(editor === "Inbox settings"));
     routing.prepend(icon("settings-2"));
     side.append(routing);
     center().title(
-      agents.find((a) => a.id === query.chat)?.name ||
+      editor ||
+        settings?.chats[query.chat]?.chat_tag?.name ||
+        agents.find((a) => a.id === query.chat)?.name ||
         query.tag ||
         (query.pending ? "Needs input" : query.unread ? "Unread" : "all-messages"),
     );
@@ -142,14 +221,18 @@ window.gentActivity = (api) => {
   }
   async function select(m, showThread = false) {
     if (api.busy()) return;
+    if (showThread && conversation !== m.thread) window.gentHistory?.record();
     editing = false;
     selected = m.id;
     fromPanel = m;
     if (showThread) {
       conversation = m.thread;
       threadDepth = 1;
-      await reload();
       center().showPanel();
+      const fresh = reload();
+      reveal();
+      await fresh;
+      if (root.hidden || conversation !== m.thread || selected !== m.id) return;
       reveal();
     } else {
       if (conversation !== m.thread) conversation = thread = null;
@@ -208,6 +291,10 @@ window.gentActivity = (api) => {
       );
     }
   }
+  function byTag(name, chat) {
+    if (center().chat() || root.hidden) center().navigate("inbox");
+    return channel(chat ? { chat } : { tag: name });
+  }
   function article(m, byId, counts) {
     const row = el("article", null, "post");
     row.setAttribute("aria-label", m.user ? "You" : m.name);
@@ -216,7 +303,7 @@ window.gentActivity = (api) => {
     const content = el("div", null, "post-content");
     const heading = el("div", null, "post-head");
     heading.append(el("strong", m.user ? "You" : m.name), api.when(m));
-    for (const tag of m.tags) heading.append(el("small", "# " + tag));
+    heading.append(...api.tags.badges(m, byTag));
     if (!m.read) heading.append(el("i", null, "red-dot"));
     if (api.status(m)) heading.append(el("small", api.status(m), m.needs_input ? "attention" : ""));
     if (m.reply_to) {
@@ -229,14 +316,16 @@ window.gentActivity = (api) => {
       quote.prepend(icon("corner-up-left", 14));
       content.append(quote);
     }
-    const text = button(
-      m.text,
-      () => {
-        if (getSelection()?.isCollapsed !== false) return select(m);
-      },
-      "post-text",
-    );
-    text.setAttribute("aria-label", (m.user ? "You" : m.name) + " · " + m.text.slice(0, 180));
+    const body = api.tags.text(m.text, byTag);
+    // Preserve native keyboard activation for plain messages. Linked
+    // messages have separate focus targets for hashtags and Reply.
+    const linked = body.childElementCount > 0;
+    const text = el(linked ? "div" : "button", null, "post-text");
+    if (!linked) text.type = "button";
+    text.append(body);
+    text.onclick = (e) => {
+      if (e.target === text && getSelection()?.isCollapsed !== false) select(m).catch(fail);
+    };
     content.append(heading, text);
     for (const f of m.attachments) content.append(attachment(f));
     choices(m, content);
@@ -370,19 +459,33 @@ window.gentActivity = (api) => {
     compose.append(box);
     update();
   }
-  async function load(config, valid) {
-    const [next, opened, directory] = await Promise.all([
-      api.pageThroughActivity(query, depth),
+  function fetchPage() {
+    return Promise.all([
+      api.pageThroughActivity({ ...query }, depth),
       conversation ? api.pageThrough({ thread: conversation }, threadDepth) : null,
-      !settings ||
-      settings.inbox !== config.inbox ||
-      JSON.stringify(config.chats) !== JSON.stringify(settings.chats)
-        ? api.send("directory")
-        : null,
     ]);
-    if (!valid()) return;
+  }
+  function load(config, [next, opened], directory) {
+    // Keep the existing controls, selection and focus if the cached result
+    // was current. A partial preview must still acquire its reply target.
+    const unchanged =
+      renderedKey === key() &&
+      page &&
+      !jump &&
+      !editing &&
+      (selected != null || !next.messages.length) &&
+      settings?.revision === config.revision &&
+      settings.incomplete === config.incomplete &&
+      JSON.stringify([next, opened]) === JSON.stringify([page, thread]);
+    remember(key(), next);
+    if (opened) remember(conversation, opened);
+    if (unchanged) return;
+    agents = directory.filter((c) => api.tags.enabled(config.chats[c.id]));
+    return render(config, next, opened, false);
+  }
+  function render(config, next, opened, cached) {
     settings = config;
-    if (Array.isArray(directory)) agents = directory.filter((c) => config.chats[c.id]?.tags.length);
+    renderedKey = key();
     for (const m of next.messages)
       if (!agents.some((a) => a.id === m.chat)) agents.push({ id: m.chat, name: m.name });
     const prev = feed.scrollHeight - feed.scrollTop;
@@ -398,14 +501,15 @@ window.gentActivity = (api) => {
     const range = [input.selectionStart, input.selectionEnd];
     page = next;
     thread = opened;
-    if (selected && !current()) {
+    if (!cached && selected && !current()) {
       if (fromPanel && fromPanel.id === selected && !opened) {
         conversation = fromPanel.thread;
         return reload();
       }
       selected = "";
     }
-    if (selected == null) selected = (page.messages.find((m) => !m.user) || page.messages[0])?.id;
+    if (selected == null && (!cached || pages.has(renderedKey)))
+      selected = (page.messages.find((m) => !m.user) || page.messages[0])?.id;
     if (current()) fromPanel = current();
     const rows = document.createDocumentFragment();
     if (page.next)
@@ -461,6 +565,11 @@ window.gentActivity = (api) => {
         : feed.scrollHeight - prev;
     anchored = bottom;
     jump = false;
+    if (savedScroll != null) {
+      feed.scrollTop = savedScroll;
+      anchored = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
+      savedScroll = undefined;
+    }
     if (restore && input.isConnected) {
       input.focus({ preventScroll: true });
       input.setSelectionRange(...range);
@@ -473,6 +582,15 @@ window.gentActivity = (api) => {
     center().drawSide();
     center().paintDock();
   }
+  function dockMessage(m, style, action, heading) {
+    const card = el("div", null, style);
+    const open = button("", action, "open-message");
+    open.append(heading);
+    const text = el("p");
+    text.append(api.tags.text(m.text, byTag));
+    card.append(open, text);
+    return card;
+  }
   function inspector(dock) {
     const m = current();
     if (conversation && thread) {
@@ -480,6 +598,7 @@ window.gentActivity = (api) => {
       head.append(
         el("h2", "Thread"),
         tool("x", "Close thread", () => {
+          window.gentHistory?.record();
           conversation = thread = null;
           if (!page.messages.some((a) => a.id === selected)) selected = "";
           redraw();
@@ -494,9 +613,10 @@ window.gentActivity = (api) => {
           }),
         );
       for (const entry of thread.messages.slice().reverse()) {
-        const b = button("", () => select(entry), "thread-item");
+        const who = el("span");
+        who.append(el("strong", entry.user ? "You" : entry.name), api.when(entry));
+        const b = dockMessage(entry, "thread-item", () => select(entry), who);
         b.setAttribute("aria-current", String(entry.id === selected));
-        b.append(el("strong", entry.user ? "You" : entry.name), api.when(entry), el("p", entry.text));
         for (const f of entry.attachments) b.append(attachment(f));
         dock.append(b);
       }
@@ -521,15 +641,11 @@ window.gentActivity = (api) => {
   }
   async function sync(info) {
     if (overview && overview.inbox === info.inbox && lastRevision === info.revision) return;
-    const version = ++generation;
     if (overview && overview.inbox !== info.inbox) {
-      reset();
-      settings = null;
-      agents = [];
-      quickRows = [];
-      overview = null;
+      clearCache();
       center().overview({ inbox: info.inbox });
     }
+    const version = ++generation;
     try {
       const [totals, recent] = await Promise.all([
         call("overview"),
@@ -537,6 +653,7 @@ window.gentActivity = (api) => {
       ]);
       if (version !== generation || totals.inbox !== info.inbox) return;
       quickRows = recent.messages || [];
+      if (!quickFilter) remember(all, recent);
       quickError = null;
       overview = totals;
       lastRevision = info.revision;
@@ -562,8 +679,12 @@ window.gentActivity = (api) => {
       ["unread", "Unread"],
     ]) {
       const b = button(label, async () => {
+        if (quickFilter === key) return;
         quickFilter = key;
+        const pool = pages.get(all)?.messages || [];
+        quickRows = pool.filter((m) => !key || (key === "pending" ? m.needs_input : !m.read && !m.user));
         lastRevision = null;
+        center().paintDock();
         await sync(await call("revision"));
       });
       b.setAttribute("aria-pressed", String(quickFilter === key));
@@ -579,16 +700,16 @@ window.gentActivity = (api) => {
         if (api.busy()) return;
         center().navigate("inbox");
         target(m);
-        await reload();
-        await mark(m);
         center().showPanel();
+        await reload();
+        if (root.hidden || selected !== m.id || conversation !== m.thread) return;
         reveal();
+        await mark(m);
       };
-      const row = button("", review, "quick-row");
-      const who = el("div", null, "post-head");
+      const who = el("span", null, "post-head");
       who.append(avatar(m.chat, m.user), el("strong", m.user ? "You" : m.name), api.when(m));
       if (!m.read) who.append(el("i", null, "red-dot"));
-      row.append(who, el("p", m.text));
+      const row = dockMessage(m, "quick-row", review, who);
       if (m.needs_input) row.append(el("small", "Needs input", "attention"));
       // Only the first question can offer an inline answer. Render the
       // whole prompt. Recheck focus, clipping and current state on every tap.
@@ -636,7 +757,16 @@ window.gentActivity = (api) => {
     dock.append(button("Open full Inbox", () => center().navigate("inbox"), "open-full"));
   }
   return {
+    settingsChanged(config, directory) {
+      settings = config;
+      agents = directory.filter((c) => api.tags.enabled(config.chats[c.id]));
+      center().drawSide();
+    },
     load,
+    preview,
+    clearCache,
+    fetchPage,
+    cancelSearch: () => clearTimeout(queryTimer),
     reset,
     target,
     channel,
@@ -647,12 +777,31 @@ window.gentActivity = (api) => {
     threadOpen: () => !!conversation,
     endTagEdit: () => {
       editing = false;
+      composeReply();
     },
     navigation,
     inspector,
     sync,
     quickPanel,
     sent,
+    snapshot: () => ({
+      query: { ...query },
+      selected,
+      conversation,
+      depth,
+      threadDepth,
+      scroll: feed.scrollTop,
+    }),
+    restore(saved) {
+      reset();
+      query = { ...saved.query };
+      search.value = query.search || "";
+      selected = saved.selected;
+      conversation = saved.conversation;
+      depth = saved.depth;
+      threadDepth = saved.threadDepth;
+      savedScroll = saved.scroll;
+    },
     home: () => channel({}),
   };
 };

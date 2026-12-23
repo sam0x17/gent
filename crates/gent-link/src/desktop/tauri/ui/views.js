@@ -92,7 +92,10 @@ window.gentViews = (() => {
     const currentFocus = tabs.contains(document.activeElement);
     const position = tabs.scrollLeft;
     tabs.replaceChildren(...entries.map(([id, title]) => {
-      const b = button("", () => select(id));
+      const b = button("", () => {
+        if (id !== active || selected.size || input.value) window.gentHistory.record();
+        select(id);
+      });
       if (id) b.append(icon(id === "pinned" ? "pin" : "layout-grid", 14));
       b.append(el("span", title));
       b.title = title;
@@ -256,6 +259,16 @@ window.gentViews = (() => {
 
   return {
     setup, project, display, custom,
+    snapshot: () => ({active, selected:[...selected], query:input.value}),
+    restore(state) {
+      active = state.active;
+      if (active === "pinned" ? !pinned.size : !custom()) active = undefined;
+      selected.clear();
+      for (const id of state.selected) selected.add(id);
+      input.value = state.query;
+      closeList();
+      redraw();
+    },
     preferences(m) {
       if (m.grids) {
         scope = m.grid_scope;

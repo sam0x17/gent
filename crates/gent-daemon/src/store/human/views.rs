@@ -1,10 +1,10 @@
 use super::*;
 
 impl StoreSession<'_> {
-    fn docs(&self, glob: &str) -> Result<Vec<Doc>> {
+    pub(super) fn docs(&self, glob: &str) -> Result<Vec<Doc>> {
         let mut q = self
             .db
-            .prepare("SELECT doc FROM human_items WHERE k GLOB ?1 ORDER BY k")?;
+            .prepare("SELECT doc FROM human_records WHERE k GLOB ?1 ORDER BY k")?;
         q.query_map([glob], |r| r.get::<_, String>(0))?
             .map(|s| Ok(serde_json::from_str(&s?)?))
             .collect()
@@ -19,12 +19,7 @@ impl StoreSession<'_> {
         Ok(tags)
     }
     pub(super) fn human_settings(&self) -> Result<Value> {
-        let mut chats = BTreeMap::new();
-        for doc in self.docs("chat/*")? {
-            if let Doc::Chat { chat, enrollment } = doc {
-                chats.insert(chat, enrollment);
-            }
-        }
+        let catalog = self.tag_catalog()?;
         let revision: i64 =
             self.db
                 .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
@@ -34,9 +29,10 @@ impl StoreSession<'_> {
             .db
             .prepare_cached("SELECT 1 FROM metadata WHERE key='human_overflow'")?
             .exists([])?;
+        let (hosts, replicas) = self.human_hosts()?;
         Ok(
             json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"catch_all":self.catch_all()?,
-            "default_prompt":DEFAULT_PROMPT,"tags":self.tag_settings()?,"chats":chats,"hosts":self.human_hosts()?}),
+            "default_prompt":DEFAULT_PROMPT,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
         )
     }
     pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
@@ -51,11 +47,15 @@ impl StoreSession<'_> {
         Ok(entries)
     }
     pub(in crate::store) fn user_context(&self, chat: &str) -> Result<Value> {
-        let settings = self.enrollment(chat)?;
+        // Most chats are unconnected. Their per-step context should only
+        // read their own routing record and outstanding questions.
+        let enrolled = self.enrollment(chat)?.active();
         let away = self.catch_all()?;
-        let mut context = json!({"enrolled":!settings.tags.is_empty(),"catch_all":away});
-        if away || !settings.tags.is_empty() {
-            context["prompt"] = json!(if settings.tags.is_empty() {
+        let mut context = json!({"enrolled":enrolled,"catch_all":away});
+        if away || enrolled {
+            let catalog = self.tag_catalog()?;
+            let settings = catalog.chats.get(chat).cloned().unwrap_or_default();
+            context["prompt"] = json!(if !settings.active() {
                 "Catch-all is on. Send questions requiring human input with gent_user_post(question=true)."
             } else if settings.prompt.trim().is_empty() {
                 DEFAULT_PROMPT
@@ -63,10 +63,13 @@ impl StoreSession<'_> {
                 &settings.prompt
             });
             context["tags"] = json!(settings.tags);
-            let tags = self
-                .tag_settings()?
+            if settings.active() {
+                context["chat_tag"] = json!(settings.chat_tag.map(|t| t.name));
+            }
+            let tags = catalog
+                .public_tags()
                 .into_iter()
-                .map(|(k, v)| (k, v.description))
+                .map(|(k, v)| (k, &v.description))
                 .collect::<BTreeMap<_, _>>();
             context["available_tags"] = json!(tags);
         }
@@ -83,6 +86,7 @@ impl StoreSession<'_> {
     // Badges must cover the whole Inbox, even if the newest page is
     // filled with replies. Never return message contents in this projection.
     pub(super) fn human_overview(&self) -> Result<Value> {
+        let catalog = self.tag_catalog()?;
         let mut query = self.db.prepare(
             "SELECT json_extract(m.doc,'$.chat'), json_extract(coalesce(t.doc,m.doc),'$.tags'),
                     c.k IS NULL AND json_extract(m.doc,'$.question'), r.k IS NULL
@@ -108,7 +112,7 @@ impl StoreSession<'_> {
                     *chats.entry(chat).or_default() += 1;
                 }
                 for name in serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?)? {
-                    *tags.entry(name).or_default() += 1;
+                    *tags.entry(catalog.display(&name)).or_default() += 1;
                 }
             }
         }
@@ -144,7 +148,20 @@ impl StoreSession<'_> {
             search,
         } = query;
         ensure!(search.len() <= 1024, "search is too long");
-        let tags = self.tag_settings()?;
+        let catalog = self.tag_catalog()?;
+        let (thread_chat, tag) = tag
+            .map(|t| catalog.filter(&t))
+            .transpose()?
+            .unwrap_or_default();
+        let (channel_chat, channel) = channel
+            .map(|t| catalog.filter(&t))
+            .transpose()?
+            .unwrap_or_default();
+        let tag_chat = channel_chat.or(thread_chat);
+        if let (Some(filter), Some(explicit)) = (&tag_chat, &chat) {
+            ensure!(filter == explicit, "chat and tag filters disagree");
+        }
+        let chat = chat.or(tag_chat);
         let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL
          FROM human_items m
          LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
@@ -207,7 +224,7 @@ impl StoreSession<'_> {
             };
             let alert = !e.user
                 && inbox::notify(
-                    e.tags.iter().filter_map(|t| tags.get(t)),
+                    e.tags.iter().filter_map(|t| catalog.shared.get(t)),
                     e.question,
                     is_reply,
                 );
@@ -225,7 +242,11 @@ impl StoreSession<'_> {
             } else {
                 None
             };
+            e.tags = e.tags.iter().map(|t| catalog.display(t)).collect();
             let mut view = serde_json::to_value(&e)?;
+            if let Some(tag) = catalog.chats.get(&e.chat).and_then(|c| c.chat_tag.as_ref()) {
+                view["chat_tag"] = json!(tag.name);
+            }
             let obj = view.as_object_mut().context("invalid message")?;
             obj.remove("fingerprint");
             obj.remove("type");

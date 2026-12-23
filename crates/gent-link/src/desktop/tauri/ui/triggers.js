@@ -16,7 +16,8 @@
     if (busy) return;
     busy = true;
     controls();
-    notice("trigger-notice", op === "triggers" ? "Loading triggers…" : "Saving changes…");
+    if (op === "triggers") window.gentUI.checking("triggers",true);
+    else notice("trigger-notice","Saving changes…");
     request(op, fields).catch(() => receive({error:"Could not reach the supervisor. Refresh to try again."}));
   }
 
@@ -73,6 +74,7 @@
   }
 
   function receive(m) {
+    window.gentUI.checking("triggers",false);
     busy = false;
     machine.replaceChildren();
     for (const n of m.machines || []) {

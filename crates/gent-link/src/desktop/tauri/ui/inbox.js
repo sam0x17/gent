@@ -154,27 +154,42 @@ window.gentInbox = (() => {
     );
     root.replaceChildren(card);
   }
-  function tagChoices(selected) {
-    const box = group(),
-      fields = new Map();
-    for (const [name, tag] of Object.entries(config.tags)) {
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = selected.includes(name);
-      const chip = labeled(name, input, "ib-chip");
-      chip.title = tag.description;
-      box.append(chip);
-      fields.set(name, input);
+  const tags = window.gentInboxTags({
+    el,
+    button,
+    labeled,
+    line,
+    group,
+    select,
+    call,
+    fail,
+    state: () => config,
+  });
+  let manageTags = false,
+    hostCheck = 0,
+    hostRead = 0;
+  async function refreshHosts() {
+    const node = root.querySelector(".ib-hosts"),
+      now = Date.now();
+    if (!node || !config?.replicas || now < hostRead || document.hidden || root.hidden) return;
+    const probe = now >= hostCheck;
+    hostRead = now + (probe ? 1800 : 8000);
+    if (probe) hostCheck = now + 60000;
+    const data = await call(probe ? "refresh_hosts" : "settings");
+    if (node.isConnected) {
+      config.hosts = data.hosts;
+      config.replicas = data.replicas;
+      tags.hosts(node, data);
     }
-    return [
-      box,
-      () =>
-        Array.from(fields)
-          .filter(([, i]) => i.checked)
-          .map(([key]) => key),
-    ];
   }
-  async function settings(panel, version) {
+  function filterTag(name) {
+    filter = name;
+    listDepth = 1;
+    return back();
+  }
+  let directory,
+    editingSettings = false;
+  function settings(panel) {
     const routing = el("div", null, "card");
     const away = el("input");
     away.type = "checkbox";
@@ -199,108 +214,24 @@ window.gentInbox = (() => {
         "muted",
       ),
     );
-    const boxes = el("div", null, "ib-settings"),
-      chats = el("div", null, "card"),
-      tags = el("div", null, "card");
-    boxes.append(chats, tags);
-    panel.append(
-      routing,
-      boxes,
-      muted("Inbox hosts · " + config.hosts.map((h) => h.name + " (" + h.availability + ")").join(", ")),
-    );
-    const edit = el("div"),
-      names = Object.keys(config.tags);
-    const tag = select([["", "Create a tag"], ...names.map((n) => [n, n])], "General", "Tag");
-    tags.append(el("h2", "Tags and alerts"), labeled("Tag", tag), edit);
-    function editTag() {
-      const current = config.tags[tag.value] || {},
-        desc = el("textarea"),
-        name = el("input");
-      name.value = tag.value;
-      name.maxLength = 64;
-      desc.value = current.description || "";
-      desc.rows = 3;
-      edit.replaceChildren();
-      if (!tag.value) edit.append(labeled("New tag name", name));
-      edit.append(labeled("When to use this tag", desc));
-      const values = {};
-      for (const [key, title] of [
-        ["questions", "Questions"],
-        ["replies", "Replies to you"],
-        ["updates", "Updates"],
-      ]) {
-        values[key] = select(
-          [
-            ["default", key === "updates" ? "Default · Quiet" : "Default · Notify"],
-            ["notify", "Notify"],
-            ["quiet", "Quiet"],
-          ],
-          current[key] || "default",
-          title,
-        );
-        edit.append(labeled(title, values[key]));
-      }
-      edit.append(
-        button(
-          "Save tag",
-          async () => {
-            const settings = { description: desc.value };
-            for (const [key, input] of Object.entries(values)) settings[key] = input.value;
-            await call("tag", { name: name.value.trim(), settings });
-            await load();
-          },
-          "primary",
-        ),
+    panel.append(routing);
+    // Do not replace a form the user started editing during a refresh.
+    editingSettings = false;
+    for (const event of ["input", "click", "focusin"]) {
+      panel.addEventListener(
+        event,
+        () => {
+          editingSettings = true;
+        },
+        true,
       );
     }
-    tag.onchange = editTag;
-    editTag();
-    const directory = await send("directory");
-    if (version !== generation) return;
-    directory.sort(
-      (a, b) =>
-        Number(!!config.chats[b.id]?.tags.length) - Number(!!config.chats[a.id]?.tags.length) ||
-        a.name.localeCompare(b.name),
-    );
-    const picker = select(
-      directory.map((c) => [c.id, c.name + " · " + (c.node || c.provider) + " · " + c.id.slice(0, 8)]),
-      selectedChat || "",
-      "Chat",
-    );
-    const detail = el("div");
-    chats.append(
-      el("h2", "Chat routing"),
-      el("p", "Add a tag to enroll a chat. Remove all tags to stop new posts.", "muted"),
-      labeled("Chat", picker),
-      detail,
-    );
-    function editChat() {
-      if (!picker.value) return;
-      selectedChat = picker.value;
-      const current = config.chats[picker.value] || {},
-        [box, chosen] = tagChoices(current.tags || []),
-        prompt = el("textarea");
-      prompt.rows = 6;
-      prompt.value = current.prompt || "";
-      prompt.placeholder = config.default_prompt;
-      detail.replaceChildren(
-        box,
-        labeled("Instructions for this chat", prompt),
-        button(
-          "Save chat",
-          async () => {
-            const enrollment = { tags: chosen(), prompt: prompt.value },
-              chat = picker.value;
-            await call("chat", { chat, enrollment });
-            config.chats[chat] = enrollment;
-            error.textContent = "Saved chat routing.";
-          },
-          "primary",
-        ),
-      );
-    }
-    picker.onchange = editChat;
-    editChat();
+    tags.settings(panel, directory, selectedChat, manageTags, (id, manage) => {
+      selectedChat = id;
+      manageTags = manage;
+      desktop?.settingsChanged(config, directory);
+    });
+    hostCheck = hostRead = 0;
   }
 
   async function upload(item) {
@@ -558,13 +489,14 @@ window.gentInbox = (() => {
     );
   }
   function tagsFor(m, card) {
-    const chips = group(...m.tags.map((t) => el("span", t, "ib-tag")));
+    const chips = group();
     const editTags = () => {
-      const [box, chosen] = tagChoices(m.tags);
+      const chosen = new Set(m.tags),
+        box = tags.sharedPicker(chosen).root;
       chips.replaceChildren(
         box,
         button("Save", async () => {
-          await call("retag", { message_id: m.id, tags: chosen() });
+          await call("retag", { message_id: m.id, tags: [...chosen] });
           desktop?.endTagEdit();
           await load();
         }),
@@ -620,7 +552,9 @@ window.gentInbox = (() => {
       const p = messages.find((a) => a.id === m.reply_to);
       card.append(muted("In reply to " + (p ? p.text.slice(0, 90) : m.reply_to.slice(0, 8))));
     }
-    card.append(el("p", m.text, "ib-message"));
+    const body = el("p", null, "ib-message");
+    body.append(tags.text(m.text, filterTag));
+    card.append(group(...tags.badges(m, filterTag)), body);
     for (const f of m.attachments)
       card.append(el("p", f.name + " · " + f.byte_length.toLocaleString() + " bytes"));
     if (m.attachments.length)
@@ -649,6 +583,7 @@ window.gentInbox = (() => {
     active = m.id;
     view = "list";
     if (desktop) {
+      window.gentHistory.record();
       desktop.target(m);
       window.gentCenter.showPanel();
     }
@@ -682,7 +617,13 @@ window.gentInbox = (() => {
     );
     top.classList.add("ib-top");
     const tag = select(
-      [["", "All tags"], ...Object.keys(config.tags).map((k) => [k, k])],
+      [
+        ["", "All tags"],
+        ...Object.keys(config.tags).map((k) => [k, "#" + k]),
+        ...Object.values(config.chats)
+          .filter((c) => c.chat_tag)
+          .map((c) => [c.chat_tag.name, "#" + c.chat_tag.name]),
+      ],
       filter,
       "Filter by tag",
     );
@@ -713,12 +654,11 @@ window.gentInbox = (() => {
       row.append(
         line(el("strong", m.name, unread ? "ib-unread" : ""), when(m)),
         el("span", (m.user ? "You · " : "") + m.text, "ib-snippet"),
-        group(
-          ...(needs ? [el("span", "Needs input", "ib-state")] : []),
-          ...m.tags.map((t) => el("span", t, "ib-tag")),
-        ),
+        ...(needs ? [el("span", "Needs input", "ib-state")] : []),
       );
-      list.append(row);
+      const tile = el("div", null, "ib-thread-tile");
+      tile.append(row, group(...tags.badges(m, filterTag)));
+      list.append(tile);
     }
     if (!grouped.size)
       list.append(
@@ -754,26 +694,91 @@ window.gentInbox = (() => {
     } else detail.append(el("div", "Select a thread to read and reply.", "ib-empty"));
     layout.append(list, detail);
   }
+  let scope,
+    refreshing = false;
+  function checkScope(inbox) {
+    const changed = scope && scope !== inbox;
+    scope = inbox;
+    if (!changed) return false;
+    generation++;
+    refreshing = false;
+    window.gentUI?.checking("inbox", false);
+    drafts.clear();
+    desktop?.clearCache();
+    config = directory = active = thread = selectedChat = null;
+    filter = "";
+    manageTags = pending = false;
+    view = "list";
+    root.replaceChildren();
+    queue.length = 0;
+    dismiss();
+    window.gentCenter?.overview({ inbox });
+    return true;
+  }
   async function load() {
+    if (error.dataset.refresh) {
+      delete error.dataset.refresh;
+      error.textContent = "";
+    }
     const version = ++generation;
+    const valid = () => version === generation;
+    refreshing = true;
+    window.gentUI?.checking("inbox", true);
     const panel = el("div"),
       action = button(view === "settings" ? "Back to inbox" : "Inbox settings", () => {
+        window.gentHistory?.record();
         view = view === "settings" ? "list" : "settings";
+        manageTags = false;
         return load();
       });
     const header = line(el("h1", view === "settings" ? "Inbox settings" : "Inbox"), action);
     header.className = "page-head";
     try {
-      const next = await call("settings");
-      if (version !== generation) return;
-      if (config && config.inbox !== next.inbox) {
-        drafts.clear();
-        desktop?.reset();
-        active = thread = selectedChat = null;
-        filter = "";
-        queue.length = 0;
-        dismiss();
+      const activity = desktop && view === "list";
+      const cachedSettings = desktop && view === "settings" && config && directory;
+      if (activity) desktop.preview(config);
+      if (desktop && view === "settings") {
+        root.classList.remove("activity");
+        if (cachedSettings) {
+          const cached = el("div");
+          settings(cached);
+          root.replaceChildren(header, error, cached);
+        } else {
+          root.replaceChildren(header, error, muted("Loading Inbox settings…"));
+          window.gentCenter.drawSide();
+        }
       }
+      // A single action may switch tabs and choose a filter. Only the
+      // last view in that event needs to issue any supervisor requests.
+      await Promise.resolve();
+      if (!valid()) return;
+      // Feed and settings are independent reads. Directory names are only
+      // needed when entering settings or when the enrollment list changes.
+      const [next, data, rows] = await Promise.all([
+        call("settings"),
+        activity ? desktop.fetchPage() : null,
+        view === "settings" || (activity && !directory) ? send("directory") : null,
+      ]);
+      if (!valid()) return;
+      if (checkScope(next.inbox)) return load();
+      if (
+        cachedSettings &&
+        (editingSettings ||
+          (next.catch_all === config.catch_all &&
+            next.incomplete === config.incomplete &&
+            JSON.stringify([next.tags, next.chats, rows]) ===
+              JSON.stringify([config.tags, config.chats, directory])))
+      ) {
+        // Keep the mounted controls and their focus on an unchanged response.
+        if (!editingSettings) config.revision = next.revision;
+        void refreshHosts().catch(fail);
+        return;
+      }
+      const refreshDirectory =
+        activity && !rows && JSON.stringify(config?.chats) !== JSON.stringify(next.chats);
+      const updated = refreshDirectory ? await send("directory") : rows;
+      if (!valid()) return;
+      if (updated) directory = updated;
       config = next;
       if (config.incomplete)
         panel.append(
@@ -783,12 +788,12 @@ window.gentInbox = (() => {
             "error",
           ),
         );
-      if (desktop && view === "list") {
-        await desktop.load(config, () => version === generation);
+      if (activity) {
+        await desktop.load(config, data, directory);
         return;
       }
       root.classList.remove("activity");
-      if (view === "settings") await settings(panel, version);
+      if (view === "settings") settings(panel);
       else await messages(panel, version);
       if (version !== generation) return;
       const scroll = root.scrollTop,
@@ -798,6 +803,7 @@ window.gentInbox = (() => {
         : -1;
       const caret = document.activeElement?.selectionStart;
       root.replaceChildren(header, error, panel);
+      if (view === "settings") void refreshHosts().catch(fail);
       const list = root.querySelector(".ib-list");
       if (list) list.scrollTop = listScroll;
       const control = root.querySelectorAll("input,textarea,select")[focused];
@@ -809,7 +815,14 @@ window.gentInbox = (() => {
     } catch (e) {
       if (version !== generation) return;
       if (!root.contains(error)) root.replaceChildren(header, error);
+      root.querySelector(".feed-empty.muted")?.remove();
+      error.dataset.refresh = "true";
       fail(e);
+    } finally {
+      if (valid()) {
+        refreshing = false;
+        window.gentUI?.checking("inbox", false);
+      }
     }
   }
   // Background surfaces cannot reliably attest to unlock or truncation.
@@ -952,10 +965,13 @@ window.gentInbox = (() => {
     polling = true;
     try {
       const info = await call("revision");
+      checkScope(info.inbox);
       if (desktop && desktopVisible) void desktop.sync(info);
       if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
       else await changes(info);
-      if (view === "list" && !root.hidden && config?.revision !== info.revision && !sending) await load();
+      if (view === "settings" && (mobile || desktopVisible)) await refreshHosts();
+      if (view === "list" && !root.hidden && config?.revision !== info.revision && !sending && !refreshing)
+        await load();
     } catch (e) {
       if (!root.hidden && !config) fail(e);
     } finally {
@@ -1008,12 +1024,14 @@ window.gentInbox = (() => {
         quick,
         composer,
         tagsFor,
+        tags,
         focused,
         reload: () => {
           view = "list";
           return load();
         },
-        configure: (chat) => configure(chat),
+        configure,
+        editor: () => (view === "settings" ? (manageTags ? "Tags" : "Inbox settings") : null),
         busy: () => sending,
       });
   if (mobile) {
@@ -1021,17 +1039,34 @@ window.gentInbox = (() => {
     if (token) start();
     else login();
   } else start();
-  function configure(chat) {
+  function configure(chat, manage = false) {
+    window.gentHistory?.record();
     selectedChat = chat;
+    manageTags = manage;
     view = "settings";
     selectTab?.();
     load();
   }
   return {
     load,
+    leave() {
+      generation++;
+      refreshing = false;
+      desktop.cancelSearch();
+      window.gentUI.checking("inbox", false);
+    },
     desktop,
     receive,
     configure,
+    snapshot: () => ({ view, selectedChat, manageTags, activity: desktop.snapshot() }),
+    restore(saved) {
+      view = saved.view;
+      selectedChat = saved.selectedChat;
+      manageTags = saved.manageTags;
+      desktop.restore(saved.activity);
+      void load();
+      if (saved.activity.conversation) window.gentCenter.showPanel();
+    },
     visibility: (visible, select) => {
       desktopVisible = visible;
       selectTab = select;

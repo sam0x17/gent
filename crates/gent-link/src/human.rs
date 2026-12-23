@@ -5,7 +5,7 @@ use anyhow::{Context, Result, ensure};
 use clap::Subcommand;
 use gent_protocol::{
     OwnerOp, directory,
-    inbox::{Action, Alert, Enrollment, Tag},
+    inbox::{Action, Alert, ChatTag, Enrollment, Tag, tag_token},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
@@ -43,13 +43,18 @@ pub(crate) enum Command {
     },
     /// Show chat routing, tags and inbox hosts.
     Settings,
-    /// Replace chat tags. Use --clear to stop new posts. Omitted prompt is preserved.
+    /// Set a chat hashtag and its automatic shared tags. Use --clear to pause new posts.
     Chat {
         chat: String,
         #[arg(long)]
         node: Option<String>,
-        #[arg(long, required_unless_present = "clear")]
+        #[arg(long, required_unless_present_any = ["clear", "chat_tag"])]
         tag: Vec<String>,
+        /// Unique hashtag for this chat. Does not rename the registration.
+        #[arg(long, conflicts_with = "clear")]
+        chat_tag: Option<String>,
+        #[arg(long, requires = "chat_tag")]
+        color: Option<String>,
         #[arg(long, conflicts_with = "tag")]
         clear: bool,
         #[arg(long)]
@@ -58,6 +63,8 @@ pub(crate) enum Command {
     /// Edit a tag. Each alert setting accepts default, notify or quiet.
     Tag {
         name: String,
+        #[arg(long)]
+        color: Option<String>,
         #[arg(long)]
         description: Option<String>,
         #[arg(long)]
@@ -126,7 +133,26 @@ pub(crate) async fn run(home: &Path, command: Option<Command>, request_id: &str)
             message_id,
             tags: tag,
         },
-        Command::Settings => Action::Settings,
+        Command::Settings => {
+            let settings = call(home, Action::Settings).await?;
+            if settings.get("replicas").is_none() {
+                return Ok(settings);
+            }
+            // Give an idle permanent peer a chance to answer before this
+            // one-shot command labels a laptop as the fallback. No wait on
+            // an already proven always-connected host or a local-only node.
+            let hosts = call(home, Action::RefreshHosts).await?;
+            if hosts["checking"] == true {
+                for _ in 0..4 {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    let current = call(home, Action::Settings).await?;
+                    if current["hosts"][0]["availability"] == "always" {
+                        return Ok(current);
+                    }
+                }
+            }
+            Action::Settings
+        }
         Command::Read { message_id } => Action::Read { message_id },
         Command::CatchAll { state } => Action::CatchAll {
             enabled: state == "on",
@@ -135,7 +161,9 @@ pub(crate) async fn run(home: &Path, command: Option<Command>, request_id: &str)
             chat,
             node,
             tag,
-            clear: _,
+            chat_tag,
+            color,
+            clear,
             prompt,
         } => {
             let chat = directory::resolve(directory(home).await?, &chat, node.as_deref(), None)
@@ -144,27 +172,45 @@ pub(crate) async fn run(home: &Path, command: Option<Command>, request_id: &str)
                 .agent
                 .id;
             let settings = call(home, Action::Settings).await?;
-            let prompt = prompt.unwrap_or_else(|| {
-                settings["chats"][&chat]["prompt"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
-            });
-            Action::Chat {
-                chat,
-                enrollment: Enrollment { tags: tag, prompt },
+            let mut enrollment: Enrollment =
+                serde_json::from_value(settings["chats"][&chat].clone()).unwrap_or_default();
+            if let Some(prompt) = prompt {
+                enrollment.prompt = prompt;
             }
+            if let Some(name) = chat_tag {
+                let mut own = enrollment.chat_tag.take().unwrap_or(ChatTag {
+                    name: String::new(),
+                    color: "blue".into(),
+                    disabled: false,
+                });
+                own.name = name;
+                if let Some(color) = color {
+                    own.color = color;
+                }
+                enrollment.chat_tag = Some(own);
+            }
+            if let Some(own) = &mut enrollment.chat_tag {
+                own.disabled = clear;
+            }
+            enrollment.tags = tag;
+            Action::Chat { chat, enrollment }
         }
         Command::Tag {
             name,
+            color,
             description,
             questions,
             replies,
             updates,
         } => {
             let saved = call(home, Action::Settings).await?;
+            let name =
+                tag_token(&name).context("use a hashtag with letters, digits and single dashes")?;
             let mut settings: Tag =
                 serde_json::from_value(saved["tags"][&name].clone()).unwrap_or_default();
+            if let Some(color) = color {
+                settings.color = Some(color);
+            }
             if let Some(s) = description {
                 settings.description = s;
             }

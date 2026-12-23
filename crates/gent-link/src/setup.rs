@@ -57,7 +57,7 @@ pub struct Options {
 
 #[derive(Args, Clone, Copy, Default)]
 pub(crate) struct Preferences {
-    /// Set this machine's availability for future web connector placement.
+    /// Set this machine's availability for future web connector placement and Inbox host preference.
     #[arg(long, value_parser = crate::node::availability_parser())]
     availability: Option<config::Availability>,
     /// Set native chat discovery explicitly; otherwise ask during interactive setup.

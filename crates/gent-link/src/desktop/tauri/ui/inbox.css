@@ -61,17 +61,17 @@ body[data-mobile] .toolbar {
   max-height: calc(100dvh - 176px);
   overflow: auto;
 }
-#inbox .ib-list > button {
+#inbox .ib-thread-tile > button {
   padding: 13px;
   text-align: left;
   border: 1px solid transparent;
   font-weight: 400;
   background: transparent;
 }
-#inbox .ib-list > button:hover {
+#inbox .ib-thread-tile > button:hover {
   background: var(--quiet);
 }
-#inbox .ib-list > button[aria-current="true"],
+#inbox .ib-thread-tile > button[aria-current="true"],
 #inbox button[aria-pressed="true"] {
   background: var(--tint);
   color: var(--accent);
@@ -246,3 +246,72 @@ body[data-mobile] .toolbar {
     display: none;
   }
 }
+
+/* Account tags use named tones so the same saved color is readable in both themes. */
+[data-color=blue] { --tag-tone: light-dark(#185e9c,#78baff) }
+[data-color=cyan] { --tag-tone: light-dark(#036b7b,#68d3e2) }
+[data-color=mint] { --tag-tone: light-dark(#08724e,#65dbac) }
+[data-color=amber] { --tag-tone: light-dark(#895000,#f5c963) }
+[data-color=orange] { --tag-tone: light-dark(#a44113,#ff9961) }
+[data-color=red] { --tag-tone: light-dark(#b32640,#ff7b88) }
+[data-color=pink] { --tag-tone: light-dark(#a72f7e,#f598d0) }
+[data-color=violet] { --tag-tone: light-dark(#6a41bb,#b79aff) }
+[data-color=slate] { --tag-tone: light-dark(#455977,#bccae3) }
+#inbox .ib-token, #inbox .ib-pick, :is(#inbox,#dock) .ib-inline {
+  --ink: var(--tag-tone, var(--accent));
+  border: 0; color: var(--ink); font-size: 12px; min-height: 0;
+  font-weight: 560; letter-spacing: 0; line-height: 1.45; border-radius: 6px;
+  background: color-mix(in srgb,var(--ink) 11%,transparent);
+  padding: 2px 7px; overflow-wrap: anywhere; max-width: 100%;
+}
+:is(#inbox,#dock) .ib-inline {
+  display:inline; font:inherit; font-weight:550; background:none; padding:0; vertical-align:baseline;
+}
+:is(#inbox,#dock) .ib-inline:hover { text-decoration:underline }
+#inbox button.ib-token:hover,#inbox .ib-pick:hover {
+  background: color-mix(in srgb,var(--tag-tone) 19%,transparent);
+}
+#inbox .ib-pick { display:inline-flex;align-items:center;padding:0;min-width:0 }
+#inbox .ib-pick:has([aria-pressed=true]) { box-shadow: inset 0 0 0 1px var(--tag-tone) }
+#inbox .ib-pick button { padding:4px 8px;min-height:27px;color:inherit;background:none;border:0;font-size:13px }
+#inbox .ib-pick button:last-child { font-size:16px;padding:0 7px 1px 4px;flex:none;opacity:.75 }
+#inbox .ib-pick button:last-child:hover { opacity:1;background:color-mix(in srgb,var(--ink) 12%,transparent) }
+.ib-connected,.ib-settings .card { min-width:0 }
+#inbox .card .muted { font-size:12.5px;line-height:1.5 }
+.ib-connected .card-line { margin-bottom:10px }
+#inbox .ib-saved:not(:empty) { margin-top:8px;font-size:13px;color:var(--accent) }
+.ib-multi { display:flex;flex-wrap:wrap;align-items:center;position:relative;gap:6px;min-width:0;
+  background:var(--bg);border:1px solid var(--edge,var(--border));border-radius:9px;padding:7px 9px }
+.ib-chips { display:contents }
+#inbox .ib-multi:focus-within,.ib-name:focus-within { border-color:var(--blue,var(--focus));box-shadow:0 0 0 2px var(--wash,transparent) }
+#inbox .ib-multi input { outline:0;border:none;background:none;flex:1 1 148px;min-height:28px;padding:2px 4px;font-size:13px }
+.ib-options { position:absolute;top:calc(100% + 4px);left:0;right:0;z-index:12;padding:5px;max-height:min(35vh,288px);
+  overflow-y:auto;background:var(--surface);border:1px solid var(--edge,var(--border));border-radius:10px;box-shadow:0 10px 36px #0003 }
+.ib-options [role=option] { display:flex;align-items:center;gap:9px;border-radius:6px;padding:7px 10px;cursor:pointer }
+.ib-options [role=option] span { font-size:17px;color:var(--accent);width:18px;text-align:center }
+.ib-options [role=option] small { display:block;color:var(--muted);font-size:12px }
+.ib-options [role=option]:is(:hover,.current) { background:var(--quiet) }
+.ib-options .muted { padding:4px 8px }
+#inbox .ib-settings { gap:14px;align-items:stretch }
+#inbox .ib-settings .card-line { margin-bottom:10px }
+#inbox .ib-settings h2+.ib-multi { margin-top:12px }
+#inbox .ib-settings .field { display:grid;font-size:13px;gap:6px;margin-block:14px }
+#inbox .ib-settings textarea { width:100%;resize:vertical }
+#inbox .ib-settings .primary { display:block;margin-left:auto }
+.ib-name { display:flex;align-items:center;gap:3px;background:var(--bg);border:var(--line);padding:8px 10px;
+  font-size:15px;font-weight:550;border-radius:8px;color:var(--muted) }
+#inbox .ib-name input { background:none;flex:1;min-width:0;padding:0;border:0;outline:0;color:var(--text) }
+.ib-swatches { display:flex;flex-wrap:wrap;gap:7px;margin:13px 0 20px }
+#inbox .ib-swatches button[data-color] { display:grid;place-content:center;min-height:24px;width:24px;height:24px;
+  background:var(--tag-tone);color:var(--bg);padding:0;border:0;border-radius:50%;font-size:14px;font-weight:750 }
+#inbox .ib-swatches button[aria-pressed=true] { box-shadow:0 0 0 2px var(--surface),0 0 0 3px var(--tag-tone) }
+#inbox .ib-tag-row { display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;
+  background:none;border:0;padding:8px;margin-top:4px }
+#inbox .ib-tag-row:is([aria-current=true],:hover) { background:var(--quiet) }
+.ib-tag-row small { flex:none }
+.ib-hosts { display:flex;gap:4px 10px;flex-wrap:wrap;align-items:baseline;font-size:12.5px;padding:0 3px }
+.ib-hosts .muted { flex-basis:100% }
+.ib-thread-tile { padding-bottom:8px }
+.ib-thread-tile>button { width:100% }
+.ib-thread-tile>.actions { padding-inline:12px }
+#side-list .side-option[data-color] svg { color:var(--tag-tone) }

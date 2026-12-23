@@ -445,7 +445,7 @@ enum AgentCommand {
 }
 #[derive(Subcommand)]
 enum NodeCommand {
-    /// Show or set this machine's availability for future web connector placement.
+    /// Show or set this machine's availability for future web connector placement and Inbox host preference.
     ///
     /// Gent prefers always-connected hosts, then neutral or unknown hosts,
     /// with occasional hosts as a fallback. Auto treats detected laptops as
@@ -1058,7 +1058,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
             json!({
                 "availability": availability,
                 "effective": availability.effective(),
-                "note": "This affects future web connector placement. Standby nodes update within about three seconds. Active connectors stay put. Manual moves take priority."
+                "note": "This affects future web connector placement and Inbox host preference. Standby nodes update within about three seconds. Active connectors stay put. Manual moves take priority."
             })
         }
         Some(Command::Node {

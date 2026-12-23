@@ -6,11 +6,15 @@ Run `gent desktop` from your graphical session to open the full Desktop window. 
 
 The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys.
 
+Use **Back** and **Forward** to revisit pages, chat activity, Inbox filters, threads and dashboard views. Use **⌘[** and **⌘]** on macOS, **Ctrl+[** and **Ctrl+]** on Linux, or **Alt+Left** and **Alt+Right** outside text fields. Opening another view after going back clears the forward list.
+
+Desktop shows the last available view while the refresh icon spins and the toolbar says **Checking for updates…**. Inbox keeps recent results in memory for this window. Refreshing a view never resends a reply.
+
 On pages with side panels, use the header buttons to open and close them. Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. In smaller windows the panels slide over the current view. Press **Escape** to dismiss an overlay.
 
 Drag the inner edge of either side panel to resize it. Gent remembers each width on this Desktop profile and fits the panels to smaller windows. Double-click a divider to reset that panel, or press **Escape** during a drag to cancel. With a divider focused, use **←** or **→** to adjust it, hold **Shift** for single pixels, or press **Enter** to reset. Slide-over panels keep their compact size.
 
-- **Inbox** shows messages in chronological order. Select a message to reply, or choose **Thread** to see the conversation alongside it. The right panel normally shows the selected publisher’s dashboard and recent dashboard updates. Press **⌘K** on a Mac or **Ctrl+K** on Linux to search Inbox messages.
+- **Inbox** shows messages in chronological order. Click a hashtag to filter. Use **Inbox settings** to connect chats and **Tags** to manage shared tags. Select a message to reply, or choose **Thread** to see the conversation alongside it. The right panel normally shows the selected publisher’s dashboard and recent dashboard updates. Press **⌘K** on a Mac or **Ctrl+K** on Linux to search Inbox messages.
 - **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
 - **Dashboards** fills the entire window beside the navigation rail. Select **Inbox** in the rail to read or reply to messages. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
 

@@ -158,3 +158,30 @@ svg[role=img] polyline {fill:none;stroke:var(--blue);stroke-width:2;stroke-linej
   #rail #tabs {padding:6px 0;gap:2px}
   #rail #tabs button {height:34px;width:36px}
 }
+
+#go-back svg { transform:rotate(180deg) }
+.desktop .toolbar :is(#go-back,#go-forward) { padding:3px;min-width:25px;min-height:30px }
+#go-back { margin-right:-6px }
+.desktop.dashboard-fullscreen :is(#go-back,#go-forward) { display:none }
+@media(max-width:600px) {
+  #go-back { margin-right:0 }
+  #breadcrumb:has(+ #search-box:not([hidden])) { display:none }
+  #search-box:not([hidden]) { flex:1;min-width:0 }
+}
+
+/* Keep the refresh control fixed while a page checks its cached data. */
+#checking {font-size:12px;color:var(--muted);white-space:nowrap}
+#checking:empty {display:none}
+#refresh[aria-busy=true] svg {color:var(--accent)}
+@keyframes checking {to {transform:rotate(360deg)}}
+@media(prefers-reduced-motion:no-preference) {
+  #refresh[aria-busy=true] svg {animation:checking 1.1s linear infinite}
+}
+@media(max-width:1010px) {
+  #checking {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}
+.thread-item,.quick-row {position:relative}
+#dock .open-message {border:0;background:none;padding:0;min-height:0;text-align:left;color:inherit}
+#dock .open-message::after {content:"";position:absolute;inset:0}
+#dock .ib-inline {position:relative}
+#dock :is(.thread-item,.quick-row):hover {background:var(--quiet);border-radius:10px}

@@ -63,8 +63,23 @@ def run(binary, browser=None):
             cli("inbox", "tag", "Work", "--description", "Builds", "--questions", "quiet")
             cli("inbox", "chat", aid, "--tag", "Work", "--prompt", "Report progress")
             ctx = a.call("gent_user_context")[0]
-            assert ctx["prompt"] == "Report progress" and ctx["tags"] == ["Work"]
-            update = post(a, "First build finished.")
+            assert ctx["prompt"] == "Report progress" and ctx["tags"] == ["work"]
+            cli("inbox", "tag", "#incidents", "--description", "Outages", "--color", "orange")
+            ctx = a.call("gent_user_context")[0]
+            assert ctx["chat_tag"] == "builder" and ctx["available_tags"]["incidents"] == "Outages"
+            incident = post(a, "Service restored.", tags=["#incidents"])
+            update = post(a, "First build finished. See #incidents and /docs#incidents.")
+            items = cli("inbox", "list", "--tag", "#incidents")["messages"]
+            assert [i["id"] for i in items] == [incident["message_id"]]
+            assert set(items[0]["tags"]) == {"work", "incidents"}
+            assert items[0]["chat_tag"] == "builder"
+            cli("inbox", "chat", aid, "--chat-tag", "build-bot", "--color", "violet")
+            ctx = a.call("gent_user_context")[0]
+            assert ctx["enrolled"] and not ctx["tags"] and ctx["chat_tag"] == "build-bot"
+            items = cli("inbox", "list", "--tag", "#build-bot")["messages"]
+            assert len(items) == 2 and all(i["name"] == "Builder" for i in items)
+            assert not cli("inbox", "list", "--tag", "builder")["messages"]
+            cli("inbox", "chat", aid, "--chat-tag", "builder", "--color", "cyan", "--tag", "work")
             first = post(a, "Run tests?", question)
             second = post(a, "Which build?", [], reply_to=first["message_id"])
             assert second["thread"] == first["thread"]

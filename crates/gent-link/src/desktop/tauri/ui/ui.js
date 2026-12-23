@@ -7,6 +7,22 @@ window.gentUI = (() => {
     if (className) node.className = className;
     return node;
   }
+  // Supervisor replies arrive as events, independently of send() resolving.
+  // Track the read for each page even when another tab is in front.
+  const reading = new Set();
+  function checking(page, busy) {
+    const label = byId("checking");
+    if (!label) return;
+    if (page) {
+      if (busy) reading.add(page);
+      else reading.delete(page);
+    }
+    const current = byId("inbox").hidden ? document.body.dataset.page : "inbox";
+    const active = reading.has(current);
+    byId("refresh").setAttribute("aria-busy", String(active));
+    const text = active ? "Checking for updates…" : "";
+    if (label.textContent !== text) label.textContent = text;
+  }
   let bridgeSequence = 0, lastBridgeResult = 0;
   function notice(id, message, error = false, sequence) {
     if (id === "bridge-error") {
@@ -93,5 +109,5 @@ window.gentUI = (() => {
     });
     paint();
   }
-  return {byId,el,notice,readNotice,send,request,button,addRefreshIcon,setupDashboardFullscreen};
+  return {checking,byId,el,notice,readNotice,send,request,button,addRefreshIcon,setupDashboardFullscreen};
 })();

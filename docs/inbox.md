@@ -1,18 +1,27 @@
 # Gent Inbox
 
-Use **Inbox** in Gent Desktop to review decisions and milestones from your
-chats. Open **Inbox settings** and add **General** or another tag to a chat
-to enroll it. You can also select **Inbox settings** from that chat's menu
-in **Chats**. A new registration starts with no tags.
+One Inbox collects decisions and milestones across your account. Open
+**Inbox → Inbox settings** in Gent Desktop. Search **Connected chats** by
+name, node or ID. Selecting a result connects that chat immediately. Click
+its hashtag to change its name, color, instructions or automatic tags, then
+choose **Save chat**. You can also open **Inbox settings** from a chat's
+menu in **Chats**.
+
+Each connected chat gets its own hashtag. Changing it updates the filter
+for its entire history and leaves the chat's Gent registration and native
+title alone. Use the **×** beside a chat to disconnect it. Removing its
+last automatic shared tag keeps it connected.
 
 A question stays under **Needs input** until you answer it or the originating
 chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep
-the conversation going, even after removing the chat's last tag.
+the conversation going, even after disconnecting the chat.
 
 ## Read and reply in Desktop
 
-Select **Needs input**, **Unread**, a tag channel or an agent. Search matches
+Select **Needs input**, **Unread**, a shared tag or a chat tag. Click a
+hashtag on a message or a recognized hashtag in the text to open that
+filter. Use **Back** and **Forward** in the toolbar to return to a view. Search matches
 message text and sender names within the selected view. **Earlier messages**
 loads the next page. A red dot marks an unread message. Selecting a message
 in the focused window marks it read. The default reply target alone does
@@ -28,9 +37,16 @@ Desktop discards unsent drafts.
 ## Choose what reaches you
 
 Set a prompt on the chat to describe the decisions and milestones you want.
-A blank prompt uses the supplied instructions. Chats inherit their assigned
-tags and can add tags to a message using the tag descriptions. Desktop channels show the messages carrying that tag. The paired client
-and CLI tag filter find whole threads. Editing one message's tags preserves the chat's routing.
+A blank prompt uses the supplied instructions. Use **Tags** in the sidebar
+or **Edit tags** beside the chat picker to create a shared hashtag such as
+`#incidents`. Give it a color, a description and any alert preferences.
+Names use lowercase letters and digits separated by single dashes, up to
+64 characters. The original General tag appears as `#general`.
+
+Add shared tags under **Automatic tags** to apply them to future posts.
+A chat can also choose any shared tag for just one message. Desktop shows
+the messages carrying the selected tag. The paired client and CLI show
+whole threads. Changing one message's tags leaves chat settings alone.
 
 **Catch all questions** temporarily includes requests for input from every
 chat. It includes open questions Gent already knows about. Chats must
@@ -55,15 +71,16 @@ Use a chat ID from `gent chats` or a unique name. Use `--node` to narrow a
 name. Commands that set tags replace the entire selection.
 
 ```sh
-gent inbox tag Work --description 'Builds and release decisions' --updates quiet
-gent inbox tag Urgent --description 'Time-sensitive decisions' --questions notify
-gent inbox chat builder --tag Work --tag General --prompt 'Ask before shipping. Report results.'
+gent inbox tag work --color cyan --description 'Builds and release decisions' --updates quiet
+gent inbox tag incidents --color orange --description 'Time-sensitive decisions' --questions notify
+gent inbox chat builder --chat-tag build-bot --color violet --tag work --tag general --prompt 'Ask before shipping. Report results.'
 gent inbox list --pending
-gent inbox list --tag Work
+gent inbox list --tag '#build-bot'
+gent inbox list --tag incidents
 gent inbox list --thread "$thread_id"
 gent inbox read "$message_id"
 gent inbox reply "$message_id" 'Use Friday morning'
-gent inbox retag "$message_id" --tag Urgent
+gent inbox retag "$message_id" --tag incidents
 gent inbox chat builder --clear
 gent inbox catch-all on
 gent inbox catch-all off
@@ -120,6 +137,9 @@ the message. File downloads have their own verification through
   after posting. Only request human input when it changes a decision.
 - Use `gent_user_post` for new topics. Obtain a new ID from `gent_request_ids`
   and reuse it for an identical retry. Use `reply_to` for a follow-up.
+  Gent adds `chat_tag` and the automatic `tags` from context. To add another
+  shared tag from `available_tags`, pass `"tags": ["incidents"]`. Writing
+  `#incidents` in the message text creates a link without assigning the tag.
   An unenrolled chat's questions remain held locally until catch-all applies.
 - Call `gent_user_resolve` with the exact `message_id` when answered in the
   original chat. Specify `withdraw: true` to withdraw an obsolete question.
@@ -167,9 +187,19 @@ The account uses native replicas on active administrator nodes in the same
 signed cluster. Local-only clusters use their cluster identity. Each node
 prefers always-connected hosts when synchronizing, then neutral hosts, then
 occasional hosts. Use `gent node availability` to inspect that preference.
+Even an empty Inbox advertises availability. **Inbox settings** and
+`gent --json inbox settings` list the best recently verified tier as
+`hosts` and other reachable copies as `replicas`. Opening settings requests
+fresh connection checks. A fallback host may appear while peers answer.
+A permanent host automatically becomes preferred again on reconnection.
+All hashtags share the same placement.
 An enrolled administrator can manage the replicated inbox without waiting
 for an exclusive host lease. Nodes need a current encrypted link and Inbox
-capability 17 to exchange changes. Gent's hosted web checkpoints do not
+capability 17 to exchange changes. Capability 18 adds chat tags and
+colors. A version 17 peer sees the older shared tags and treats a chat
+with no automatic shared tags as disconnected. Upgrade the chat's host
+before using that option. Profiles catch up after upgrade without
+reposting messages. Gent's hosted web checkpoints do not
 contain the native Inbox database. Ordinary messages to a web chat still
 follow that connector's disclosure.
 

@@ -6,8 +6,10 @@ use gent_protocol::inbox::{Action, Activity, DEFAULT_PROMPT, Enrollment, Field, 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod forms;
+mod placement;
 mod replication;
 mod replies;
+mod tags;
 mod views;
 
 const MAX_RECORD: usize = 128 * 1024;
@@ -132,6 +134,9 @@ impl Doc {
             }
             Self::Tag { name, settings } => {
                 valid_tags(std::slice::from_ref(name))?;
+                if let Some(color) = &settings.color {
+                    tags::validate_color(color)?;
+                }
                 ensure!(
                     settings.description.len() <= 512,
                     "tag description exceeds 512 bytes"
@@ -141,6 +146,17 @@ impl Doc {
             Self::Chat { chat, enrollment } => {
                 id(chat)?;
                 valid_tags(&enrollment.tags)?;
+                if let Some(tag) = &enrollment.chat_tag {
+                    tags::validate_color(&tag.color)?;
+                    ensure!(
+                        inbox::tag_token(&tag.name).as_ref() == Some(&tag.name),
+                        "invalid chat tag"
+                    );
+                    ensure!(
+                        !tag.disabled || enrollment.tags.is_empty(),
+                        "disabled chat has shared tags"
+                    );
+                }
                 ensure!(enrollment.prompt.len() <= 4096, "prompt exceeds 4096 bytes");
                 format!("chat/{chat}")
             }
@@ -179,11 +195,28 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS human_event_done AFTER DELETE ON network_events BEGIN DELETE FROM human_outbox WHERE event=OLD.id; END;
         CREATE INDEX IF NOT EXISTS human_submission ON human_items(json_extract(doc,'$.submission')) WHERE k GLOB 'm/*';
         CREATE TABLE IF NOT EXISTS human_peers(peer TEXT PRIMARY KEY,link BLOB NOT NULL,cursor INTEGER NOT NULL,availability INTEGER,seen INTEGER);
+        CREATE TABLE IF NOT EXISTS human_advertised(
+            peer TEXT PRIMARY KEY REFERENCES network_links(peer) ON DELETE CASCADE,
+            link BLOB NOT NULL, availability INTEGER NOT NULL, styled INTEGER NOT NULL);
         CREATE TRIGGER IF NOT EXISTS human_forget AFTER DELETE ON network_links BEGIN DELETE FROM human_peers WHERE peer=OLD.peer; END;
         CREATE TABLE IF NOT EXISTS human_usage(singleton INTEGER PRIMARY KEY,bytes INTEGER NOT NULL);
         INSERT OR IGNORE INTO human_usage VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS human_usage_add AFTER INSERT ON human_items BEGIN UPDATE human_usage SET bytes=bytes+length(CAST(NEW.doc AS BLOB)); END;
         CREATE TRIGGER IF NOT EXISTS human_usage_drop AFTER DELETE ON human_items BEGIN UPDATE human_usage SET bytes=bytes-length(CAST(OLD.doc AS BLOB)); END;")?;
+    // Keep the base document readable by a rolled-back V17 binary.
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='style'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE human_items ADD COLUMN style TEXT;")?;
+    }
+    db.execute_batch("CREATE VIEW IF NOT EXISTS human_records AS
+        SELECT seq,k,clock,origin,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
+        FROM human_items;
+        CREATE TRIGGER IF NOT EXISTS human_style_add AFTER INSERT ON human_items WHEN NEW.style IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.style); END;
+        CREATE TRIGGER IF NOT EXISTS human_style_drop AFTER DELETE ON human_items WHEN OLD.style IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes-length(OLD.style); END;")?;
     Ok(())
 }
 
@@ -191,7 +224,7 @@ impl StoreSession<'_> {
     fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
         let body: Option<String> = self
             .db
-            .query_row("SELECT doc FROM human_items WHERE k=?1", [key], |r| {
+            .query_row("SELECT doc FROM human_records WHERE k=?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -236,12 +269,12 @@ impl StoreSession<'_> {
     }
     fn merge_item(&self, doc: Doc, clock: i64, origin: &str) -> Result<bool> {
         let k = doc.key()?;
-        let current: Option<(i64, String, i64)> = self
+        let current: Option<(i64, String, i64, bool)> = self
             .db
             .query_row(
-                "SELECT clock,origin,length(CAST(doc AS BLOB)) FROM human_items WHERE k=?1",
+                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0),style IS NOT NULL FROM human_items WHERE k=?1",
                 [&k],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()?;
         let answer_wins = matches!(
@@ -257,10 +290,12 @@ impl StoreSession<'_> {
                 ..
             })
         );
+        // A V17 relay may have delivered just the base at this exact clock.
+        let (doc, style) = tags::split_style(doc);
         if !answer_wins
-            && current
-                .as_ref()
-                .is_some_and(|(c, o, _)| (*c, o.as_str()) >= (clock, origin))
+            && current.as_ref().is_some_and(|(c, o, _, styled)| {
+                (*c, o.as_str(), *styled) >= (clock, origin, style.is_some())
+            })
         {
             return Ok(false);
         }
@@ -288,7 +323,10 @@ impl StoreSession<'_> {
         } else {
             MAX_STORAGE
         };
-        if used - current.as_ref().map_or(0, |r| r.2) + body.len() as i64 > limit {
+        if used - current.as_ref().map_or(0, |r| r.2)
+            + (body.len() + style.as_ref().map_or(0, String::len)) as i64
+            > limit
+        {
             return Err(Full.into());
         }
         if let Doc::CatchAll { enabled } = &doc {
@@ -302,8 +340,8 @@ impl StoreSession<'_> {
                 .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
         }
         self.db.execute(
-            "INSERT INTO human_items(k,clock,origin,doc) VALUES(?1,?2,?3,?4)",
-            params![k, clock, origin, body],
+            "INSERT INTO human_items(k,clock,origin,doc,style) VALUES(?1,?2,?3,?4,?5)",
+            params![k, clock, origin, body, style],
         )?;
         Ok(true)
     }
@@ -350,16 +388,6 @@ impl StoreSession<'_> {
         Ok(())
     }
 
-    fn check_tag_names(&self, tags: &[String]) -> Result<()> {
-        valid_tags(tags)?;
-        for name in tags {
-            ensure!(
-                name == GENERAL || self.human_doc(&format!("tag/{name}"))?.is_some(),
-                "unknown inbox tag"
-            );
-        }
-        Ok(())
-    }
     pub(super) fn human_agent(&mut self, who: &Agent, op: AgentOp) -> Result<Value> {
         self.authorize_registration_admin(self.identity.node.id())?;
         let fingerprint = hash(&serde_json::to_string(&op)?);
@@ -470,8 +498,8 @@ impl StoreSession<'_> {
                 } else {
                     None
                 };
-                self.check_tag_names(&tags)?;
-                let enrolled = !enroll.tags.is_empty();
+                tags = self.tag_catalog()?.resolve(&tags)?;
+                let enrolled = enroll.active();
                 for name in enroll.tags {
                     if !tags.contains(&name) {
                         tags.push(name);
@@ -547,25 +575,33 @@ impl StoreSession<'_> {
             }
             Action::Retag { message_id, tags } => {
                 ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);
-                self.check_tag_names(&tags)?;
+                let tags = self.tag_catalog()?.resolve(&tags)?;
                 Doc::Retag {
                     id: message_id,
                     tags,
                 }
             }
             Action::Settings => return self.human_settings(),
-            Action::Chat { chat, enrollment } => {
+            Action::RefreshHosts => return self.refresh_human_hosts(),
+            Action::Chat {
+                chat,
+                mut enrollment,
+            } => {
                 let target = self.get_agent(&chat)?;
                 ensure!(
                     !target.revoked && self.state.may_exchange_data(&target.node_id),
                     UNAVAILABLE
                 );
-                self.check_tag_names(&enrollment.tags)?;
+                let catalog = self.tag_catalog()?;
+                enrollment.tags = catalog.resolve(&enrollment.tags)?;
+                catalog.prepare_chat(&chat, &target.name, &mut enrollment)?;
                 Doc::Chat { chat, enrollment }
             }
             Action::Tag { name, settings } => {
+                let catalog = self.tag_catalog()?;
+                let name = catalog.shared_key(&name)?;
                 ensure!(
-                    self.tag_settings()?.contains_key(&name) || self.tag_settings()?.len() < 128,
+                    catalog.shared.contains_key(&name) || catalog.shared.len() < 128,
                     "too many inbox tags"
                 );
                 Doc::Tag { name, settings }

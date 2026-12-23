@@ -26,6 +26,7 @@
     const page=byId(id); page.setAttribute("role","tabpanel"); page.setAttribute("aria-labelledby",tab.id);
     page.tabIndex=0;
     tab.addEventListener("keydown",event => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
       const targets={ArrowDown:(i+1)%pages.length,ArrowUp:(i+pages.length-1)%pages.length,ArrowRight:(i+1)%pages.length,ArrowLeft:(i+pages.length-1)%pages.length,Home:0,End:pages.length-1};
       if (!(event.key in targets)) return;
       event.preventDefault();
@@ -49,8 +50,10 @@
       return;
     }
     reads.add(page);
+    window.gentUI.checking(page,true);
     request(page).catch(() => {
       reads.delete(page);
+      window.gentUI.checking(page,false);
       reread.delete(page);
       if (page==="permissions") permissions({error:"Could not load cluster permissions."});
       if (page==="node_suspension_status") notice("relay-messaging","Relay messaging unavailable.",true);
@@ -63,6 +66,7 @@
       return;
     }
     lastStatusRead = Date.now();
+    window.gentUI.checking("status",true);
     statusOp=action; daemonButtons();
     send(action).catch(() => snapshot({error:"Could not read daemon status. Refresh to try again."}));
   }
@@ -79,7 +83,8 @@
   function loadStats(live) {
     if (statsOp) { if (live && statsOp==="stats") liveQueued=true; return; }
     statsOp=live ? "refresh_stats" : "stats";
-    notice("stats-notice",live ? "Requesting current reports from cluster nodes…" : "Loading stats…");
+    window.gentUI.checking("stats",true);
+    if (live) notice("stats-notice","Requesting current reports from cluster nodes…");
     request(statsOp).catch(() => { liveQueued=false; stats({error:"Could not load cluster stats."}); });
   }
   function load(live=false) {
@@ -110,10 +115,12 @@
     input.pattern="yes|no";
     input.title="Type yes or no in full";
   }
-  function select(id) {
+  function select(id, restoring = false) {
     if (id==="settings") request("machine_choice");
     if (!tabs.has(id) || current===id) return;
-    current=id; displayTabs(); dashboards?.visible(visible); load(id==="dashboard");
+    window.gentHistory.record();
+    current=id; displayTabs(); dashboards?.visible(visible);
+    if (!restoring || id !== "inbox") load(id==="dashboard");
   }
   function present(message) {
     const wasVisible=visible, old=current;
@@ -128,6 +135,7 @@
     if (visible && current!=="status") service();
   }
   function snapshot(m) {
+    window.gentUI.checking("status",false);
     statusOp=null;
     const action=queuedAction; queuedAction=null;
     notice("status-error",m.error,!!m.error);
@@ -180,6 +188,7 @@
   }
 
   function stats(m) {
+    window.gentUI.checking("stats",false);
     statsOp=null;
     notice("stats-notice",m.error || m.notice,!!m.error); byId("stats-content").hidden=!!m.error;
     if (!m.error) {
@@ -273,7 +282,7 @@
       }
       return;
     }
-    reads.delete(m.page);
+    if (reads.delete(m.page)) window.gentUI.checking(m.page,false);
     switch (m.page) {
       case "dashboard": dashboards?.receive(m); break;
       case "center": center.preferences(m); break;
