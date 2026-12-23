@@ -4,15 +4,17 @@ Run `gent desktop` from your graphical session to open the full Desktop window. 
 
 ## Control Center
 
-The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys. The panel buttons in the header open and close the sidebars. Dashboards uses the full space to the left of the right panel. On smaller windows they slide over the current view. Press **Escape** to dismiss an overlay.
+The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys.
+
+On pages with side panels, use the header buttons to open and close them. Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. In smaller windows the panels slide over the current view. Press **Escape** to dismiss an overlay.
 
 Drag the inner edge of either side panel to resize it. Gent remembers each width on this Desktop profile and fits the panels to smaller windows. Double-click a divider to reset that panel, or press **Escape** during a drag to cancel. With a divider focused, use **←** or **→** to adjust it, hold **Shift** for single pixels, or press **Enter** to reset. Slide-over panels keep their compact size.
 
 - **Inbox** shows messages in chronological order. Select a message to reply, or choose **Thread** to see the conversation alongside it. The right panel normally shows the selected publisher’s dashboard and recent dashboard updates. Press **⌘K** on a Mac or **Ctrl+K** on Linux to search Inbox messages.
 - **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
-- **Dashboards** opens with the Inbox alongside it when there’s enough space. Use **All**, **Needs input** and **Unread** to filter recent items, then open a thread for the full conversation. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
+- **Dashboards** fills the entire window beside the navigation rail. Select **Inbox** in the rail to read or reply to messages. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
 
-Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. A blue dot on Dashboards means a publisher updated a board. Opening Dashboards clears the dot. Dashboard changes never add to the Inbox or Dock count.
+A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. A blue dot on Dashboards means a publisher updated a board. Opening Dashboards clears the dot. Dashboard changes never add to the Inbox or Dock count.
 
 On macOS, **Gent** stays in the Dock while Desktop runs, even when you close the window. Its red badge mirrors the Inbox count and clears when there are no open questions or unread messages. Click the icon to bring Desktop back. The menu-bar controls still work. To keep the icon available after quitting, Control-click it and choose **Options → Keep in Dock**.
 

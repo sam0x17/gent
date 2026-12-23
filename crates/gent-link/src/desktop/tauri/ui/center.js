@@ -73,16 +73,17 @@ window.gentCenter = (() => {
   });
   function layout() {
     const feed = current === "inbox" || !!chat;
-    sideButton.hidden = current === "dashboard";
-    const showSide = !sideButton.hidden && (sidebar ?? (!narrow.matches && ["chats", "inbox"].includes(current)));
-    const showDock = panel ?? (wide.matches && (current === "inbox" || current === "dashboard"));
+    const allowPanels = current !== "dashboard";
+    sideButton.hidden = panelButton.hidden = !allowPanels;
+    const showSide = allowPanels && (sidebar ?? (!narrow.matches && ["chats", "inbox"].includes(current)));
+    const showDock = allowPanels && (panel ?? (wide.matches && current === "inbox"));
     byId("sidebar").hidden = !showSide;
     dock.hidden = !showDock;
     panels.layout();
     sideButton.setAttribute("aria-pressed", String(showSide));
     panelButton.setAttribute("aria-pressed", String(showDock));
     byId("search-box").hidden = !feed;
-    panelButton.lastElementChild.hidden = current === "inbox" || current === "dashboard";
+    panelButton.lastElementChild.hidden = current === "inbox";
     if (showDock) paintDock();
   }
   function decorate(id, tab, title) {
@@ -245,7 +246,7 @@ window.gentCenter = (() => {
     else {
       const head = el("div", null, "card-line");
       head.append(
-        el("h2", current === "dashboard" ? "Inbox" : "Control Center"),
+        el("h2", "Control Center"),
         tool("arrow-up-right", "Open full Inbox", () => navigate("inbox")),
         tool("x", "Close panel", () => {
           panel = false;
@@ -254,7 +255,7 @@ window.gentCenter = (() => {
       );
       dock.append(head);
       inbox().quickPanel(dock, tally);
-      if (current !== "dashboard") recent(dock);
+      recent(dock);
     }
     dock.scrollTop = y;
   }
@@ -352,7 +353,7 @@ window.gentCenter = (() => {
       }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "i") {
         e.preventDefault();
-        panelButton.click();
+        if (!panelButton.hidden) panelButton.click();
       }
       if (e.key === "Escape" && !e.defaultPrevented && !e.target.closest("input,textarea,select")) {
         overlayOff();
@@ -379,7 +380,6 @@ window.gentCenter = (() => {
       layout();
     },
     chat: () => chat,
-    page: () => current,
     stale: () => stale,
     filterChats(shown) {
       filteredChats = shown;

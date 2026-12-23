@@ -574,7 +574,7 @@ window.gentActivity = (api) => {
     if (quickError) dock.append(el("p", quickError, "muted"));
     if (!quickRows.length && !quickError)
       dock.append(el("p", overview ? "No messages here." : "Checking Inbox…", "muted"));
-    for (const m of quickRows.slice(0, center().page() === "dashboard" ? 12 : 4)) {
+    for (const m of quickRows.slice(0, 4)) {
       const review = async () => {
         if (api.busy()) return;
         center().navigate("inbox");

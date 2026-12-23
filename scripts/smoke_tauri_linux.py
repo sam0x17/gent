@@ -254,8 +254,9 @@ def restart_desktop(cli, home, env, sizes):
         process = subprocess.Popen([*cli, "desktop"], env=env)
         cleanup.callback(stop, process)
         wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, exact=True), "restarted Desktop shows board")
-        # Dashboards uses the whole left edge. Inbox shows both saved widths.
-        assert not find(None, "Sidebar width", exact=True)
+        # Only the navigation rail remains beside the gallery. Inbox restores both panels.
+        for label in ("Sidebar width", "Right panel width", "Toggle sidebar", "Control Center"):
+            assert not find(None, label, exact=True), label
         click(process, pyatspi.ROLE_PAGE_TAB, "Inbox", exact=True)
         check_panels(process, home, restarted=True)
         click(process, pyatspi.ROLE_PAGE_TAB, "Dashboard", exact=True)

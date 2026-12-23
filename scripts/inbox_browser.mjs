@@ -129,17 +129,34 @@ async function resizePanels(page) {
   await page.locator(".feed .post").first().waitFor();
   assert.equal(await width("#sidebar"), side + 68);
   assert.equal(await width("#dock"), dock + 123);
-  await page.locator("#tab-dashboard").click();
-  assert.equal(await width("#dock"), dock + 123);
   await start(right, -150);
   await page.evaluate(() => window.gentCenter.paintDock());
   assert.equal(await page.locator("body.resizing").count(), 1);
   await page.keyboard.press("Escape");
   await page.mouse.up();
   assert.equal(await width("#dock"), dock + 123);
-  assert.equal(await left.isVisible(), false);
-  assert.equal(await page.locator("#sidebar").isVisible(), false);
+  await page.locator("#tab-dashboard").click();
+  const checkGallery = async () => {
+    assert.equal(await page.locator("#sidebar:visible, #dock:visible, .panel-divider:visible").count(), 0);
+    for (const name of ["Toggle sidebar", "Control Center"])
+      assert.equal(await page.getByRole("button", { name, exact: true }).isVisible(), false);
+    assert.equal(await width("#work"), page.viewportSize().width - await width("#rail"));
+    assert.equal(await page.locator("#tab-inbox .badge").isVisible(), true);
+  };
+  await checkGallery();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await page.keyboard.press("Control+Shift+i");
+  await checkGallery();
+  // A delayed thread load or an Inbox refresh must not reopen the panel.
+  await page.evaluate(() => {
+    window.gentCenter.showPanel();
+    window.gentCenter.paintDock();
+  });
+  await page.setViewportSize({ width: 1440, height: 916 });
+  await checkGallery();
   await page.locator("#tab-inbox").click();
+  assert.equal(await width("#sidebar"), side + 68);
+  assert.equal(await width("#dock"), dock + 123);
   await page.setViewportSize({ width: 1130, height: 800 });
   await page.waitForFunction(() => document.querySelector("#work").offsetWidth >= 460);
   await page.setViewportSize({ width: 990, height: 800 });
@@ -170,7 +187,7 @@ async function resizePanels(page) {
     assert.equal(await page.locator(id).evaluate((node) => node.scrollWidth <= node.clientWidth), true, id);
   await left.press("Enter");
   await right.press("Enter");
-  console.log("Panel drag, cancel, keyboard, restore, compact layout, fullscreen and reset passed");
+  console.log("Panel drag, cancel, keyboard, restore, full-width Dashboards, fullscreen and reset passed");
 }
 
 async function dashboardViews(page) {
