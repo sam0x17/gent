@@ -1,5 +1,6 @@
 //! Presenter preferences share the dashboard profile boundary, but not the
 //! gallery format. Older Gent versions can still edit order and visibility.
+use super::dashboard::views;
 use crate::managed_file::{self, Snapshot};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
@@ -41,10 +42,24 @@ struct Widths {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Edit {
-    Appearance { value: Appearance },
-    Pin { agent: Uuid, enabled: bool },
-    Stack { enabled: bool },
-    Resize { panel: Panel, width: Option<u16> },
+    Appearance {
+        value: Appearance,
+    },
+    Pin {
+        agent: Uuid,
+        enabled: bool,
+    },
+    Stack {
+        enabled: bool,
+    },
+    Grids {
+        scope: String,
+        grids: Vec<views::Grid>,
+    },
+    Resize {
+        panel: Panel,
+        width: Option<u16>,
+    },
 }
 
 // Keep the original, strictly decoded center file usable on earlier clients.
@@ -75,7 +90,12 @@ fn widths(file: &Path, edit: Option<(Panel, Option<u16>)>) -> Result<Widths> {
 
 pub(super) fn preferences(home: &Path, edit: Option<Edit>) -> Result<Value> {
     let cfg = crate::node_home::inspect(home)?;
-    let file = super::dashboard::preferences::path(home, &cfg).with_extension("center.json");
+    let profile = super::dashboard::preferences::path(home, &cfg);
+    let scope = profile
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .context("Invalid dashboard profile")?;
+    let file = profile.with_extension("center.json");
     let _lock = if edit.is_some() {
         Some(managed_file::lock(&file.with_extension("lock"))?)
     } else {
@@ -90,6 +110,8 @@ pub(super) fn preferences(home: &Path, edit: Option<Edit>) -> Result<Value> {
     match edit {
         None => {
             let mut response = serde_json::to_value(state)?;
+            response["grid_scope"] = scope.into();
+            response["grids"] = serde_json::to_value(views::read(&profile)?)?;
             response["widths"] = serde_json::to_value(widths(&file, None)?)?;
             return Ok(response);
         }
@@ -105,6 +127,17 @@ pub(super) fn preferences(home: &Path, edit: Option<Edit>) -> Result<Value> {
             } else {
                 state.pins.remove(&agent);
             }
+        }
+        Some(Edit::Grids {
+            scope: expected,
+            grids,
+        }) => {
+            ensure!(
+                expected == scope,
+                "Dashboard profile changed. Reopen Desktop."
+            );
+            views::write(&profile, &grids)?;
+            return Ok(serde_json::json!({"grids_saved": true}));
         }
         Some(Edit::Resize { panel, width }) => {
             widths(&file, Some((panel, width)))?;

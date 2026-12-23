@@ -25,7 +25,7 @@ pub(in crate::desktop::pages) struct GridSize {
 }
 
 impl GridSize {
-    fn validate(self) -> Result<()> {
+    pub(super) fn validate(self) -> Result<()> {
         ensure!(
             (1..=4).contains(&self.columns) && self.rows <= 4,
             "Dashboard grid requires 1–4 columns and 0–4 rows."

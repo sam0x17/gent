@@ -11,7 +11,7 @@ window.gentDashboardOrder = (list, move, announce) => {
   const cards = () => Array.from(list.children);
   const title = node => node.querySelector("h2").textContent;
   function columnCount() {
-    if (!document.body.classList.contains("dashboard-fullscreen")) return 1;
+    if (!document.body.matches(".dashboard-fullscreen,.named-grid")) return 1;
     const tracks = getComputedStyle(list).gridTemplateColumns.split(/\s+/);
     return Math.max(1, tracks.filter(track => parseFloat(track) > 0).length);
   }

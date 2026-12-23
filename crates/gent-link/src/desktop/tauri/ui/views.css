@@ -1,0 +1,47 @@
+/* Keep dashboard updates quiet and separate from Inbox counts. */
+.has-updates::after {content:"";flex:none;width:7px;height:7px;border-radius:50%;background:var(--blue)}
+#rail .has-updates::after {position:absolute;width:9px;height:9px;right:4px;top:4px;box-shadow:0 0 0 2px var(--rail)}
+#board-heading {padding:8px 16px 0;flex:none;min-width:0}
+#view-bar,#board-filter,#board-lookup,#grid-tabs,#filter-chips,#view-windows {display:flex;align-items:center;gap:6px;min-width:0}
+#view-bar {padding-bottom:7px;border-bottom:var(--line)}
+#board-filter {padding-top:10px;gap:10px}
+#grid-tabs,#filter-chips {overflow:auto;scrollbar-width:thin}
+#view-bar button,#filter-chips button {display:flex;align-items:center;gap:6px;white-space:nowrap;font-size:13px;background:none;flex:none;min-height:31px;padding:5px 10px;border:none;color:var(--muted)}
+#view-bar span,#filter-chips span,.board-suggestion :is(strong,small) {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:175px}
+#view-bar button:hover,#filter-chips button:hover,#grid-tabs button[aria-pressed=true],#filter-chips button {background:var(--quiet);color:var(--text)}
+#grid-tabs button[aria-pressed=true] svg,.board-pin[aria-pressed=true] {color:var(--accent)}
+#grid-tabs button:focus-visible,#filter-chips button:focus-visible {outline-offset:-2px}
+#board-actions {margin:0 0 0 auto;flex:none;gap:2px}
+#view-bar :is(#grid-edit,#grid-add) {padding:6px}
+#board-lookup {position:relative;flex:1 1 340px;max-width:450px;min-width:145px;gap:8px;height:34px;color:var(--muted);padding:0 10px;border:1px solid var(--edge);border-radius:8px;background:var(--surface)}
+#board-lookup:focus-within {border-color:var(--blue);box-shadow:0 0 0 2px var(--tint)}
+#board-query {background:none;border:0;outline:none;padding:0;min-width:0;flex:1;font-size:13px;color:var(--text)}
+#board-query::placeholder {color:var(--muted)}
+#board-suggestions {position:absolute;z-index:8;inset:calc(100% + 6px) auto auto -1px;width:max(100%,min(305px,75vw));max-height:min(40vh,336px);overflow:auto;padding:5px;border:var(--line);border-radius:10px;background:var(--sidebar);box-shadow:0 10px 30px #0003}
+.board-suggestion {display:flex;align-items:center;gap:10px;color:var(--text);padding:7px 10px;cursor:pointer;border-radius:6px}
+.board-suggestion span {min-width:0}
+.board-suggestion :is(strong,small) {max-width:none}
+.board-suggestion small {color:var(--muted)}
+.board-suggestion:is(:hover,.highlight) {background:var(--quiet)}
+.board-suggestion[aria-selected=true] svg {color:var(--accent)}
+#view-windows {flex:none}
+#filter-chips {margin-right:auto}
+#display-choice {max-width:170px;min-width:98px;font-size:12px;padding:4px}
+#grid-empty {margin:14px 2px 2px;color:var(--muted);font-size:13px}
+#grid-dialog .actions {margin-top:20px;justify-content:flex-end}
+#grid-delete {margin-right:auto;color:var(--negative)}
+#grid-dialog h2 {font-size:18px}
+#grid-dialog #grid-name {width:100%}
+#grid-hint {font-size:13px;margin:10px 0}
+#board-heading + #compact-wall:empty {display:none}
+.desktop .board-tools {flex-wrap:wrap}
+.desktop .board-bar .board-pin {opacity:0}
+.desktop .board-bar:is(:hover,:focus-within) .board-pin,.desktop .board-bar .board-pin[aria-pressed=true] {opacity:1}
+@media(max-width:890px) {
+  #board-heading {padding-inline:10px}
+  #view-bar {flex-wrap:wrap}
+  #grid-tabs {max-width:calc(100% - 82px)}
+  #board-filter {flex-wrap:wrap;gap:5px}
+  #board-lookup {flex-basis:180px}
+  #filter-chips:not(:empty) {order:1;flex-basis:100%}
+}

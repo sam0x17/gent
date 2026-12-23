@@ -16,10 +16,10 @@ window.gentPanels = (save, wide, narrow) => {
     handle.title = "Drag or use the arrow keys to resize. Double-click or press Enter to reset.";
     node.after(handle);
     const p = { id, node, handle, min, limit };
+    handle.addEventListener("pointerleave", () => handle.classList.remove("released"));
     handle.addEventListener("pointerdown", (e) => {
       if (drag || !e.isPrimary || e.button !== 0) return;
       e.preventDefault();
-      handle.focus({ preventScroll: true });
       handle.setPointerCapture(e.pointerId);
       drag = { p, pointer: e.pointerId, start: e.clientX, width: p.width };
       body.classList.add("resizing");
@@ -101,6 +101,8 @@ window.gentPanels = (save, wide, narrow) => {
     drag = null;
     body.classList.remove("resizing");
     p.handle.classList.remove("dragging");
+    p.handle.classList.add("released");
+    p.handle.blur();
     if (p.handle.hasPointerCapture(pointer)) p.handle.releasePointerCapture(pointer);
     if (keep && p.width !== width) commit(p, p.width);
     else fit();

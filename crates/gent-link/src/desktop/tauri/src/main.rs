@@ -1,6 +1,7 @@
 //! Desktop presenter. The Gent supervisor owns all profile, daemon and cluster operations.
 mod board;
 mod dashboard_fullscreen;
+mod displays;
 mod fullscreen_native;
 #[cfg(target_os = "linux")]
 mod linux_tray;
@@ -159,7 +160,9 @@ fn receive(app: &AppHandle, mut value: Value) {
         popout::receive(app, &value);
         return;
     }
-    if matches!(value["page"].as_str(), Some("dashboard" | "tray_dashboard")) {
+    if value["grids_saved"] == true
+        || matches!(value["page"].as_str(), Some("dashboard" | "tray_dashboard"))
+    {
         popout::gallery_changed(app, &value);
     }
     if value["visibility_changed"] == true {

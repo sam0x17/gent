@@ -182,6 +182,39 @@ def board_window(process, gallery, title, fullscreen, publisher):
         wait_for(process, lambda: not visible_windows(name), "window manager closed the reopened board")
 
 
+def saved_grid(process, main, restarted):
+    """Save a subset, then verify that its detached window stays scoped after restart."""
+    if restarted:
+        activate(control(process, "Stations", main, role=None))
+    else:
+        activate(control(process, "Create grid", main))
+        control(process, "Grid name", main, role=None)
+        subprocess.run(["xdotool", "type", "Stations"], check=True)
+        subprocess.run(["xdotool", "key", "Return"], check=True)
+        control(process, "Stations", main, role=None)
+        for title in ("Amber", "Green"):
+            subprocess.run(["xdotool", "type", title], check=True)
+            subprocess.run(["xdotool", "key", "Down", "Return"], check=True)
+            wait_for(process, lambda: card(main, title), "added " + title)
+        subprocess.run(["xdotool", "key", "Escape"], check=True)
+    layout(process, main, ("Amber", "Green"), set())
+    assert not card(main, "Blue")
+    activate(control(process, "Fullscreen grid", main))
+    title = "Stations — Gent Grid"
+    xid, = wait_for(process, lambda: visible_windows(title), "independent grid window")
+    wait_for(process, lambda: fullscreen_window(xid), "grid entered fullscreen")
+    close = control(process, "Close grid window")
+    view = document_for(close)
+    for board in ("Amber", "Green"):
+        control(process, board + " content", view, pyatspi.ROLE_HEADING)
+    assert not find(None, "Blue content", root=view, showing=False)
+    subprocess.run(["xdotool", "key", "Escape"], check=True)
+    wait_for(process, lambda: not fullscreen_window(xid), "grid left fullscreen")
+    assert close.queryAction().doAction(0)
+    wait_for(process, lambda: not visible_windows(title), "closed only the grid")
+    activate(control(process, "All", main, role=pyatspi.ROLE_TOGGLE_BUTTON))
+
+
 def exercise_board_windows(cli, home, env, stop):
     order = ("Green", "Amber", "Blue")
     with ExitStack() as publishers:
@@ -253,5 +286,6 @@ def exercise_board_windows(cli, home, env, stop):
                     board_window(process, mini, "Blue", True, clients["Blue"])
                     wait_for(process, lambda: not visible_windows("Gent Dashboards"), "mini dismissed on popout")
                     layout(process, main, order, set())
+                saved_grid(process, main, restarted)
                 tray.menu("Daemon running", lambda check, msg: wait_for(process, check, msg))("Quit Gent Desktop")
                 assert process.wait(timeout=10) == 0

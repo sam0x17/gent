@@ -3,6 +3,9 @@
 window.gentDashboardGrid = (list, report) => {
   const {el, button, request} = window.gentUI;
   const bay = list.parentElement;
+  const views = window.gentViews;
+  const detached = document.body.classList.contains("grid-window");
+  let windowSize;
   const controls = el("div", null, "board-grid-controls");
   const label = el("label", "Grid");
   const size = el("select");
@@ -26,6 +29,15 @@ window.gentDashboardGrid = (list, report) => {
   size.addEventListener("change", () => {
     const [nextColumns, nextRows] = size.value.split("x").map(Number);
     size.value = columns + "x" + rows;
+    if (views?.custom()) return views.resize({columns:nextColumns, rows:nextRows});
+    if (detached) {
+      windowSize = {columns: nextColumns, rows: nextRows};
+      columns = nextColumns;
+      rows = nextRows;
+      page = 0;
+      update();
+      return;
+    }
     request("dashboard_grid", {columns:nextColumns, rows:nextRows})
       .catch(() => report("Could not save the fullscreen grid.", true));
   });
@@ -48,7 +60,7 @@ window.gentDashboardGrid = (list, report) => {
   pager.append(previous, indicator, next);
   controls.append(label, size, pager);
   const fullscreen = document.getElementById("dashboard-fullscreen");
-  if (fullscreen?.closest(".toolbar, .tray-bar")) fullscreen.before(controls);
+  if (fullscreen?.closest(".toolbar, .tray-bar, .popout-bar")) fullscreen.before(controls);
   else bay.after(controls);
   list.classList.add("board-grid-gallery");
 
@@ -62,6 +74,7 @@ window.gentDashboardGrid = (list, report) => {
     select.addEventListener("change", () => {
       const span = Number(select.value);
       select.value = card.node.dataset.gridSpan;
+      if (views?.custom()) return views.resize(span, card.row.agent);
       request("dashboard_grid_span", {agent:card.row.agent, span})
         .catch(() => report("Could not save the dashboard width.", true));
     });
@@ -84,7 +97,7 @@ window.gentDashboardGrid = (list, report) => {
     const gap = parseFloat(getComputedStyle(list).columnGap) || 0;
     const minWidth = 18 * parseFloat(getComputedStyle(document.documentElement).fontSize);
     const fit = Math.max(1, Math.floor((list.clientWidth + gap) / (minWidth + gap)));
-    const tracks = controls.hidden ? 1 : Math.min(columns, fit);
+    const tracks = controls.hidden && !detached && !views?.custom() ? 1 : Math.min(columns, fit);
     list.style.setProperty("--board-columns", tracks);
 
     // Match the grid's row-major auto-placement. A wide card that cannot fit
@@ -111,7 +124,8 @@ window.gentDashboardGrid = (list, report) => {
 
   function update(reply, followAgent) {
     if (reply && Array.isArray(reply.rows)) {
-      const nextColumns = reply.grid_columns ?? 2, nextRows = reply.grid_rows ?? 0;
+      const nextColumns = windowSize?.columns ?? reply.grid_columns ?? 2;
+      const nextRows = windowSize?.rows ?? reply.grid_rows ?? 0;
       if (nextColumns !== columns || nextRows !== rows) {
         page = 0;
         bay.scrollTop = 0;

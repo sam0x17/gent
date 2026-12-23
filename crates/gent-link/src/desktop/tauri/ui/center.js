@@ -34,8 +34,7 @@ window.gentCenter = (() => {
     panels,
     compactMode = false,
     stack = false;
-  const pinned = new Set(),
-    foldedChatGroups = new Set(),
+  const foldedChatGroups = new Set(),
     seen = new Map(),
     changed = new Set();
   const wide = matchMedia("(min-width: 1130px)"),
@@ -74,7 +73,8 @@ window.gentCenter = (() => {
   });
   function layout() {
     const feed = current === "inbox" || !!chat;
-    const showSide = sidebar ?? (!narrow.matches && ["dashboard", "chats", "inbox"].includes(current));
+    sideButton.hidden = current === "dashboard";
+    const showSide = !sideButton.hidden && (sidebar ?? (!narrow.matches && ["chats", "inbox"].includes(current)));
     const showDock = panel ?? (wide.matches && (current === "inbox" || current === "dashboard"));
     byId("sidebar").hidden = !showSide;
     dock.hidden = !showDock;
@@ -91,15 +91,16 @@ window.gentCenter = (() => {
     tab.replaceChildren(icon(icons[id], 21), el("span", title, "tab-name"));
   }
   function counts() {
-    for (const [id, n] of [
-      ["inbox", tally.pending || tally.unread],
-      ["dashboard", changed.size],
-    ]) {
-      const tab = byId("tab-" + id);
-      tab.querySelector(".badge")?.remove();
-      tab.append(badge(n));
-      tab.title = tab.getAttribute("aria-label") + (n ? " (" + n + ")" : "");
-    }
+    const n = tally.pending || tally.unread;
+    const inboxTab = byId("tab-inbox");
+    inboxTab.querySelector(".badge")?.remove();
+    inboxTab.append(badge(n));
+    inboxTab.title = "Inbox" + (n ? " (" + n + ")" : "");
+    const tab = byId("tab-dashboard");
+    tab.classList.toggle("has-updates", changed.size > 0);
+    tab.title = changed.size ? "Dashboard (new updates)" : "Dashboard";
+    if (changed.size) tab.setAttribute("aria-description", "New dashboard updates");
+    else tab.removeAttribute("aria-description");
   }
   function navigate(id) {
     if (id === "chats" && chat) {
@@ -210,30 +211,7 @@ window.gentCenter = (() => {
       const active = activeChats(chats);
       if (active.length) chatGroup("Active chats", active);
       chatGroup("All chats", chats);
-    } else if (current === "dashboard") {
-      for (const pin of [true, false]) {
-        const items = boardRows.filter((b) => pinned.has(b.agent) === pin);
-        if (items.length) side.append(el("h4", pin ? "Pinned dashboards" : "Dashboards"));
-        for (const row of items) {
-          const line = el("div", null, "side-line");
-          const b = button("", () => openBoard(row.agent), "side-option");
-          b.title = row.board.title + " · " + row.chat;
-          b.setAttribute("aria-label", "Go to " + b.title);
-          b.append(avatar(row.agent), el("span", row.board.title));
-          line.append(
-            b,
-            tool(pin ? "pin-off" : "pin", (pin ? "Unpin " : "Pin ") + row.board.title, () => {
-              if (pin) pinned.delete(row.agent);
-              else pinned.add(row.agent);
-              save({ kind: "pin", agent: row.agent, enabled: !pin });
-              drawSide();
-            }),
-          );
-          side.append(line);
-        }
-      }
-      if (!boardRows.length) side.append(el("p", "No visible dashboards.", "muted"));
-    } else {
+    } else if (current !== "dashboard") {
       for (const key of Object.keys(icons)) {
         const b = button(byId("tab-" + key).getAttribute("aria-label"), () => navigate(key), "side-option");
         b.prepend(icon(icons[key]));
@@ -252,6 +230,7 @@ window.gentCenter = (() => {
     if (current !== "dashboard") go("dashboard");
     if (compactMode) toggleCompact();
     overlayOff();
+    window.gentViews.reveal(agent);
     const card = window.gentDashboards.find(agent);
     if (!card) return;
     if (card.row.collapsed) card.toggle.click();
@@ -292,7 +271,7 @@ window.gentCenter = (() => {
       const info = compact.summary(row.board);
       text.append(el("small", [info?.value, compact.age(row)].filter(Boolean).join(" · "), "muted"));
       b.append(avatar(row.agent), text);
-      if (changed.has(row.agent)) b.append(el("i", null, "red-dot"));
+      if (changed.has(row.agent)) b.classList.add("has-updates");
       if (info?.series.length > 1) b.append(compact.plot(info.series));
       container.append(b);
     }
@@ -301,7 +280,7 @@ window.gentCenter = (() => {
     const wall = byId("compact-wall");
     wall.replaceChildren();
     if (!compactMode) return;
-    for (const row of boardRows) wall.append(compact.render(row, openBoard));
+    for (const row of window.gentViews.project(boardRows)) wall.append(compact.render(row, openBoard));
   }
   function toggleCompact() {
     compactMode = !compactMode;
@@ -352,7 +331,8 @@ window.gentCenter = (() => {
     byId("search-box").prepend(icon("search", 15));
     stackButton.append(icon("rows-3"), "Stack");
     stackButton.hidden = compactButton.hidden = true;
-    byId("board-heading").lastElementChild.append(stackButton, compactButton);
+    byId("board-actions").append(stackButton, compactButton);
+    window.gentViews.setup(save, renderCompact);
     const wall = el("div");
     wall.id = "compact-wall";
     byId("dashboard-content").before(wall);
@@ -363,7 +343,7 @@ window.gentCenter = (() => {
     theme();
     for (const size of [wide, narrow]) size.addEventListener("change", layout);
     window.addEventListener("keydown", (e) => {
-      if (byId("dialog").open || body.classList.contains("dashboard-fullscreen")) return;
+      if (e.defaultPrevented || document.querySelector("dialog[open]") || body.classList.contains("dashboard-fullscreen")) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (current !== "inbox" && !chat) navigate("inbox");
@@ -411,16 +391,16 @@ window.gentCenter = (() => {
     },
     preferences(m) {
       if (m.error) {
+        window.gentViews.failed();
         window.gentUI.notice("bridge-error", m.error, true);
         return;
       }
-      if (m.resized) return;
+      if (m.resized || m.grids_saved) return;
+      window.gentViews.preferences(m);
       if (m.widths) panels.restore(m.widths);
       appearance.value = m.appearance;
       theme();
       setStack(m.stack);
-      pinned.clear();
-      for (const id of m.pins) pinned.add(id);
       if (current === "dashboard") drawSide();
     },
     status(m) {
@@ -431,7 +411,8 @@ window.gentCenter = (() => {
     overview(data) {
       if (scope && scope !== data.inbox) {
         panels.restore();
-        pinned.clear();
+        window.gentDashboards.clearGallery();
+        window.gentViews.reset();
         changed.clear();
         seen.clear();
         chats = [];

@@ -235,7 +235,14 @@ pub(crate) fn gent_bridge(
         "open_dashboard" if matches!(window.label(), MAIN | TRAY) => {
             let (agent, fullscreen): (String, bool) =
                 serde_json::from_value(value).map_err(|_| "Invalid dashboard window request")?;
-            crate::popout::open(&window, &agent, fullscreen)?;
+            crate::popout::open(&window, &agent, fullscreen, false, None)?;
+            Ok(None)
+        }
+        "displays" if window.label() == MAIN => crate::displays::list(&window).map(Some),
+        "open_view" if window.label() == MAIN => {
+            let (id, grid, fullscreen, display): (String, bool, bool, Option<usize>) =
+                serde_json::from_value(value).map_err(|_| "Invalid dashboard window request")?;
+            crate::popout::open(&window, &id, fullscreen, grid, display)?;
             Ok(None)
         }
         "dashboard_fullscreen" => {

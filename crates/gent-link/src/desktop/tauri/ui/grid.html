@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Gent Grid</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="dashboard.css">
+  <script defer src="ui.js"></script>
+  <script defer src="dashboard_grid.js"></script>
+  <script defer src="dashboards.js"></script>
+  <script defer src="popout.js"></script>
+</head>
+<body class="grid-window">
+  <header class="board-bar popout-bar" aria-label="Grid controls">
+    <div id="popout-info"></div>
+    <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen"></button>
+    <button type="button" id="close-dashboard" aria-label="Close grid window" title="Close grid window">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m6 6 12 12M18 6 6 18"/></svg>
+    </button>
+  </header>
+  <p role="status" id="bridge-error" hidden></p>
+  <main id="dashboard-content"></main>
+</body>
+</html>

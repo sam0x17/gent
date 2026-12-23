@@ -4,15 +4,15 @@ Run `gent desktop` from your graphical session to open the full Desktop window. 
 
 ## Control Center
 
-The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys. The two panel buttons in the header open and close the sidebars. On smaller windows they slide over the current view. Press **Escape** to dismiss an overlay.
+The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys. The panel buttons in the header open and close the sidebars. Dashboards uses the full space to the left of the right panel. On smaller windows they slide over the current view. Press **Escape** to dismiss an overlay.
 
 Drag the inner edge of either side panel to resize it. Gent remembers each width on this Desktop profile and fits the panels to smaller windows. Double-click a divider to reset that panel, or press **Escape** during a drag to cancel. With a divider focused, use **←** or **→** to adjust it, hold **Shift** for single pixels, or press **Enter** to reset. Slide-over panels keep their compact size.
 
 - **Inbox** shows messages in chronological order. Select a message to reply, or choose **Thread** to see the conversation alongside it. The right panel normally shows the selected publisher’s dashboard and recent dashboard updates. Press **⌘K** on a Mac or **Ctrl+K** on Linux to search Inbox messages.
 - **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
-- **Dashboards** opens with the Inbox alongside it when there’s enough space. Use **All**, **Needs input** and **Unread** to filter recent items, then open a thread for the full conversation. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin boards in the sidebar for quick access. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
+- **Dashboards** opens with the Inbox alongside it when there’s enough space. Use **All**, **Needs input** and **Unread** to filter recent items, then open a thread for the full conversation. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
 
-Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. The dashboard badge tracks changed publications since the last visit in this window.
+Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. A blue dot on Dashboards means a publisher updated a board. Opening Dashboards clears the dot. Dashboard changes never add to the Inbox or Dock count.
 
 On macOS, **Gent** stays in the Dock while Desktop runs, even when you close the window. Its red badge mirrors the Inbox count and clears when there are no open questions or unread messages. Click the icon to bring Desktop back. The menu-bar controls still work. To keep the icon available after quitting, Control-click it and choose **Options → Keep in Dock**.
 
@@ -48,7 +48,22 @@ By default, the panel opens at 50% of the available work area’s width and 50% 
 
 Drag the top or bottom grip to change the panel’s height, the left grip to change its width, or the bottom-left corner to change both. Gent remembers the width and height you chose for each display, including after you quit or update the app. If the usable screen area shrinks, the panel fits the available space and returns to your chosen size when space permits.
 
-Click a dashboard’s title to collapse or expand that card. Drag its title to change the order. The cards fold into labeled rows. As you drag, the outlined title moves into its proposed position and the neighboring titles shift to show the new order. Release to save that order, or press **Escape** to cancel. Each card returns to its previous expanded or collapsed state. The compact panel and full **Dashboard** tab share the saved layout for this profile.
+### Saved grids
+
+Use **All** to browse and search by dashboard or publishing chat. Choose a suggestion to narrow the list. Choose more than one to see those dashboards together. Remove a selection with its **×**. Press **Escape** to dismiss suggestions.
+
+1. Click **+** and name your grid. Starting from a filtered list saves the current selection. Starting from the unfiltered **All** view creates an empty grid.
+2. Use the search box to add dashboards. Click a suggestion or use the arrow keys and **Enter**. A checkmark means the dashboard is already in the grid. Select it again to remove it.
+3. Drag a card header into position. In fullscreen, use **Grid** to choose columns and rows and the width selector on a card to span columns. The grid saves changes automatically. Inside a saved grid, **×** removes a card from just that grid.
+4. Switch grids with the buttons across the top. The **···** button lets you rename a grid, remove unavailable entries, or delete the grid. Deleting a grid keeps the dashboards.
+
+Each grid remembers the exact publishers you added and their order on this Desktop profile. Live revisions replace the contents in place. A renamed dashboard stays in the grid. New dashboards with similar names stay outside it. The profile supports 64 grids of up to 128 dashboards each.
+
+With multiple displays, choose a display in the filter bar. The arrow opens a separate grid window and the monitor button opens that grid fullscreen. The display choice also applies to the window and fullscreen controls in individual card headers. Drag an open window to another display and use its own fullscreen button there. Press **Escape** to exit fullscreen on that window.
+
+### Gallery controls
+
+Click a dashboard’s title to collapse or expand that card. Drag its title to change the order. The cards fold into labeled rows. As you drag, the outlined title moves into its proposed position and the neighboring titles shift to show the new order. Release to save that order, or press **Escape** to cancel. Each card returns to its previous expanded or collapsed state. The compact panel and **All** gallery share the saved layout for this profile. Each named grid has its own order and widths.
 
 Use the pop-out button in a card’s header to open that dashboard in its own window. The adjacent fullscreen button opens that dashboard alone in fullscreen. The fullscreen button in the gallery titlebar still expands the whole gallery.
 
@@ -56,7 +71,7 @@ In the fullscreen gallery, use **Grid** to choose columns × rows. **2 × N** (t
 
 In the compact panel header, the gear opens the full Gent Desktop window, and **×** closes the panel. Outside fullscreen, you can also dismiss the panel by clicking outside it or pressing **Escape**.
 
-**Dashboard** shows the web pages your chats publish. The circular arrow beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.
+**Dashboard** shows the web pages your chats publish. The circular arrow beside a board’s **×** asks its publishing chat to update it. When a new revision arrives, Desktop displays it automatically. In **All**, **×** hides the board in this Desktop profile. Choose **Restore hidden dashboards** to show it again.
 
 When the gallery is empty or every board is hidden, Desktop shows an example dashboard with a graph and prompts you can copy into a chat. Free users can explore the same example. [Publishing a dashboard](dashboards.md)
 

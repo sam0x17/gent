@@ -13,6 +13,8 @@
     setDashboardFullscreen: enabled => call('dashboard_fullscreen', enabled),
     setDashboardReordering: active => call('dashboard_reordering', active),
     openDashboard: (agent, fullscreen) => call('open_dashboard', [agent, fullscreen]),
+    displays: () => call("displays").then(JSON.parse),
+    openView: (id, grid, fullscreen, display) => call("open_view", [id, grid, fullscreen, display]),
     openDesktop: () => call('open_desktop'),
     startTrayMove: () => call('start_tray_move'),
     startTrayResize: edge => call('start_tray_resize', edge),

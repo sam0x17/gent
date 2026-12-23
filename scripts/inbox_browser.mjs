@@ -110,6 +110,8 @@ async function resizePanels(page) {
   await page.mouse.up();
   await start(right, -124);
   await page.mouse.up();
+  assert.equal(await right.evaluate((node) => node.matches(":focus")), false);
+  assert.equal(await right.evaluate((node) => getComputedStyle(node, "::after").backgroundColor), "rgba(0, 0, 0, 0)");
   assert.equal(await width("#dock"), dock + 124);
   await page.evaluate(() => window.gentCenter.preferences({
     appearance: "system", stack: false, pins: [], widths: { sidebar: 210, dock: 320 },
@@ -135,6 +137,9 @@ async function resizePanels(page) {
   await page.keyboard.press("Escape");
   await page.mouse.up();
   assert.equal(await width("#dock"), dock + 123);
+  assert.equal(await left.isVisible(), false);
+  assert.equal(await page.locator("#sidebar").isVisible(), false);
+  await page.locator("#tab-inbox").click();
   await page.setViewportSize({ width: 1130, height: 800 });
   await page.waitForFunction(() => document.querySelector("#work").offsetWidth >= 460);
   await page.setViewportSize({ width: 990, height: 800 });
@@ -168,6 +173,92 @@ async function resizePanels(page) {
   console.log("Panel drag, cancel, keyboard, restore, compact layout, fullscreen and reset passed");
 }
 
+async function dashboardViews(page) {
+  const tab = page.locator("#tab-dashboard");
+  const input = page.locator("#board-query");
+  const titles = () => page.locator("#dashboard .board-card h2").allTextContents();
+  const publish = (revision) => page.evaluate(revision => {
+    const rows = ["East","West","South"].map((name, i) => ({
+      agent: "station-" + i, revision, chat: name + " team", updated_at: 1788600000,
+      board: { title: name + " coast", html: "<p>Live feed</p>" },
+    }));
+    window.gentDashboards.receive({ rows });
+  }, revision);
+  await publish(1);
+  await publish(2);
+  await publish(3);
+  assert.equal(await tab.locator(".badge").count(), 0);
+  const dot = await tab.evaluate(el => {
+    const {width, backgroundColor} = getComputedStyle(el, "::after");
+    return {width, backgroundColor};
+  });
+  assert.equal(dot.width, "9px");
+  assert.equal(dot.backgroundColor, "rgb(94, 163, 239)");
+  assert.equal(await page.locator("#tab-inbox .badge").isVisible(), true);
+  await tab.click();
+  assert.equal(await tab.getAttribute("aria-description"), null);
+  await page.locator("#grid-add").click();
+  await page.locator("#grid-name").fill("Coasts");
+  await page.locator("#grid-save").click();
+  assert.deepEqual(await titles(), []);
+  await publish(4);
+  for (const name of ["West", "East"]) {
+    await input.fill(name);
+    await input.press("ArrowDown");
+    await input.press("Enter");
+  }
+  await input.press("Escape");
+  assert.deepEqual(await titles(), ["West coast", "East coast"]);
+  await page.locator(".board-move").first().press("End");
+  assert.deepEqual(await titles(), ["East coast", "West coast"]);
+  await page.locator("#display-choice").selectOption("1");
+  await page.getByRole("button", {name: "Open dashboard in fullscreen", exact:true}).first().click();
+  assert.deepEqual(await page.evaluate(() => window.lastOpened), ["station-0", false, true, 1]);
+  await page.getByRole("button", {name: "Fullscreen grid", exact:true}).click();
+  const grid = await page.evaluate(() => JSON.parse(sessionStorage.getItem("grids"))[0]);
+  assert.deepEqual(await page.evaluate(() => window.lastOpened), [grid.id, true, true, 1]);
+  assert.deepEqual(grid.agents, ["station-0","station-1"]);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({ path: path.join(process.env.INBOX_SCREENSHOTS, "views.png") });
+  await page.evaluate(() => window.gent.setDashboardFullscreen(true));
+  await page.locator("#dashboard-grid-size").selectOption("3x0");
+  await page.locator(".board-grid-span").first().selectOption("2");
+  await page.evaluate(() => window.gent.setDashboardFullscreen(false));
+  const saved = await page.evaluate(() => JSON.parse(sessionStorage.getItem("grids"))[0]);
+  assert.deepEqual(saved.size, { columns: 3, rows: 0 });
+  assert.deepEqual(saved.spans, { "station-0": 2 });
+  await page.locator("#grid-tabs button").first().click();
+  assert.deepEqual(await titles(), ["East coast", "West coast", "South coast"]);
+  await input.fill("South team");
+  assert.deepEqual(await titles(), ["South coast"]);
+  await page.locator("#grid-add").click();
+  await page.locator("#grid-name").fill("South");
+  await page.locator("#grid-save").click();
+  assert.deepEqual(await titles(), ["South coast"]);
+  await page.locator("#grid-edit").click();
+  await page.locator("#grid-name").fill("South only");
+  await page.locator("#grid-save").click();
+  assert.deepEqual(await page.locator("#grid-tabs button span").allTextContents(), ["All", "Coasts", "South only"]);
+  await page.locator("#grid-tabs").getByText("Coasts").click();
+  await publish(5);
+  assert.deepEqual(await titles(), ["East coast", "West coast"]);
+  await page.getByRole("button", {name: "Remove from grid"}).first().click();
+  assert.deepEqual(await titles(), ["West coast"]);
+  await page.reload();
+  await page.locator(".feed .post").first().waitFor();
+  await tab.click();
+  await page.locator("#grid-tabs").getByText("Coasts").click();
+  await publish(6);
+  assert.deepEqual(await titles(), ["West coast"]);
+  await page.locator("#grid-edit").click();
+  await page.locator("#grid-delete").click();
+  await page.locator("#grid-delete").click();
+  assert.deepEqual(await titles(), ["East coast", "West coast", "South coast"]);
+  await page.reload();
+  await page.locator(".feed .post").first().waitFor();
+  console.log("Dashboard dot, static grids, search, order, display selection, restore and removal passed");
+}
+
 async function desktop() {
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
   const base = "http://127.0.0.1:" + process.argv[2];
@@ -197,12 +288,20 @@ async function desktop() {
         ready: async () => {
           emit({ show: true, visible: true, tab: "inbox" });
           emit({ page: "center", appearance: "system", pins: [], stack: false,
-            widths: JSON.parse(sessionStorage.getItem("widths") || "{}") });
+            widths: JSON.parse(sessionStorage.getItem("widths") || "{}"),
+            grid_scope: "test", grids: JSON.parse(sessionStorage.getItem("grids") || "[]") });
         },
         setDashboardFullscreen: async (active) => emit({ dashboard_fullscreen: active }),
         board: async (html) => URL.createObjectURL(new Blob([html], { type: "text/html" })),
         releaseBoard: async (url) => URL.revokeObjectURL(url),
+        displays: async () => ["Display 1", "Display 2"],
+        openDashboard: async (...args) => { window.lastOpened = args; },
+        openView: async (...args) => { window.lastOpened = args; },
         send: async ({ op, ticket, request, edit }) => {
+          if (op === "center" && edit?.kind === "grids") {
+            sessionStorage.setItem("grids", JSON.stringify(edit.grids));
+            return emit({ page: "center", grids_saved: true });
+          }
           if (op === "center" && edit?.kind === "resize") {
             const widths = JSON.parse(sessionStorage.getItem("widths") || "{}");
             widths[edit.panel] = edit.width;
@@ -252,6 +351,7 @@ async function desktop() {
   await page.goto(base);
   await page.locator(".feed .post").first().waitFor();
   await resizePanels(page);
+  await dashboardViews(page);
   const search = page.locator("#activity-search");
   await search.fill("skipping");
   await page.locator(".feed .post").last().filter({ hasText: "Skipping tests." }).waitFor();

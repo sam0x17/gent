@@ -3,6 +3,8 @@
 window.gentDashboards = (() => {
   const { el, button, request, external, addRefreshIcon } = window.gentUI;
   const cards = new Map();
+  const views = window.gentViews;
+  let sourceRows = [], sourceLayout, multi = false;
   const refreshing = new Set();
   let list, summary, feedback, restore, retry;
   let shown = false, polling = null, reading = false, stale = false;
@@ -118,8 +120,10 @@ window.gentDashboards = (() => {
   function openButton(card, fullscreen) {
     const label = fullscreen ? "Open dashboard in fullscreen" : "Open dashboard in new window";
     const control = describedButton(label, "", () => {
-      window.gent.openDashboard(card.row.agent, fullscreen)
-        .catch(() => report("Could not open this dashboard.", true));
+      const display = views?.display();
+      const open = display != null ? window.gent.openView(card.row.agent, false, fullscreen, display)
+        : window.gent.openDashboard(card.row.agent, fullscreen);
+      open.catch(() => report("Could not open this dashboard.", true));
     });
     control.disabled = !window.gent?.openDashboard;
     control.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path/></svg>';
@@ -147,6 +151,11 @@ window.gentDashboards = (() => {
       const tools = el("div", null, "board-tools");
       if (!single) {
         card.toggle = button("", () => {
+          if (views?.custom()) {
+            card.folded = !card.folded;
+            renderCard(card, card.row);
+            return;
+          }
           request("dashboard_collapse", {agent:row.agent, collapsed:!card.row.collapsed})
             .catch(() => report("Could not change dashboard visibility.", true));
         }, "board-toggle");
@@ -172,6 +181,10 @@ window.gentDashboards = (() => {
           backgroundPress = false;
         });
         card.width = grid.widthControl(card);
+        if (views) {
+          card.pin = button("", () => views.pin(row.agent), "board-pin");
+          tools.append(card.pin);
+        }
         tools.append(card.width, openButton(card, false), openButton(card, true));
       }
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
@@ -179,8 +192,10 @@ window.gentDashboards = (() => {
       tools.append(card.update);
       if (!single) {
         const hide = describedButton("Hide dashboard", "×", () => {
+          if (views?.custom()) return views.remove(row.agent);
           request("dashboard_hide", {agent:row.agent}).catch(() => report("Could not hide dashboard.", true));
         });
+        card.hide = hide;
         hide.className = "board-hide";
         tools.append(hide);
       }
@@ -286,10 +301,25 @@ window.gentDashboards = (() => {
     card.title.textContent = row.board.title;
     card.chat.textContent = row.chat;
     if (card.time) updateTime(card);
+    if (card.pin) {
+      const id = views.custom()?.id;
+      if (card.gridId !== id) card.folded = false;
+      card.gridId = id;
+      card.pin.hidden = !!id;
+      const pinned = views.pinned(row.agent);
+      const label = (pinned ? "Unpin " : "Pin ") + row.board.title;
+      card.pin.title = label;
+      card.pin.setAttribute("aria-label", label);
+      card.pin.setAttribute("aria-pressed", String(pinned));
+      card.pin.replaceChildren(window.gentIcons.icon(pinned ? "pin-off" : "pin", 14));
+      card.hide.title = id ? "Remove from grid" : "Hide dashboard";
+      card.hide.setAttribute("aria-label", card.hide.title);
+    }
     if (card.width) grid.updateCard(card);
+    if (multi) card.node.dataset.gridSpan = row.grid_span || 1;
     updateRefreshButton(card);
     if (card.toggle) {
-      const collapsed = row.collapsed === true;
+      const collapsed = card.gridId ? !!card.folded : row.collapsed === true;
       card.toggle.setAttribute("aria-expanded", String(!collapsed));
       card.move.setAttribute("aria-label", "Reorder " + row.board.title);
       card.move.title = "Reorder " + row.board.title + " · drag or use arrow keys";
@@ -312,6 +342,21 @@ window.gentDashboards = (() => {
       return;
     }
     showDocument(card, source, interactive);
+  }
+
+  function clearGallery() {
+    sourceRows = [];
+    sourceLayout = undefined;
+    setHidden([]);
+    renderRows([], {});
+  }
+
+  function refilter() {
+    if (!list || !views) return;
+    const view = views.custom();
+    const layout = view ? { rows: [], grid_columns: view.size.columns, grid_rows: view.size.rows } : sourceLayout;
+    renderRows(views.project(sourceRows), layout);
+    restore.hidden = !!view || !restore.lastElementChild.childElementCount;
   }
 
   function renderRows(rows, reply) {
@@ -418,7 +463,20 @@ window.gentDashboards = (() => {
       }
       summary.hidden = !summary.textContent;
       const showExample = !single && !tray && reply.example && !reply.rows.length;
-      renderRows(showExample ? [reply.example] : reply.rows, reply);
+      const rows = showExample ? [reply.example] : reply.rows;
+      if (views) {
+        sourceRows = rows;
+        sourceLayout = { rows: [], grid_columns: reply.grid_columns, grid_rows: reply.grid_rows };
+        views.update(rows);
+        refilter();
+        if (views.custom()) summary.hidden = true;
+      } else {
+        renderRows(rows, reply);
+        if (multi && !rows.length && !reply.error) {
+          summary.textContent = "No available dashboards in this grid.";
+          summary.hidden = false;
+        }
+      }
     } else if (reply.stale && !stale) {
       stale = true;
       for (const card of cards.values()) {
@@ -432,6 +490,7 @@ window.gentDashboards = (() => {
     }
     if (!tray && !single && !reply.unchanged) window.gentCenter?.boards(reply.rows,stale);
     if (restore && Array.isArray(reply.hidden)) setHidden(reply.hidden);
+    if (views?.custom()) restore.hidden = true;
     if (!reply.refresh_agent && (Array.isArray(reply.rows) || reply.read_failed || reply.unchanged)) finishRead();
     schedulePoll();
     if (rowIndex >= 0 && !hide.isConnected && (tray || !restore.hidden)) {
@@ -446,7 +505,8 @@ window.gentDashboards = (() => {
 
   function mount(container, options = {}) {
     tray = options.tray === true;
-    single = options.single === true;
+    multi = options.multi === true;
+    single = options.single === true || multi;
     singleHeader = single ? options.header : null;
     summary = el("p", null, "board-summary");
     feedback = el("p", null, "board-feedback");
@@ -470,8 +530,8 @@ window.gentDashboards = (() => {
       bay.append(restore);
     }
     container.replaceChildren(summary, feedback, retry, bay);
+    if (!single || multi) grid = window.gentDashboardGrid(list, report);
     if (!single) {
-      grid = window.gentDashboardGrid(list, report);
       const help = el("span", "Drag to reorder, use the arrow keys, or choose a position.", "sr-only");
       help.id = "board-order-help";
       const status = el("span", "", "sr-only");
@@ -479,6 +539,7 @@ window.gentDashboards = (() => {
       container.append(help, status);
       ordering = window.gentDashboardOrder(list, (agent, before) => {
         pendingMove = agent;
+        if (views?.custom()) return views.move(agent, before);
         request("dashboard_move", {agent, before}).catch(() => {
           pendingMove = null;
           report("Could not move the dashboard.", true);
@@ -515,5 +576,5 @@ window.gentDashboards = (() => {
     const card=cards.get(agent);
     if (card?.update && !card.update.disabled) ownerRefresh(card);
   }
-  return Object.freeze({mount, visible, receive, refresh, find, update});
+  return Object.freeze({mount, visible, receive, refresh, find, update, refilter, clearGallery});
 })();

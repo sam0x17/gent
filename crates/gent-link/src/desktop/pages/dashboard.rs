@@ -17,6 +17,7 @@ pub(super) mod preferences;
 mod remote;
 #[cfg(test)]
 mod tests;
+pub(super) mod views;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -609,7 +610,7 @@ async fn fetch(
     home: &Path,
     file: &Path,
     previous: Option<&View>,
-    selected: Option<Uuid>,
+    selected: Option<&[Uuid]>,
 ) -> Result<Vec<Row>> {
     let mut after = None;
     let mut rows = Vec::new();
@@ -625,14 +626,14 @@ async fn fetch(
         )
         .context("invalid dashboard page")?;
         if let Some(selected) = selected {
-            page.rows.retain(|row| row.agent == selected);
+            page.rows.retain(|row| selected.contains(&row.agent));
         }
         if !page.rows.is_empty() && !page.remote_html_candidates.is_empty() {
             let hidden = preferences::for_rows(file, &[])?;
             remote::project(home, &mut page, previous, &hidden).await;
         }
         rows.extend(page.rows);
-        if selected.is_some() && !rows.is_empty() {
+        if selected.is_some_and(|ids| rows.len() >= ids.len()) {
             return Ok(rows);
         }
         let Some(cursor) = page.next else {

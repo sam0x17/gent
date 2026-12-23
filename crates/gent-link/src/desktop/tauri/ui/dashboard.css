@@ -182,3 +182,7 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 #tray-grips [data-edge="left"]::before { width: 2px; height: 28px }
 #tray-grips [data-edge="bottom-left"] { left: 0; bottom: 0; width: var(--resize-corner); height: var(--resize-corner); cursor: nesw-resize }
 #tray-grips svg { width: 12px; height: 12px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round }
+.grid-window .board-list,.desktop.named-grid:not(.stacked) .board-grid-gallery { grid-template-columns:repeat(var(--board-columns,1),minmax(0,1fr)) }
+.grid-window .board-list > .board-card,.desktop.named-grid:not(.stacked) .board-grid-gallery > .board-card { grid-column:span var(--board-span,1) }
+.grid-window .popout-bar {padding:5px 12px}
+.grid-window #popout-info {font-weight:600;overflow:hidden}

@@ -14,11 +14,13 @@
   <script defer src="ui.js"></script>
   <link rel="stylesheet" href="center.css">
   <link rel="stylesheet" href="activity.css">
+  <link rel="stylesheet" href="views.css">
   <script defer src="icons.js"></script>
   <script defer src="compact.js"></script>
   <script defer src="activity.js"></script>
   <script defer src="inbox.js"></script>
   <script defer src="panels.js"></script>
+  <script defer src="views.js"></script>
   <script defer src="center.js"></script>
   <script defer src="controls.js"></script>
   <script defer src="settings.js"></script>
@@ -50,7 +52,39 @@
     <p id="nodes-operation-status" class="lines" role="status"></p>
   </section>
   <main>
-    <section id="dashboard" class="page dashboard-page" hidden><div id="board-heading"><h1>Dashboards</h1><div class="actions"></div></div><div id="dashboard-content"></div></section>
+    <section id="dashboard" class="page dashboard-page" hidden>
+      <div id="board-heading">
+        <div id="view-bar">
+          <nav id="grid-tabs" aria-label="Dashboard views"></nav>
+          <button id="grid-add" type="button" title="Create grid" aria-label="Create grid"></button>
+          <button id="grid-edit" type="button" title="Edit grid" aria-label="Edit grid" hidden>···</button>
+          <div id="board-actions" class="actions"></div>
+        </div>
+        <div id="board-filter">
+          <div id="board-lookup">
+            <input id="board-query" type="search" autocomplete="off" maxlength="180" role="combobox" aria-label="Search dashboards" aria-controls="board-suggestions" aria-autocomplete="list" aria-expanded="false" placeholder="Search dashboards">
+            <div id="board-suggestions" role="listbox" aria-label="Matching dashboards" aria-multiselectable="true" hidden></div>
+          </div>
+          <div id="filter-chips"></div>
+          <select id="display-choice" aria-label="Dashboard display" title="Display for new fullscreen windows" hidden></select>
+          <div id="view-windows"></div>
+        </div>
+        <p id="grid-empty" role="status" hidden></p>
+      </div>
+      <div id="dashboard-content"></div>
+      <dialog id="grid-dialog">
+        <form id="grid-form">
+          <h2 id="grid-title"></h2>
+          <label class="field">Grid name<input id="grid-name" required maxlength="48" autocomplete="off" placeholder="Operations"></label>
+          <p class="muted" id="grid-hint"></p>
+          <div class="actions">
+            <button type="button" id="grid-delete" hidden>Delete grid</button>
+            <button type="button" id="grid-cancel">Cancel</button>
+            <button class="primary" id="grid-save">Create grid</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
     <section id="inbox" class="page" hidden></section>
     <section id="triggers" class="page" hidden>
       <header class="page-head"><h1>Triggers</h1><button id="trigger-add" type="button" disabled>Create trigger</button></header>
