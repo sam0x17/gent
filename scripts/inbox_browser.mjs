@@ -128,8 +128,19 @@ async function desktop() {
           }
           if (op === "dashboard" || op === "chats") {
             const { result: chats } = await action("directory");
-            if (op === "chats")
-              return emit({ page: "chats", rows: chats.map((m) => ({ ...m, state: "Registered" })) });
+            if (op === "chats") {
+              const now = Math.floor(Date.now() / 1000);
+              return emit({
+                page: "chats",
+                rows: [
+                  ...chats.map((m) => ({ ...m, state: "Registered" })),
+                  { id: "idle", name: "Idle", state: "Registered", last_activity_at: now - 86400 },
+                  { id: "recent", name: "Recent", state: "Registered", last_activity_at: now - 86340 },
+                  { id: "unknown", name: "Unknown", state: "Registered" },
+                  { id: "revoked", name: "Former", state: "Revoked", last_activity_at: now },
+                ],
+              });
+            }
             const agent = chats.find((m) => m.name === "Builder").id;
             const html =
               '<!doctype html><!--gent-compact:{"label":"<b>Tests</b>","value":"12/12","series":[0,5,12]}--><p>Board</p>';
@@ -184,7 +195,39 @@ async function desktop() {
   await search.fill("");
   await page.getByText("Attached extra.txt", { exact: true }).first().waitFor();
   await page.locator("#tab-chats").click();
-  await page.locator("#side-list button").filter({ hasText: "Builder" }).click();
+  const active = page.locator("#active-chats strong");
+  const directory = page.locator("#chats-directory");
+  await active.filter({ hasText: "Builder" }).waitFor();
+  assert.deepEqual(await directory.locator("h2").allTextContents(), ["Active chats", "All chats"]);
+  assert.deepEqual(await page.locator("#side-list h4").allTextContents(), ["Active chats", "All chats"]);
+  assert.deepEqual((await active.allTextContents()).sort(), ["Builder", "QA", "Recent"]);
+  assert.equal(await active.last().textContent(), "Recent");
+  const group = page.locator("#side-list h4 button").first();
+  await group.click();
+  assert.equal(await group.getAttribute("aria-expanded"), "false");
+  assert.equal(await page.locator("#side-list button:visible").filter({ hasText: "Builder" }).count(), 1);
+  await group.click();
+  await page.evaluate(() => {
+    const now = Date.now;
+    Date.now = () => now() + 61_000;
+    document.querySelector("#chats-directory input[type=search]").dispatchEvent(new Event("input"));
+    Date.now = now;
+  });
+  assert.equal(await active.filter({ hasText: "Recent" }).count(), 0);
+  assert.equal(await directory.locator("tbody tr").count(), 5);
+  await directory.getByRole("checkbox").check();
+  assert.equal(await directory.locator("tbody tr").count(), 6);
+  assert.equal(await active.count(), 3);
+  const filter = directory.getByRole("searchbox");
+  await filter.fill("Idle");
+  assert.equal(await active.count(), 0);
+  assert.equal(await directory.locator("tbody tr").count(), 1);
+  await filter.fill("");
+  await directory.getByRole("button", { name: "Chat", exact: true }).click();
+  assert.equal(await active.last().textContent(), "Recent");
+  await active.filter({ hasText: "Builder" }).click();
+  await page.locator(".chat-heading h1").filter({ hasText: "Builder" }).waitFor();
+  await page.locator("#side-list button").filter({ hasText: "Builder" }).last().click();
   await page.locator(".feed .post").first().waitFor();
   await page.getByRole("button", { name: "Control Center", exact: true }).click();
   await page.locator("#dock .quick-row").first().waitFor();

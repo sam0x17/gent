@@ -102,31 +102,9 @@ fn build_app(out: &Path, binary: &Path) {
     fs::copy(format!("{src}/Info.plist"), contents.join("Info.plist")).unwrap();
     fs::copy(binary, bin.join("GentDesktop")).expect("copy Tauri executable into the app bundle");
 
-    let iconset = out.join("Inkling.iconset");
-    fs::create_dir_all(&iconset).unwrap();
-    for (name, pixels) in [
-        ("16x16", 16),
-        ("16x16@2x", 32),
-        ("32x32", 32),
-        ("32x32@2x", 64),
-        ("128x128", 128),
-        ("128x128@2x", 256),
-        ("256x256", 256),
-        ("256x256@2x", 512),
-        ("512x512", 512),
-    ] {
-        let png = format!("branding/inkling-{pixels}.png");
-        println!("cargo:rerun-if-changed={png}");
-        fs::copy(png, iconset.join(format!("icon_{name}.png"))).unwrap();
-    }
-    let ok = Command::new("/usr/bin/iconutil")
-        .args(["-c", "icns"])
-        .arg(&iconset)
-        .arg("-o")
-        .arg(resources.join("Inkling.icns"))
-        .status()
-        .unwrap();
-    assert!(ok.success(), "could not package the Inkling icon");
+    let icon = "branding/Inkling.icns";
+    println!("cargo:rerun-if-changed={icon}");
+    fs::copy(icon, resources.join("Inkling.icns")).expect("copy the macOS app icon");
     let ok = Command::new("/usr/bin/codesign")
         .args(["--force", "--sign", "-", "--timestamp=none"])
         .arg(&app)

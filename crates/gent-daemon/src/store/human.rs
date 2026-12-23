@@ -171,6 +171,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         seq INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE NOT NULL, clock INTEGER NOT NULL,
         origin TEXT NOT NULL, doc TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS human_conversation ON human_items(json_extract(doc,'$.chat'),seq) WHERE k GLOB 'm/*';
+        CREATE INDEX IF NOT EXISTS human_recent ON human_items(json_extract(doc,'$.at'),json_extract(doc,'$.chat')) WHERE k GLOB 'm/*';
         CREATE INDEX IF NOT EXISTS human_clock ON human_items(clock);
         CREATE TABLE IF NOT EXISTS human_held(id TEXT PRIMARY KEY,chat TEXT NOT NULL,entry TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS human_resolved(id TEXT PRIMARY KEY,chat TEXT NOT NULL,fingerprint TEXT NOT NULL,thread TEXT NOT NULL,retire_after INTEGER NOT NULL);

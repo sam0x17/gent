@@ -29,6 +29,7 @@ use tokio::{
 mod about;
 mod admin;
 mod charts;
+mod dock;
 #[cfg(target_os = "linux")]
 mod linux;
 mod login;
@@ -266,6 +267,7 @@ async fn supervise(
     // request waits for the daemon. Serialize only complete presenter frames.
     tokio::select! {
         result = forward_activations(socket, &input) => result?,
+        result = dock::watch(home, &input), if cfg!(target_os = "macos") => result?,
         result = serve_presenter(home, &icon, &mut child, events, &input) => result?,
     }
     drop(input);

@@ -131,6 +131,12 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
     let rows: Vec<_> = entries
         .into_iter()
         .map(|entry| {
+            // Incoming Gent messages and native activity can advance independently.
+            // Registration and transport check-ins never make a chat active.
+            let activity = entry
+                .last_activity_at
+                .max(entry.message_dates.last_native_message_at)
+                .max(entry.message_dates.last_gent_message_at);
             let chat = entry.agent;
             let state = if chat.revoked {
                 "Revoked"
@@ -151,6 +157,7 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
             json!({
                 "actions":actions, "generation":entry.registration_generation,
                 "rename_request":entry.rename_request,
+                "last_activity_at":activity,
                 "name": chat.name,
                 "node": entry.node_name.unwrap_or(chat.node_id),
                 "provider": chat.provider,
@@ -453,6 +460,22 @@ mod tests {
         assert_eq!(saved["saved"], true);
         assert_eq!(config::load(&home).unwrap().cluster.name, "edited");
         assert_eq!(saved["values"]["updates"], false);
+    }
+
+    #[test]
+    fn chat_activity_combines_dates_but_excludes_contact() {
+        let row = |activity: Option<i64>, gent: Option<i64>, native: Option<i64>| {
+            let entries = json!([{
+                "id":"chat","name":"Chat","node_id":"node","provider":"test","revoked":false,
+                "last_seen":9999,"last_activity_at":activity,
+                "last_gent_message_at":gent,"last_native_message_at":native,
+            }]);
+            chats(entries, &[]).unwrap()[0]["last_activity_at"].clone()
+        };
+        assert_eq!(row(None, None, None), Value::Null);
+        assert_eq!(row(Some(8), None, None), 8);
+        assert_eq!(row(Some(3), Some(8), Some(4)), 8);
+        assert_eq!(row(Some(3), Some(4), Some(8)), 8);
     }
 
     #[test]

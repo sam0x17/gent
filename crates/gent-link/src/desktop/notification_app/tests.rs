@@ -2,6 +2,32 @@ use super::*;
 use std::os::unix::fs::MetadataExt;
 
 #[test]
+fn signed_app_has_a_regular_dock_identity_and_full_retina_icon_set() {
+    let user = tempfile::tempdir().unwrap();
+    let contents = install(user.path()).unwrap().join("Contents");
+    let info = fs::read_to_string(contents.join("Info.plist")).unwrap();
+    assert!(!info.contains("LSUIElement"));
+    assert!(info.contains("<key>CFBundleIconFile</key><string>Inkling.icns</string>"));
+    let frames = user.path().join("check.iconset");
+    assert!(
+        std::process::Command::new("/usr/bin/iconutil")
+            .args(["-c", "iconset", "-o"])
+            .arg(&frames)
+            .arg(contents.join("Resources/Inkling.icns"))
+            .status()
+            .unwrap()
+            .success()
+    );
+    for size in [16_u32, 32, 128, 256, 512] {
+        for (suffix, pixels) in [("", size), ("@2x", size * 2)] {
+            let png = fs::read(frames.join(format!("icon_{size}x{size}{suffix}.png"))).unwrap();
+            assert_eq!(&png[16..20], &pixels.to_be_bytes());
+            assert_eq!(&png[20..24], &pixels.to_be_bytes());
+        }
+    }
+}
+
+#[test]
 fn user_app_install_preserves_foreign_apps_and_replaces_only_its_own_bundle() {
     let user = tempfile::tempdir().unwrap();
     let root = user.path().join("Applications");
@@ -285,7 +311,7 @@ fn native_notification_center_fixture() {
     let result = std::process::Command::new(fixture)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .arg(app)
-        .arg("branding/inkling-512.png")
+        .arg("branding/Inkling.icns")
         .status()
         .unwrap();
     assert!(result.success());

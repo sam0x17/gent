@@ -12,6 +12,8 @@ The left rail switches between Inbox, Chats, Dashboards, Triggers and the admini
 
 Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. The dashboard badge tracks changed publications since the last visit in this window.
 
+On macOS, **Gent** stays in the Dock while Desktop runs, even when you close the window. Its red badge mirrors the Inbox count and clears when there are no open questions or unread messages. Click the icon to bring Desktop back. The menu-bar controls still work. To keep the icon available after quitting, Control-click it and choose **Options → Keep in Dock**.
+
 Desktop follows system appearance by default. The sun or moon switches appearance. Return to **Settings → Appearance → System** to follow the device again. The appearance, pins and column preference are saved in this local profile. Each dashboard controls the colors inside its own document.
 
 ## Nodes
@@ -56,7 +58,11 @@ In the compact panel header, the gear opens the full Gent Desktop window, and **
 
 When the gallery is empty or every board is hidden, Desktop shows an example dashboard with a graph and prompts you can copy into a chat. Free users can explore the same example. [Publishing a dashboard](dashboards.md)
 
-**Chats** lists active registrations, including chats on offline nodes. Choose **Show inactive chats** to include retained retired or revoked registrations. Chats that have sent or received a Gent message appear first, newest Gent message first. Other chats follow by their latest known user or assistant message. Within each group, undated chats come last. Ties sort by name and then chat ID. Filter by name, node, provider, registration state or ID. Open the tab or choose **Refresh** to read the directory from the local daemon.
+**Active chats** appears first in Chats and its sidebar. It shows registered chats with known conversation activity in the past 24 hours, newest first. Gent uses the latest known native activity, Gent message or Inbox exchange across nodes. Background check-ins and reading a message do not count. Select a shortcut to open the chat’s Inbox messages.
+
+**All chats** includes every registered chat, even on offline nodes. The sidebar lists them alphabetically. Collapse either sidebar group by clicking its heading. The directory table lists chats with Gent messages first, newest Gent message first. Other chats follow by their latest known user or assistant message. Within each group, undated chats come last. Ties sort by name and then chat ID.
+
+**Filter chats** searches both the shortcuts and the table by name, node, provider, registration state or ID. Choose **Show inactive chats** to include retired or revoked registrations in the table. The directory refreshes once a minute while you’re viewing Chats. Choose **Refresh** for an immediate update.
 
 In **Chats**, open a row’s **⋯** menu to rename the chat. On Pro, cluster owners and delegated administrators can also rename chats on a compatible remote host. While a rename is queued, the row shows the last published name. Refresh Chats to check the outcome.
 

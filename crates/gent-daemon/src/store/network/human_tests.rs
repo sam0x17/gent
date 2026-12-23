@@ -107,6 +107,8 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
     assert_eq!(summary["pending"], 1);
     assert_eq!(summary["unread"], 2);
     assert_eq!(summary["tags"]["Work"], 2);
+    let posted = summary["recent"][&p.agents[1]].clone();
+    assert!(posted.as_i64().is_some_and(|at| at > 0));
     let mut query = gent_protocol::inbox::Activity {
         chat: Some(p.agents[1].clone()),
         pending: true,
@@ -128,6 +130,7 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
     let summary = owner(&mut p, 0, Action::Overview)?;
     assert_eq!(summary["pending"], 1);
     assert_eq!(summary["unread"], 1);
+    assert_eq!(summary["recent"][&p.agents[1]], posted);
     assert_eq!(
         owner(&mut p, 0, Action::Activity(query.clone()))?["messages"],
         json!([])

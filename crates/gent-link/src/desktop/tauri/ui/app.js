@@ -280,6 +280,9 @@
   setInterval(() => {
     if (lastStatus?.recovery && !statusOp) service();
   },3000);
+  setInterval(() => {
+    if (visible && current==="chats" && !byId("dialog").open && !byId("directory-menu")) read("chats");
+  },60000);
   if (window.gent) window.gent.ready().catch(() => notice("bridge-error","Could not connect to Gent Desktop.",true));
   else notice("bridge-error","Open this window from Gent Desktop to connect to the supervisor.",true);
 })();

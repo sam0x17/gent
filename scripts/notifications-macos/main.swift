@@ -117,7 +117,7 @@ NativeNotifications(center: nil) { replies.append($0) }.receive(banner)
 checkReply(2, false)
 print("Native adapter shares the outstanding permission request and acknowledges each actual submission result")
 
-// Compare decoded pixels since iconutil may re-encode PNG data in an ICNS.
+// Check that the packaged app contains the full-resolution Dock artwork.
 func pixels(_ image: CGImage) -> Data {
     let stride = 4 * image.width
     let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8,
@@ -134,7 +134,9 @@ precondition(app.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String 
 let resource = app.object(forInfoDictionaryKey: "CFBundleIconFile") as! String
 let icon = CGImageSourceCreateWithURL(app.url(forResource: resource, withExtension: nil)! as CFURL, nil)!
 let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: CommandLine.arguments[2]) as CFURL, nil)!
-let inkling = CGImageSourceCreateImageAtIndex(source, 0, nil)!
+let inkling = (0..<CGImageSourceGetCount(source))
+    .compactMap { CGImageSourceCreateImageAtIndex(source, $0, nil) }
+    .first { $0.width == 1024 && $0.height == 1024 }!
 let decoded = (0..<CGImageSourceGetCount(icon)).compactMap { CGImageSourceCreateImageAtIndex(icon, $0, nil) }
 precondition(decoded.contains { $0.width == inkling.width && $0.height == inkling.height && pixels($0) == pixels(inkling) })
 print("Gent bundle identity and Inkling pixels verified")

@@ -112,8 +112,20 @@ impl StoreSession<'_> {
                 }
             }
         }
+        // An Inbox-only chat may have no native timestamp or other Gent mail.
+        // Keep these dates owner-only. Reading or retagging never bumps them.
+        let mut activity = self.db.prepare(
+            "SELECT json_extract(doc,'$.chat'), max(json_extract(doc,'$.at')) AS latest
+             FROM human_items WHERE k GLOB 'm/*' AND json_extract(doc,'$.at') BETWEEN ?1 AND ?2
+             GROUP BY 1 ORDER BY latest DESC, 1 LIMIT 2048",
+        )?;
+        let recent = activity
+            .query_map(params![self.timestamp - 86_400, self.timestamp + 60], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         Ok(
-            json!({"inbox":self.human_scope(),"pending":pending,"unread":unread,"tags":tags,"chats":chats}),
+            json!({"inbox":self.human_scope(),"pending":pending,"unread":unread,"tags":tags,"chats":chats,"recent":recent}),
         )
     }
 

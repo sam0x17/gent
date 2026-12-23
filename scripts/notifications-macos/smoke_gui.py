@@ -101,6 +101,15 @@ def check_tray_stall(app, scratch):
                 if presenter.poll() is not None or time.monotonic() >= deadline:
                     raise RuntimeError("Aqua status item did not appear")
                 time.sleep(.1)
+            badge = Path(str(pid_file) + ".badge")
+            for count, label in [(7, "7"), (105, "99+"), (0, "")]:
+                presenter.stdin.write(json.dumps({"dock_badge": count}) + "\n")
+                presenter.stdin.flush()
+                deadline = time.monotonic() + 5
+                while not badge.exists() or badge.read_text() != label:
+                    if presenter.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("Hidden app did not update the Dock badge")
+                    time.sleep(.1)
             exercise(presenter, lambda: native("activate", required=True), lambda: native("panel"),
                      lambda: native("menu"), lambda text: native("has", text),
                      lambda: native("escape", required=True), cover=(renderer, pixels))

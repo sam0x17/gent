@@ -24,6 +24,7 @@ window.gentCenter = (() => {
     go,
     chat,
     chats = [],
+    filteredChats = [],
     boardRows = [],
     scope,
     tally = {},
@@ -33,6 +34,7 @@ window.gentCenter = (() => {
     compactMode = false,
     stack = false;
   const pinned = new Set(),
+    foldedChatGroups = new Set(),
     seen = new Map(),
     changed = new Set();
   const wide = matchMedia("(min-width: 1130px)"),
@@ -141,23 +143,71 @@ window.gentCenter = (() => {
     );
     if (chat) title.append(button("Directory", () => navigate("chats")));
   }
+  function activeChats(rows) {
+    const now = Date.now() / 1000;
+    const recent = (timestamp) => (timestamp > now - 86400 && timestamp <= now + 60 ? timestamp : 0);
+    return rows
+      .filter((row) => row.state === "Registered")
+      .map((row) => ({
+        ...row,
+        updated_at: Math.max(recent(row.last_activity_at), recent(tally.recent?.[row.id])),
+      }))
+      .filter((row) => row.updated_at)
+      .sort((a, b) => b.updated_at - a.updated_at || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+  function chatButton(item, shortcut = false) {
+    const b = button("", () => openChat(item), shortcut ? "chat-shortcut" : "side-option");
+    b.dataset.chat = item.id;
+    b.title = [item.name, item.node, item.provider, item.id].join(" · ");
+    if (shortcut) {
+      const label = el("span");
+      label.append(el("strong", item.name), el("small", [item.node, item.provider].filter(Boolean).join(" · ")));
+      const age = el("time", compact.age(item));
+      const date = new Date(item.updated_at * 1000);
+      age.dateTime = date.toISOString();
+      age.title = date.toLocaleString();
+      b.append(avatar(item.id), label, age);
+    } else {
+      b.setAttribute("aria-current", String(item.id === chat?.id));
+      b.append(item.updated_at ? avatar(item.id) : icon("message-square"), el("span", item.name));
+    }
+    b.append(badge(tally.chats?.[item.id]));
+    return b;
+  }
+  function drawShortcuts() {
+    const list = byId("active-chats");
+    const shortcuts = activeChats(filteredChats);
+    const focus = list.contains(document.activeElement) && document.activeElement.dataset.chat;
+    list.replaceChildren(...shortcuts.map((item) => chatButton(item, true)));
+    if (!shortcuts.length) list.append(el("p", "No active chats in this view.", "muted"));
+    if (focus) [...list.children].find((b) => b.dataset.chat === focus)?.focus({ preventScroll: true });
+  }
+  function chatGroup(name, rows) {
+    const heading = el("h4"), list = el("div");
+    const toggle = button("", () => {
+      list.hidden = !list.hidden;
+      if (list.hidden) foldedChatGroups.add(name);
+      else foldedChatGroups.delete(name);
+      toggle.setAttribute("aria-expanded", String(!list.hidden));
+    });
+    if (name === "Active chats") toggle.title = "Conversation activity in the past 24 hours";
+    list.hidden = foldedChatGroups.has(name);
+    toggle.setAttribute("aria-expanded", String(!list.hidden));
+    toggle.append(icon("chevron-right", 13), name);
+    heading.append(toggle);
+    for (const item of rows) list.append(chatButton(item));
+    side.append(heading, list);
+  }
   function drawSide() {
     const y = side.scrollTop;
     side.replaceChildren();
     title(chat?.name);
     if (current === "inbox") inbox().navigation(side, tally);
     else if (current === "chats") {
-      side.append(
-        button("Directory", () => navigate("chats"), "side-option"),
-        el("h4", "Registered chats"),
-      );
-      for (const item of chats) {
-        const b = button("", () => openChat(item), "side-option");
-        b.title = [item.name, item.node, item.provider, item.id].join(" · ");
-        b.setAttribute("aria-current", String(item.id === chat?.id));
-        b.append(icon("message-square"), el("span", item.name), badge(tally.chats?.[item.id]));
-        side.append(b);
-      }
+      side.append(button("Directory", () => navigate("chats"), "side-option"));
+      const active = activeChats(chats);
+      if (active.length) chatGroup("Active chats", active);
+      chatGroup("All chats", chats);
     } else if (current === "dashboard") {
       for (const pin of [true, false]) {
         const items = boardRows.filter((b) => pinned.has(b.agent) === pin);
@@ -348,8 +398,12 @@ window.gentCenter = (() => {
     chat: () => chat,
     page: () => current,
     stale: () => stale,
+    filterChats(shown) {
+      filteredChats = shown;
+      drawShortcuts();
+    },
     directory(rows) {
-      chats = rows.filter((r) => r.state === "Registered");
+      chats = rows.filter((r) => r.state === "Registered").sort((a, b) => a.name.localeCompare(b.name));
       if (current === "chats") drawSide();
     },
     preferences(m) {
@@ -375,6 +429,7 @@ window.gentCenter = (() => {
         changed.clear();
         seen.clear();
         chats = [];
+        filteredChats = [];
         chat = null;
         boards([], true);
         display(current);
@@ -383,6 +438,7 @@ window.gentCenter = (() => {
       }
       scope = data.inbox;
       tally = data;
+      drawShortcuts();
       counts();
       if (current === "inbox" || current === "chats") drawSide();
       paintDock();

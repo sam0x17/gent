@@ -326,7 +326,7 @@ window.gentUI = (() => {
     const tbody = table.createTBody(), empty = el("p",null,"empty");
     const actions = el("div",null,"actions"), status = el("p",null,"notice");
     const inactive = el("label"), includeInactive = el("input");
-    let rows = [], specs = [], sort = null, descending = false, lastReply;
+    let rows = [], shown = [], specs = [], sort = null, descending = false, lastReply;
     filter.type = "search"; filter.placeholder = "Filter " + page; filter.setAttribute("aria-label",filter.placeholder);
     actions.id = page + "-actions"; status.id = page + "-notice"; status.setAttribute("role","status");
     table.setAttribute("aria-label", page === "nodes" ? "Cluster nodes" : "Registered chats");
@@ -337,7 +337,16 @@ window.gentUI = (() => {
       inactive.append(includeInactive," Show inactive chats"); inactive.hidden = true; tools.append(inactive);
       includeInactive.onchange = draw;
     }
-    tools.append(count,actions); wrap.append(table,empty); outer.append(tools,wrap,status);
+    tools.append(count,actions); wrap.append(table,empty); outer.append(tools);
+    if (page === "chats") {
+      const active = el("section"), heading = el("div", null, "chat-group-heading");
+      const list = el("div");
+      list.id = "active-chats";
+      heading.append(el("h2", "Active chats"), el("span", "Past 24 hours", "muted"));
+      active.append(heading, list);
+      outer.append(active, el("h2", "All chats", "chat-group-heading"));
+    }
+    outer.append(wrap,status);
 
     function rowControls(tr,row) {
       const cell = tr.insertCell(); cell.className = "directory-actions";
@@ -380,7 +389,8 @@ window.gentUI = (() => {
       if (menu && tbody.contains(opener)) closeMenu();
       const query = filter.value.trim().toLocaleLowerCase();
       const current = page === "chats" && !includeInactive.checked ? rows.filter(row => row.state === "Registered") : rows;
-      const shown = current.filter(row => columns.some(([k]) => String(row[k] ?? "").toLocaleLowerCase().includes(query)));
+      shown = current.filter(row => columns.some(([k]) => String(row[k] ?? "").toLocaleLowerCase().includes(query)));
+      if (page === "chats") window.gentCenter.filterChats(shown);
       if (sort) shown.sort((a,b) => String(a[sort] ?? "").localeCompare(String(b[sort] ?? ""),undefined,{numeric:true}) * (descending ? -1 : 1));
       let restore;
       tbody.replaceChildren();
@@ -427,6 +437,9 @@ window.gentUI = (() => {
       if (key !== lastReply) {
         rows = reply.rows || []; specs = (reply.actions || []).filter(s => s.row);
         setActions(page,(reply.actions || []).filter(s => !s.row)); draw(); lastReply = key;
+      } else if (page === "chats") {
+        // Age out old shortcuts even when the directory itself hasn't changed.
+        window.gentCenter.filterChats(shown);
       }
       if (!reply.error && status.dataset.queuedRename) notice(status.id,"");
       const pending = status.dataset.queuedUnregister;

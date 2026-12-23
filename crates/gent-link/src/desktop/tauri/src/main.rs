@@ -180,6 +180,16 @@ fn receive(app: &AppHandle, mut value: Value) {
         popup::receive(app, value);
     } else if let Some(window) = app.get_webview_window(shell::MAIN) {
         #[cfg(target_os = "macos")]
+        if let Some(count) = value["dock_badge"].as_u64() {
+            let label = match count {
+                0 => None,
+                1..=99 => Some(count.to_string()),
+                _ => Some("99+".into()),
+            };
+            let _ = window.set_badge_label(label);
+            return;
+        }
+        #[cfg(target_os = "macos")]
         if let Some(banner) = value.get("notification") {
             macos::notify(banner);
             return;
@@ -328,7 +338,11 @@ fn run() -> Result<()> {
     #[cfg(target_os = "macos")]
     let diagnose = flags.iter().any(|f| f == "--notification-diagnostics");
     protocol::start(!flags.is_empty())?;
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // A regular Dock app started at login should leave the foreground app alone.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(mode != "tray");
+    let app = builder
         .manage(Shell::new())
         .manage(popup::Popup::default())
         .manage(dashboard_fullscreen::Fullscreen::default())
@@ -345,7 +359,7 @@ fn run() -> Result<()> {
         ])
         .setup(move |app| {
             #[cfg(target_os = "macos")]
-            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            app.set_activation_policy(tauri::ActivationPolicy::Regular);
             let window = build_window(app.handle(), shell::MAIN)?;
             install_tray(app)?;
             #[cfg(target_os = "macos")]
