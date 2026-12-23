@@ -8,7 +8,7 @@ body[data-mobile] .toolbar {
 #inbox {
   --line: 1px solid var(--border);
   overflow-wrap: anywhere;
-  padding: 22px max(16px, calc((100vw - 1100px) / 2));
+  padding: 22px max(16px, calc((100% - 1100px) / 2));
 }
 #inbox :is(input, textarea, select, button) {
   max-width: 100%;

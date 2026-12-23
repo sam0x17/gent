@@ -92,6 +92,24 @@ async function paired() {
 
 // Exercise the packaged main window against the same disposable daemon
 // as the paired phone. Only the Tauri IPC transport and board source are stubbed.
+async function checkInboxSettings(page, columns) {
+  const settings = page.locator(".ib-settings");
+  await settings.getByRole("button", { name: "Save chat" }).waitFor();
+  const layout = await settings.evaluate(grid => {
+    const root = grid.closest("#inbox");
+    return {
+      available: root.clientWidth,
+      gutter: root.offsetWidth - root.clientWidth,
+      used: grid.offsetWidth,
+      columns: grid.firstElementChild.offsetTop === grid.lastElementChild.offsetTop ? 2 : 1,
+      overflow: root.scrollWidth > root.clientWidth,
+    };
+  });
+  assert.equal(layout.used, Math.min(1100 - layout.gutter, layout.available - 32), JSON.stringify(layout));
+  assert.equal(layout.columns, columns);
+  assert.equal(layout.overflow, false);
+}
+
 async function resizePanels(page) {
   const left = page.getByRole("separator", { name: "Sidebar width" });
   const right = page.getByRole("separator", { name: "Right panel width" });
@@ -179,6 +197,8 @@ async function resizePanels(page) {
   await left.press("End");
   await right.press("End");
   assert.equal(await width("#work"), 460);
+  await page.locator("#side-list").getByRole("button", { name: "Inbox settings" }).click();
+  await checkInboxSettings(page, 1);
   await left.press("Home");
   await right.press("Home");
   assert.equal(await width("#sidebar"), 176);
@@ -187,7 +207,15 @@ async function resizePanels(page) {
     assert.equal(await page.locator(id).evaluate((node) => node.scrollWidth <= node.clientWidth), true, id);
   await left.press("Enter");
   await right.press("Enter");
-  console.log("Panel drag, cancel, keyboard, restore, full-width Dashboards, fullscreen and reset passed");
+  await checkInboxSettings(page, 2);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await checkInboxSettings(page, 2);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({ path: path.join(process.env.INBOX_SCREENSHOTS, "inbox-settings.png") });
+  await page.setViewportSize({ width: 1440, height: 916 });
+  await page.getByRole("button", { name: "Back to inbox" }).click();
+  await page.locator(".feed .post").first().waitFor();
+  console.log("Panel drag, cancel, keyboard, restore, responsive Inbox settings, full-width Dashboards, fullscreen and reset passed");
 }
 
 async function dashboardViews(page) {
@@ -491,9 +519,13 @@ async function desktop() {
   await page.locator(".feed .post").first().waitFor();
   await page.getByRole("button", { name: "Control Center", exact: true }).click();
   await page.locator("#dock .quick-row").first().waitFor();
+  await page.locator(".chat-heading").getByRole("button", { name: "Inbox settings" }).click();
+  await checkInboxSettings(page, 2);
   await page.emulateMedia({ colorScheme: "light" });
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await page.setViewportSize({ width: 460, height: 440 });
+  await page.locator("#sidebar").waitFor({ state: "hidden" });
+  assert.equal(await page.locator(".ib-settings").evaluate(grid => grid.scrollWidth <= grid.clientWidth), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
   await page.close();
