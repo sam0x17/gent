@@ -1,16 +1,16 @@
-//! Manual requests wait for the existing updater; scheduled checks skip it.
+//! Only CLI installs wait for a running updater. Desktop observes its progress.
 use super::install::{Installation, UpdateLock};
 use anyhow::{Context, Result};
 use std::time::Duration;
 
 pub(super) async fn acquire(
     installation: &Installation,
-    automatic: bool,
+    skip_if_busy: bool,
 ) -> Result<Option<UpdateLock>> {
     if let Some(lock) = installation.try_lock()? {
         return Ok(Some(lock));
     }
-    if automatic {
+    if skip_if_busy {
         return Ok(None);
     }
     let _progress = crate::ui::Progress::start("Waiting for running update; Ctrl-C stops waiting");

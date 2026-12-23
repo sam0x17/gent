@@ -1,6 +1,6 @@
 //! Typed desktop actions. Both native views submit the same commands on a private pipe.
 use crate::web::suspension::Progress;
-use crate::{auth, configure, enrollment, node, node_home, owner, pairing, setup, update};
+use crate::{auth, configure, enrollment, node, node_home, owner, pairing, setup};
 use anyhow::{Context, Result};
 use gent_daemon::config;
 use gent_protocol::{
@@ -42,7 +42,6 @@ pub(super) async fn relay_status(home: &Path) -> Value {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Action {
-    CheckUpdate,
     SignIn,
     SignOut,
     Create {
@@ -112,7 +111,6 @@ pub(super) enum Role {
 impl Action {
     fn page(&self) -> &'static str {
         match self {
-            Self::CheckUpdate => "about",
             Self::Invite { .. }
             | Self::RenameNode { .. }
             | Self::RemoveNode { .. }
@@ -148,23 +146,6 @@ impl Action {
     }
     async fn run(self, home: &Path, review: &NodeReviews, progress: &Progress) -> Result<Value> {
         let notice = match self {
-            Self::CheckUpdate => {
-                let result = update::desktop_check(home).await?;
-                let channel = result["channel"]
-                    .as_str()
-                    .context("missing release channel")?;
-                let commit = result["blessed_commit"]
-                    .as_str()
-                    .context("missing release revision")?;
-                if result["update_available"] == true {
-                    format!(
-                        "Update available · {channel} {}",
-                        &commit[..commit.len().min(12)]
-                    )
-                } else {
-                    format!("You’re running the current {channel} release.")
-                }
-            }
             Self::SignIn => {
                 auth::desktop_login(home).await?;
                 "Signed in to Gent.".into()

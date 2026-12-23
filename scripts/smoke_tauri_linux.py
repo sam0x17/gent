@@ -423,6 +423,8 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         click(process, pyatspi.ROLE_PAGE_TAB, "About")
         version = json.loads(subprocess.check_output([*cli, "--json", "version"], env=env))
         wait_for(process, lambda: find(None, version["commit"][:12]), "installed build on About")
+        assert find(pyatspi.ROLE_PUSH_BUTTON, "Check for updates", exact=True)
+        assert not find(pyatspi.ROLE_PUSH_BUTTON, "Install update", exact=True)
         subprocess.run([*cli, "desktop", "enable"], check=True, env=env, capture_output=True)
         entry, = (Path(env["XDG_DATA_HOME"]) / "applications").glob("*.desktop")
         login, = (Path(env["XDG_CONFIG_HOME"]) / "autostart").glob("*.desktop")

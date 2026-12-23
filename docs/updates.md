@@ -24,6 +24,8 @@ gent update disable          # pause routine updates on this node
 gent update enable           # resume following new commits on the selected channel
 ```
 
+In Gent Desktop, select **About → Check for updates**. If a managed installation has an available update, **Install update** installs that revision even when routine updates are paused. If the channel or revision changes before installation, check again to see the new selection. Desktop shows progress for an existing update and skips duplicate builds.
+
 If an update is already running, `gent update` waits for it with a progress indicator, then rechecks the installed release. Ctrl-C during the wait leaves the existing updater running. Scheduled checks skip an update that is already in progress. `gent update status` reports whether an updater currently holds the lock, alongside the saved phase and build-log path; JSON includes `update_in_progress`. A leftover lock file alone does not mean an update is running. The lock is released when its owning process exits; do not delete it to bypass a running updater.
 
 `gent update check --json` resolves the ref live and returns its `channel`, `release_ref` and `blessed_commit`. `gent update status` reads local state. Its top-level channel and ref describe the current selection, while `update.blessed_commit` and `update.phase` describe the last updater run. After a channel switch the saved revision can still belong to the prior channel. On managed installations, `applied_channel` is the last channel the node activated or verified at the same installed SHA. Existing installations start with stable as their applied channel.

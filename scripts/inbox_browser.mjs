@@ -276,6 +276,54 @@ async function dashboardViews(page) {
   console.log("Dashboard dot, static grids, search, order, display selection, restore and removal passed");
 }
 
+async function desktopUpdates(page) {
+  const check = page.getByRole("button", { name: "Check for updates", exact: true });
+  const install = page.getByRole("button", { name: "Install update", exact: true });
+  const notice = page.locator("#about-notice");
+  const offer = { channel: "beta", commit: "a".repeat(40) };
+  const reply = (data) => page.evaluate(detail => {
+    dispatchEvent(new CustomEvent("gent-message", {detail}));
+  }, data);
+  const result = (data) => reply({ page: "desktop_update", ...data });
+  const available = () => result({ offer, notice: "Update available · beta aaaaaaaaaaaa" });
+  await page.locator("#tab-about").click();
+  assert.equal(await install.isVisible(), false);
+  await check.click();
+  assert.equal(await page.locator("#check-update").isDisabled(), true);
+  await available();
+  await page.locator("#tab-dashboard").click();
+  await page.locator("#tab-about").click();
+  await install.click();
+  assert.equal(await install.isVisible(), false);
+  assert.equal(await page.locator("#check-update").isDisabled(), true);
+  assert.deepEqual(await page.evaluate(() => window.updateRequests), [
+    { op: "check_update" }, { op: "install_update", ...offer },
+  ]);
+  await reply({ update_progress: "Update · Building aaaaaaa" });
+  assert.match(await page.locator("#update-progress").innerText(), /Building/);
+  await result({ notice: "Installed aaaaaaaaaaaa. Quit and reopen Gent Desktop." });
+  await reply({ update_progress: null });
+  assert.match(await notice.innerText(), /Quit and reopen/);
+  assert.equal(await install.isVisible(), false);
+  await check.click();
+  await available();
+  await install.click();
+  await result({ error: "The release or channel changed. Check for updates again." });
+  assert.match(await notice.innerText(), /changed/);
+  assert.equal(await install.isVisible(), false);
+  await check.click();
+  await available();
+  await reply({ update_progress: "Update · Verifying" });
+  assert.equal(await install.isVisible(), false);
+  await reply({ update_progress: null });
+  await check.click();
+  await result({ notice: "You’re running the current beta release." });
+  assert.equal(await install.isVisible(), false);
+  assert.equal(await check.isEnabled(), true);
+  await page.locator("#tab-inbox").click();
+  console.log("About update offer, exact install request, progress, stale release and retry passed");
+}
+
 async function desktop() {
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
   const base = "http://127.0.0.1:" + process.argv[2];
@@ -314,7 +362,13 @@ async function desktop() {
         displays: async () => ["Display 1", "Display 2"],
         openDashboard: async (...args) => { window.lastOpened = args; },
         openView: async (...args) => { window.lastOpened = args; },
-        send: async ({ op, ticket, request, edit }) => {
+        send: async (message) => {
+          const { op, ticket, request, edit } = message;
+          if (op === "about") return emit({ page: "about", detail: "Fixture" });
+          if (op === "check_update" || op === "install_update") {
+            (window.updateRequests ??= []).push(message);
+            return;
+          }
           if (op === "center" && edit?.kind === "grids") {
             sessionStorage.setItem("grids", JSON.stringify(edit.grids));
             return emit({ page: "center", grids_saved: true });
@@ -369,6 +423,7 @@ async function desktop() {
   await page.locator(".feed .post").first().waitFor();
   await resizePanels(page);
   await dashboardViews(page);
+  await desktopUpdates(page);
   const search = page.locator("#activity-search");
   await search.fill("skipping");
   await page.locator(".feed .post").last().filter({ hasText: "Skipping tests." }).waitFor();

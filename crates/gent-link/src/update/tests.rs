@@ -443,6 +443,18 @@ async fn manual_update_waits_for_publication_while_scheduled_checks_skip_it() {
             .unwrap()["state"],
         "already_running"
     );
+    let desktop = Trigger::Desktop {
+        channel: gent_protocol::ReleaseChannel::Stable,
+        commit: &"b".repeat(40),
+    };
+    let response = tokio::time::timeout(
+        Duration::from_secs(2),
+        workflow::apply(f.root.path(), &f.installation, desktop),
+    )
+    .await
+    .expect("Desktop must not queue another install")
+    .unwrap();
+    assert_eq!(response["state"], "already_running");
     assert_eq!(f.installation.status().unwrap().phase, "building");
     let mut manual = Box::pin(workflow::apply(
         f.root.path(),

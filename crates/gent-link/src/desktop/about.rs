@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 #[cfg(test)]
 mod tests;
+pub(super) mod updates;
 
 const REPOSITORY: &str = "https://github.com/sam0x17/gent";
 const LATEST: &str = "https://api.github.com/repos/sam0x17/gent/releases/latest";
@@ -55,7 +56,6 @@ impl Release {
             "page":"about", "title":"Gent",
             "detail":format!("Version {} · {}{}\nCopyright © 2026 DuroSoft LLC",build.version,
                 build.commit.chars().take(12).collect::<String>(), if build.dirty {" (development)"} else {""}),
-            "actions":[{"kind":"check_update","title":"Check for updates"}],
             "version":build.version, "revision":build.commit, "revision_url":revision_url,
             "latest_release":self,
         })

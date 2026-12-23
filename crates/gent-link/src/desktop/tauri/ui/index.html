@@ -165,7 +165,12 @@
         <img src="inkling.svg" alt="Gent logo" width="84" height="84">
         <div><h2>Gent Desktop</h2><p id="about-detail" class="lines">Loading release information…</p><a id="gent-site" href="https://gent.link">gent.link</a></div>
       </section>
-      <div id="about-actions" class="actions"></div><p id="about-notice" role="status" class="notice" hidden></p>
+      <div id="about-actions" class="actions">
+        <button type="button" id="check-update">Check for updates</button>
+        <button type="button" id="install-update" class="primary" hidden>Install update</button>
+        <span id="update-progress" class="muted" hidden></span>
+      </div>
+      <p id="about-notice" role="status" class="notice" hidden></p>
       <section class="card" id="release" hidden><h2 id="release-heading"></h2><p class="lines" id="release-notes"></p></section>
     </section>
   </main>

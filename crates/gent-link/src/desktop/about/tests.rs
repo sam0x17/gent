@@ -145,7 +145,6 @@ async fn cache_handles_cold_offline_new_release_and_failed_refresh() {
             json!({"version":"1.2.3","url":format!("{REPOSITORY}/releases/tag/v1.2.3"),"notes":"New release notes."})
         );
         assert_eq!(page["version"], env!("CARGO_PKG_VERSION"));
-        assert_eq!(page["actions"][0]["kind"], "check_update");
     }
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     cache.retry_at = None;

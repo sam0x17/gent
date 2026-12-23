@@ -11,8 +11,12 @@ use serde_json::{Value, json};
 use std::path::Path;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Trigger {
+pub(super) enum Trigger<'a> {
     Manual,
+    Desktop {
+        channel: gent_protocol::ReleaseChannel,
+        commit: &'a str,
+    },
     Scheduled,
     ChannelChange,
 }
@@ -20,8 +24,9 @@ pub(super) enum Trigger {
 pub(super) async fn apply(
     home: &Path,
     installation: &Installation,
-    trigger: Trigger,
+    trigger: Trigger<'_>,
 ) -> Result<Value> {
+    // Only the CLI waits on a busy writer. Desktop shows the existing job's progress.
     let Some(lock) = super::coordination::acquire(installation, trigger != Trigger::Manual).await?
     else {
         return Ok(json!({"state":"already_running"}));
@@ -48,7 +53,7 @@ pub(super) async fn apply(
 async fn run(
     home: &Path,
     installation: &Installation,
-    trigger: Trigger,
+    trigger: Trigger<'_>,
     status: &mut Status,
     built_revisions: &mut Option<[String; 2]>,
 ) -> Result<Value> {
@@ -75,7 +80,7 @@ async fn run(
     }
     let channel = ReleaseRef::current(home)?;
     let transition = installation.applied_channel(home)? != channel.channel;
-    let automatic = trigger != Trigger::Manual;
+    let automatic = matches!(trigger, Trigger::Scheduled | Trigger::ChannelChange);
     if !transition {
         match trigger {
             Trigger::ChannelChange => return Ok(json!({"state":"channel_applied"})),
@@ -95,6 +100,16 @@ async fn run(
     let release = channel.resolve().await?;
     let resolution = &release.resolution;
     let blessed = resolution.blessed_commit.clone();
+    // The button can outlive the check. Its values can veto a new release,
+    // but only the selected channel's live resolution can choose what to build.
+    if let Trigger::Desktop {
+        channel: checked,
+        commit,
+    } = trigger
+        && (checked != channel.channel || commit != blessed)
+    {
+        return Ok(json!({"state":"release_changed"}));
+    }
     if let Err(error) = installation.write("last-resolution.json", resolution) {
         eprintln!("Gent could not save the last Git resolution: {error}");
     }

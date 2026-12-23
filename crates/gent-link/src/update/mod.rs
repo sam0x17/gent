@@ -66,11 +66,23 @@ async fn check(home: &Path, installation: &Installation) -> Result<Value> {
     compare_release(home, install::version(&installation.binary).await?).await
 }
 
-pub(crate) async fn desktop_check(home: &Path) -> Result<Value> {
+pub(crate) async fn desktop_check(home: &Path) -> Result<(Value, bool)> {
     match Installation::discover()? {
-        Some(installation) => check(home, &installation).await,
-        None => compare_release(home, build_info::version()).await,
+        Some(installation) => Ok((check(home, &installation).await?, true)),
+        None => Ok((compare_release(home, build_info::version()).await?, false)),
     }
+}
+
+pub(crate) async fn desktop_install(
+    home: &Path,
+    channel: gent_protocol::ReleaseChannel,
+    commit: &str,
+) -> Result<Value> {
+    ensure!(build_info::valid_commit(commit), "Invalid update revision.");
+    let installation = Installation::discover()?.context(
+        "This copy of Gent is outside the managed Cargo installation. Update it using its original installer.",
+    )?;
+    apply(home, &installation, Trigger::Desktop { channel, commit }).await
 }
 
 async fn compare_release(home: &Path, version: build_info::Version) -> Result<Value> {

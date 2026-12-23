@@ -115,7 +115,7 @@ Managing triggers on another machine requires cluster administration and a reach
 
 **Permissions** shows the signed communication rules. Select **Edit permission…**, choose the source, destination, permission and decision, then apply. Selectors include individual chats, nodes, groups, all chats and chats on the same node. **Inherit** removes the exact override. Other matching denies still apply.
 
-**About** displays Gent's vector Inkling logo, version, build revision, copyright and website. **Check for updates** compares the installed build with the release on the cluster's selected channel.
+**About** shows the version and revision running in this window. Choose **Check for updates** to compare the installed copy with the cluster’s selected release channel. When an update is available for a managed installation, choose **Install update**. You can use other pages while Gent builds and verifies the release. Keep Desktop running until installation finishes, then quit and reopen it to load the new interface.
 
 ## Graphical login
 

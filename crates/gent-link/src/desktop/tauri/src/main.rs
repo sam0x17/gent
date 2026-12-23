@@ -147,7 +147,6 @@ fn menu_action(app: &AppHandle, id: &str) {
 fn receive(app: &AppHandle, mut value: Value) {
     if let Some(progress) = value.get("update_progress") {
         let _ = app.state::<ProgressMenu>().show(true, progress.as_str());
-        return;
     }
     if let Some(sizes) = value.get_mut("tray_sizes") {
         tray_sizes::restore(sizes.take());

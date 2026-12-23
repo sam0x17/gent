@@ -318,6 +318,7 @@ async fn serve_presenter(
     let mut pages = pages::Pages::default();
     let mut about = about::Cache::default();
     let mut about_jobs = tokio::task::JoinSet::new();
+    let mut update_jobs = tokio::task::JoinSet::new();
     #[cfg(target_os = "macos")]
     let (destination, mut deliveries) = notification_delivery::channel();
     #[cfg(not(target_os = "macos"))]
@@ -350,6 +351,7 @@ async fn serve_presenter(
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
             Some(result) = trigger_jobs.join_next() => result?,
+            Some(result) = update_jobs.join_next() => result?,
             _ = update_timer.tick() => {
                 let progress = crate::update::progress();
                 if progress == last_update { continue; }
@@ -420,6 +422,13 @@ async fn serve_presenter(
                             continue;
                         }
                         json!({"page":"release_channel","notice":"A channel request is in progress."})
+                    } else if let Ok(request) = serde_json::from_str::<about::updates::Request>(&line) {
+                        // An update can take minutes. Keep other Desktop operations available.
+                        if update_jobs.is_empty() {
+                            let home = home.to_owned();
+                            update_jobs.spawn(async move { request.respond(&home).await });
+                        }
+                        continue;
                     } else if let Ok(about::Request::About) = serde_json::from_str(&line) {
                         if about_jobs.is_empty() {
                             about_jobs.spawn(std::mem::take(&mut about).load());

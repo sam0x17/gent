@@ -193,9 +193,42 @@
     byId("senders").hidden=radio.value!=="senders"; byId("reports").hidden=radio.value!=="reports";
   };
 
+  const checkUpdate = byId("check-update"), installUpdate = byId("install-update");
+  const updateProgress = byId("update-progress");
+  let updateOffer, updating = false;
+  function showUpdateProgress(label) {
+    updateProgress.textContent = label || "";
+    updateProgress.hidden = !label;
+    if (label && updateOffer) {
+      updateOffer = null;
+      installUpdate.hidden = true;
+      notice("about-notice", "");
+    }
+  }
+  function updateResult(reply) {
+    updating = false;
+    checkUpdate.disabled = false;
+    checkUpdate.textContent = "Check for updates";
+    updateOffer = !reply.error && updateProgress.hidden ? reply.offer : null;
+    installUpdate.hidden = !updateOffer;
+    const message = reply.offer && !updateOffer ? "" : reply.notice;
+    notice("about-notice", reply.error || message, !!reply.error);
+  }
+  function startUpdate(offer) {
+    if (updating) return;
+    updating = true;
+    updateOffer = null;
+    checkUpdate.disabled = true;
+    installUpdate.hidden = true;
+    checkUpdate.textContent = offer ? "Installing…" : "Checking…";
+    notice("about-notice", offer ? "Keep Gent Desktop running until installation finishes." : "");
+    request(offer ? "install_update" : "check_update", offer).catch(() =>
+      updateResult({ error: "Could not start the request. Check for updates again." }));
+  }
+  checkUpdate.onclick = () => startUpdate();
+  installUpdate.onclick = () => { if (updateOffer) startUpdate(updateOffer); };
   let aboutContent;
   function about(m) {
-    setActions("about",m.actions);
     readNotice("about-notice", m.error);
     const content=JSON.stringify([m.detail,m.version,m.revision,m.revision_url,m.latest_release,m.error]);
     if (content === aboutContent) return;
@@ -224,6 +257,8 @@
   function receive(event) {
     const m=event.detail;
     if (!m || typeof m!=="object") return;
+    if (Object.hasOwn(m,"update_progress")) { showUpdateProgress(m.update_progress); return; }
+    if (m.page==="desktop_update") { updateResult(m); return; }
     if (m.page==="machine") { machineReply(m); return; }
     if (m.dashboard_visibility_changed) { dashboards.refresh(); return; }
     if (m.show || typeof m.visible==="boolean") { present(m); return; }
