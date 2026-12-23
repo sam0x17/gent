@@ -80,13 +80,58 @@ impl StoreSession<'_> {
         Ok(context)
     }
 
+    // Badges must cover the whole Inbox, even if the newest page is
+    // filled with replies. Never return message contents in this projection.
+    pub(super) fn human_overview(&self) -> Result<Value> {
+        let mut query = self.db.prepare(
+            "SELECT json_extract(m.doc,'$.chat'), json_extract(coalesce(t.doc,m.doc),'$.tags'),
+                    c.k IS NULL AND json_extract(m.doc,'$.question'), r.k IS NULL
+             FROM human_items m
+             LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
+             LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
+             LEFT JOIN human_items t ON t.k='retag/'||json_extract(m.doc,'$.id')
+             WHERE m.k GLOB 'm/*' AND NOT json_extract(m.doc,'$.user')
+               AND (r.k IS NULL OR (c.k IS NULL AND json_extract(m.doc,'$.question')))",
+        )?;
+        let mut rows = query.query([])?;
+        let (mut pending, mut unread) = (0, 0);
+        let mut tags = BTreeMap::<String, usize>::new();
+        let mut chats = BTreeMap::<String, usize>::new();
+        while let Some(row) = rows.next()? {
+            if row.get::<_, bool>(2)? {
+                pending += 1;
+            }
+            if row.get::<_, bool>(3)? {
+                unread += 1;
+                let chat = row.get::<_, String>(0)?;
+                if chats.len() < 2048 || chats.contains_key(&chat) {
+                    *chats.entry(chat).or_default() += 1;
+                }
+                for name in serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?)? {
+                    *tags.entry(name).or_default() += 1;
+                }
+            }
+        }
+        Ok(
+            json!({"inbox":self.human_scope(),"pending":pending,"unread":unread,"tags":tags,"chats":chats}),
+        )
+    }
+
     pub(super) fn human_list(
         &self,
-        after: Option<i64>,
+        query: Activity,
         thread: Option<String>,
         tag: Option<String>,
-        pending: bool,
     ) -> Result<Value> {
+        let Activity {
+            after,
+            chat,
+            tag: channel,
+            pending,
+            unread,
+            search,
+        } = query;
+        ensure!(search.len() <= 1024, "search is too long");
         let tags = self.tag_settings()?;
         let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL
          FROM human_items m
@@ -98,8 +143,24 @@ impl StoreSession<'_> {
            AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
                (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND t.value=?3))
            AND (?4=0 OR (c.k IS NULL AND json_extract(m.doc,'$.question')))
+           AND (?5 IS NULL OR json_extract(m.doc,'$.chat')=?5)
+           AND (?6=0 OR (r.k IS NULL AND NOT json_extract(m.doc,'$.user')))
+           AND (?7='' OR instr(lower(json_extract(m.doc,'$.text')),lower(?7))>0
+                      OR instr(lower(json_extract(m.doc,'$.name')),lower(?7))>0)
+           AND (?8 IS NULL OR EXISTS (
+                SELECT 1 FROM json_each(coalesce((SELECT doc FROM human_items
+                WHERE k='retag/'||json_extract(m.doc,'$.id')),m.doc),'$.tags') t WHERE t.value=?8))
          ORDER BY m.seq DESC LIMIT 65")?;
-        let mut rows = q.query(params![after.unwrap_or(i64::MAX), thread, tag, pending])?;
+        let mut rows = q.query(params![
+            after.unwrap_or(i64::MAX),
+            thread,
+            tag,
+            pending,
+            chat,
+            unread,
+            search,
+            channel
+        ])?;
         let mut messages = vec![];
         let mut next = None;
         let mut bytes = 0;

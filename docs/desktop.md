@@ -2,6 +2,18 @@
 
 Run `gent desktop` from your graphical session to open the full Desktop window. You can also right-click the Gent menu-bar or tray icon and choose **Open Gent Desktop**. On macOS, Control-click opens the same menu. On Linux, you can also use the **Gent Desktop** application launcher. Opening or reopening the window selects **Dashboard**. Raising an already visible window preserves the selected tab. First-run setup opens **Nodes**.
 
+## Control Center
+
+The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys. The two panel buttons in the header open and close the sidebars. On smaller windows they slide over the current view. Press **Escape** to dismiss an overlay.
+
+- **Inbox** shows messages in chronological order. Select a message to reply, or choose **Thread** to see the conversation alongside it. The right panel normally shows the selected publisher’s dashboard and recent dashboard updates. Press **⌘K** on a Mac or **Ctrl+K** on Linux to search Inbox messages.
+- **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
+- **Dashboards** opens with the Inbox alongside it when there’s enough space. Use **All**, **Needs input** and **Unread** to filter recent items, then open a thread for the full conversation. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin boards in the sidebar for quick access. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
+
+Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. The dashboard badge tracks changed publications since the last visit in this window.
+
+Desktop follows system appearance by default. The sun or moon switches appearance. Return to **Settings → Appearance → System** to follow the device again. The appearance, pins and column preference are saved in this local profile. Each dashboard controls the colors inside its own document.
+
 ## Nodes
 
 On an enrolled machine, **Nodes** shows the cluster and local node names, daemon and sync status, queued records, known chats, notification connection, and retrying streams. **Start daemon**, **Stop daemon**, and **Restart** control the per-user service. A foreground daemon can be viewed here and is controlled by its process owner.

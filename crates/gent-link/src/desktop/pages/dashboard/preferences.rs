@@ -29,7 +29,7 @@ impl From<&Row> for Label {
 
 pub(super) type Hidden = BTreeMap<Uuid, Label>;
 
-pub(super) fn path(home: &Path, cfg: &Config) -> PathBuf {
+pub(in crate::desktop::pages) fn path(home: &Path, cfg: &Config) -> PathBuf {
     let scope = serde_json::json!([
         cfg.cluster.id,
         cfg.service

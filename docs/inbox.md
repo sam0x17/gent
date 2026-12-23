@@ -10,12 +10,27 @@ chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep
 the conversation going, even after removing the chat's last tag.
 
+## Read and reply in Desktop
+
+Select **Needs input**, **Unread**, a tag channel or an agent. Search matches
+message text and sender names within the selected view. **Earlier messages**
+loads the next page. A red dot marks an unread message. Selecting a message
+in the focused window marks it read. The default reply target alone does
+not mark anything read.
+
+Check the sender and quote above the composer before sending. Press **Enter**
+to send or **Shift+Enter** for a new line. **+** adds files to an ordinary
+reply, even if the chat didn't request a file. To fill a form, use its own
+file fields and **Send answers**. Drafts and pending file selections stay
+with their target message while switching views in this window. Quitting
+Desktop discards unsent drafts.
+
 ## Choose what reaches you
 
 Set a prompt on the chat to describe the decisions and milestones you want.
 A blank prompt uses the supplied instructions. Chats inherit their assigned
-tags and can add tags to a message using the tag descriptions. A tag filter
-finds entire threads. Editing one message's tags preserves the chat's routing.
+tags and can add tags to a message using the tag descriptions. Desktop channels show the messages carrying that tag. The paired client
+and CLI tag filter find whole threads. Editing one message's tags preserves the chat's routing.
 
 **Catch all questions** temporarily includes requests for input from every
 chat. It includes open questions Gent already knows about. Chats must

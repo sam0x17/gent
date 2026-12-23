@@ -305,6 +305,12 @@ window.gentDashboards = (() => {
     updateActions(card, widgets);
     const interactive = typeof row.board.html === "string";
     const source = interactive ? row.board.html : row.board.static_html ?? legacyDocument(row.board);
+    // A sidebar summary must never start a publisher's document. Keep
+    // polling revisions but defer new frames until the gallery is visible.
+    if (document.getElementById("dashboard")?.hidden) {
+      if (card.source!==source) removeDocument(card);
+      return;
+    }
     showDocument(card, source, interactive);
   }
 
@@ -424,6 +430,7 @@ window.gentDashboards = (() => {
         if (!card.frame) renderCard(card, card.row);
       }
     }
+    if (!tray && !single && !reply.unchanged) window.gentCenter?.boards(reply.rows,stale);
     if (restore && Array.isArray(reply.hidden)) setHidden(reply.hidden);
     if (!reply.refresh_agent && (Array.isArray(reply.rows) || reply.read_failed || reply.unchanged)) finishRead();
     schedulePoll();
@@ -448,6 +455,8 @@ window.gentDashboards = (() => {
     summary.hidden = retry.hidden = true;
     report("Loading dashboards…");
     list = el("div", null, "board-list");
+    list.setAttribute("role","group");
+    list.setAttribute("aria-label","Published dashboards");
     const bay = el("div", null, "board-bay");
     bay.append(list);
     if (tray) {
@@ -497,5 +506,14 @@ window.gentDashboards = (() => {
     schedulePoll();
   }
 
-  return Object.freeze({mount, visible, receive, refresh});
+  function find(agent) {
+    const card=cards.get(agent);
+    if (card) grid?.update(null,agent);
+    return card;
+  }
+  function update(agent) {
+    const card=cards.get(agent);
+    if (card?.update && !card.update.disabled) ownerRefresh(card);
+  }
+  return Object.freeze({mount, visible, receive, refresh, find, update});
 })();

@@ -218,6 +218,7 @@ pub(crate) async fn run(home: &Path, command: Option<Command>, request_id: &str)
                 text: text.unwrap_or_default(),
                 answers,
                 files,
+                attachments: vec![],
             }
         }
     };

@@ -1,8 +1,9 @@
 (() => {
   const {byId,el,notice,readNotice,request,send,button,setActions,completed,operationProgress,external,directory,closeDialog} = window.gentUI;
   const settings = window.gentSettings, dashboards = window.gentDashboards;
+  const center=window.gentCenter;
   const pages = [
-    ["dashboard","Dashboard"], ["inbox","Inbox"], ["triggers","Triggers"], ["status","Nodes"], ["chats","Chats"],
+    ["inbox","Inbox"], ["chats","Chats"], ["dashboard","Dashboard"], ["triggers","Triggers"], ["status","Nodes"],
     ["stats","Stats"], ["settings","Settings"], ["permissions","Permissions"], ["about","About"]
   ];
   const tabs = new Map(), reads = new Set(), reread = new Set();
@@ -19,12 +20,13 @@
   }
 
   for (const [i,[id,title]] of pages.entries()) {
-    const tab=button(title,() => select(id));
+    const tab=button(title,() => center.navigate(id));
+    center.decorate(id,tab,title);
     tab.id = "tab-"+id; tab.setAttribute("role","tab"); tab.setAttribute("aria-controls",id);
     const page=byId(id); page.setAttribute("role","tabpanel"); page.setAttribute("aria-labelledby",tab.id);
     page.tabIndex=0;
     tab.addEventListener("keydown",event => {
-      const targets={ArrowRight:(i+1)%pages.length,ArrowLeft:(i+pages.length-1)%pages.length,Home:0,End:pages.length-1};
+      const targets={ArrowDown:(i+1)%pages.length,ArrowUp:(i+pages.length-1)%pages.length,ArrowRight:(i+1)%pages.length,ArrowLeft:(i+pages.length-1)%pages.length,Home:0,End:pages.length-1};
       if (!(event.key in targets)) return;
       event.preventDefault();
       const [next]=pages[targets[event.key]]; select(next); tabs.get(next).focus();
@@ -38,10 +40,8 @@
       tab.setAttribute("aria-selected",String(selected)); tab.tabIndex=selected ? 0 : -1;
       byId(id).hidden=!selected;
     }
-    const tab=tabs.get(current), nav=byId("tabs").parentElement;
-    if (tab.offsetLeft < nav.scrollLeft || tab.offsetLeft+tab.offsetWidth > nav.scrollLeft+nav.clientWidth) {
-      tab.scrollIntoView({block:"nearest",inline:"nearest"});
-    }
+    center.display(current);
+    tabs.get(current).scrollIntoView({block:"nearest",inline:"nearest"});
   }
   function read(page, afterOperation = false) {
     if (reads.has(page)) {
@@ -87,6 +87,7 @@
     switch (current) {
       case "dashboard": if (live) dashboards?.refresh?.(); break;
       case "inbox": window.gentInbox.load(); break;
+      case "chats": read("chats"); if (center.chat()) window.gentInbox.load(); break;
       case "status": service(); read("cluster"); read("node_suspension_status"); break;
       case "triggers": window.gentTriggers.load(); break;
       case "settings": settings.load(); break;
@@ -112,7 +113,7 @@
   function select(id) {
     if (id==="settings") request("machine_choice");
     if (!tabs.has(id) || current===id) return;
-    current=id; displayTabs(); dashboards?.visible(visible && current==="dashboard"); load();
+    current=id; displayTabs(); dashboards?.visible(visible); load(id==="dashboard");
   }
   function present(message) {
     const wasVisible=visible, old=current;
@@ -123,7 +124,7 @@
     if (!visible && lastStatusRead === null) service();
     if (wasVisible===visible && old===current) return;
     if (!visible) closeDialog();
-    displayTabs(); dashboards?.visible(visible && current==="dashboard"); load();
+    displayTabs(); dashboards?.visible(visible); load();
     if (visible && current!=="status") service();
   }
   function snapshot(m) {
@@ -131,9 +132,9 @@
     const action=queuedAction; queuedAction=null;
     notice("status-error",m.error,!!m.error);
     if ("state" in m || m.error) {
-      lastStatus=m;
+      lastStatus=m; center.status(m);
       if (typeof m.enrolled==="boolean" && enrolled!==m.enrolled) {
-        enrolled=m.enrolled; settings.enrollment(enrolled); byId("account-card").open=!enrolled;
+        enrolled=m.enrolled; if (enrolled) read("center"); settings.enrollment(enrolled); byId("account-card").open=!enrolled;
       }
       byId("health").hidden=!enrolled; byId("node-directory").hidden=!enrolled;
       byId("status-title").textContent=enrolled===false ? "Set up this node" : "Nodes";
@@ -240,6 +241,7 @@
     reads.delete(m.page);
     switch (m.page) {
       case "dashboard": dashboards?.receive(m); break;
+      case "center": center.preferences(m); break;
       case "inbox": window.gentInbox.receive(m); break;
       case "cluster":
         byId("account-title").textContent=m.title==="Set up this node" ? "Account and setup" : m.title || "Account";
@@ -254,7 +256,7 @@
           if (inventory) showNodes(inventory);
         }
         break;
-      case "chats": chats(m); break;
+      case "chats": chats(m); center.directory(m.rows || []); break;
       case "triggers": window.gentTriggers.receive(m); break;
       case "settings": settings.receive(m); break;
       case "release_channel": settings.receiveChannel(m); break;
@@ -267,6 +269,7 @@
   window.gentUI.addRefreshIcon(byId("refresh"));
   byId("refresh").onclick=() => load(true);
   window.gentUI.setupDashboardFullscreen(() => select("dashboard"));
+  center.setup(select);
   displayTabs();
   dashboards?.mount(byId("dashboard-content"));
   window.addEventListener("gent-message",receive);

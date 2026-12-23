@@ -1,0 +1,100 @@
+#inbox.activity {display:flex;flex-direction:column;overflow:hidden;padding:0;scrollbar-gutter:auto}
+.activity .error:not(:empty) {margin:6px 16px}
+.activity .error:empty {display:none}
+.avatar {
+  --tone:var(--accent);flex:none;width:29px;height:29px;display:inline-grid;place-items:center;
+  background:color-mix(in srgb,var(--tone) 16%,var(--bg));color:var(--tone);
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--tone) 19%,transparent);
+  border-radius:50%;font-size:11px;font-weight:640;
+}
+.avatar[data-tone="1"] {--tone:var(--cyan)}
+.avatar[data-tone="2"] {--tone:var(--amber)}
+.avatar[data-tone="3"] {--tone:var(--orange)}
+.avatar[data-tone="4"] {--tone:var(--rose)}
+.avatar.own {background:var(--text);color:var(--bg)}
+.avatar svg {width:50%;height:50%}
+.feed {overflow:auto;flex:1;min-height:0;padding:6px 0;scrollbar-width:thin}
+.feed-empty {display:grid;justify-items:center;gap:10px;padding:20vh 22px 12px;text-align:center}
+.feed-empty>svg,.feed-empty p {color:var(--muted)}
+.earlier {display:block;margin:10px auto;font-size:12px}
+.post {display:flex;align-items:flex-start;gap:14px;padding:10px clamp(14px,2vw,32px) 7px;position:relative}
+.post:hover {background:color-mix(in srgb,var(--surface) 52%,var(--bg))}
+.post[data-active=true] {background:linear-gradient(98deg,var(--wash),color-mix(in srgb,var(--bg) 65%,var(--wash)));box-shadow:inset 2px 0 var(--blue)}
+.post[data-active=true] .post-head strong {color:var(--accent)}
+.post>.avatar {width:39px;height:39px}
+.post:has(.quote)>.avatar {margin-top:22px}
+.post-content {flex:1;min-width:0}
+.post-head {display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;line-height:1.35;overflow-wrap:anywhere}
+.post-head strong {font-size:14.5px;letter-spacing:-.016em;font-weight:630}
+.post-head small,.post-head time {font-size:11.5px;color:var(--muted);font-weight:430}
+.post-head time {white-space:nowrap}
+.post-head .attention,.attention {color:var(--negative);background:color-mix(in srgb,var(--red) 16%,transparent);padding:3px 6px;border-radius:6px;font-size:11px;font-weight:560}
+.red-dot {display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dot);flex:none}
+#inbox .post-text,#inbox .post-tools button,#inbox .quote {
+  display:block;background:none;border:0;text-align:left;min-height:0;padding:0;
+  white-space:pre-wrap;overflow-wrap:anywhere;color:var(--chat);font-size:15px;
+  font-weight:420;line-height:1.5;width:100%;margin-top:3px;
+}
+#inbox .quote {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:var(--muted);margin:0 0 4px}
+#inbox .quote svg {margin-right:6px}
+.post-tools {display:flex;gap:14px;flex-wrap:wrap;margin-top:3px}
+#inbox .post-tools button {display:flex;align-items:center;width:auto;gap:5px;color:var(--muted);font-weight:500;font-size:12px}
+#inbox .post-tools button:hover,#inbox .quote:hover {color:var(--accent)}
+@media(hover:hover) {
+  .post:not(:hover,:focus-within,[data-active=true]) .post-tools button:not(.board-link,.has-replies) {opacity:0}
+}
+.inline-choices {margin-top:10px}
+.inline-choices strong {font-size:14px;font-weight:600;margin-right:6px}
+#inbox .ib-choice,.inline-choices .ib-choice {
+  font-size:13px;background:var(--bg);color:var(--text);border:1px solid var(--edge);
+  border-radius:8px;min-height:30px;padding:3px 14px;min-width:64px;overflow-wrap:anywhere;
+}
+#inbox .ib-choice:hover:enabled {background:var(--tint);border-color:var(--blue)}
+#inbox .compose-area {flex:none;overflow:auto;max-height:52%;padding:10px clamp(10px,1.6vw,24px) 20px;margin:0}
+.compose-area:empty {display:none}
+.compose-box {background:linear-gradient(#ffffff03,transparent),var(--rail);border:1px solid color-mix(in srgb,var(--edge) 93%,var(--text));border-radius:15px}
+.compose-box:focus-within {border-color:color-mix(in srgb,var(--blue) 58%,var(--edge))}
+.reply-caption,.compose-bar,.attachment,.emoji {display:flex;align-items:center;gap:7px;padding:0 12px;min-width:0}
+.reply-caption {border-bottom:var(--line);font-size:12px;color:var(--muted)}
+.reply-caption strong {color:var(--text);flex-shrink:0;max-width:40%}
+.reply-caption>span:first-of-type {flex:none}
+.reply-caption .tool {margin-left:auto}
+.reply-excerpt {font-size:11px;opacity:.86}
+.compose-bar {padding-block:10px;gap:12px}
+#inbox .compose-bar textarea {background:none;border:0;border-radius:0;outline:none;resize:none;min-height:25px;padding:2px 0;font:inherit;line-height:1.5;flex:1}
+.compose-bar textarea::placeholder {color:var(--muted)}
+#inbox .compose-bar .tool:first-child {background:var(--quiet);color:var(--text);border-radius:50%;padding:5px;min-height:28px;width:28px}
+#inbox .send {
+  border:0;background:linear-gradient(#ffffff10,transparent),var(--text);color:var(--bg);
+  padding:5px;width:32px;height:32px;min-height:0;display:grid;place-items:center;border-radius:9px;
+  box-shadow:inset 0 0 0 1px #ffffff10,0 1px 3px #0001;
+}
+#inbox .send:disabled {opacity:1;background:var(--quiet);color:var(--muted)}
+#inbox .send:hover:enabled {filter:brightness(1.12)}
+.reply-form {background:var(--surface);border:var(--line);border-radius:12px;padding:12px;margin-bottom:8px}
+.attachment {font-size:12px;margin-top:6px;padding:4px 0;color:var(--muted)}
+.compose-box .attachment {margin:0 12px}
+.emoji {padding:5px;gap:3px;flex-wrap:wrap}
+.emoji button {font-size:18px;border:0;background:none;padding:4px}
+@media(max-width:800px) {
+  .post {gap:9px;padding-inline:10px}
+  .post>.avatar {width:31px;height:31px}
+  .post-head {gap:5px}
+  .compose-bar {padding:7px;gap:6px}
+  #inbox .post-text {font-size:14px}
+  #inbox.activity button {min-height:30px}
+  .reply-excerpt {display:none}
+}
+#inbox .inline-choices .ib-choice {flex:0 1 auto}
+.chat-heading {display:flex;align-items:center;gap:14px;padding:20px 26px;border-bottom:var(--line)}
+.chat-heading .avatar {width:48px;height:48px}
+.chat-heading h1 {font-size:23px;margin:0 0 4px}
+.chat-heading .muted {font-size:12px}
+.chat-heading button {margin-left:auto;flex:none;font-size:12px}
+@media(max-height:600px) {.chat-heading {display:none}}
+#inbox .post-text {-webkit-user-select:text;user-select:text}
+.quick-question {margin-top:16px;background:var(--rail);border:var(--line);border-radius:14px;padding:6px 8px}
+.quick-question .quick-row:has(.attention) {border:0;background:none;padding:6px;margin:0}
+.quick-question .quick-row p {display:block;overflow:visible}
+#dock .quick-question .ib-choice {background:var(--bg);flex:1;justify-content:center;color:var(--text);border:1px solid var(--edge)}
+#dock .quick-question .ib-choice:hover {border-color:var(--blue)}

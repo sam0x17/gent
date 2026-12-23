@@ -13,7 +13,7 @@ use uuid::Uuid;
 mod arrangement;
 mod grouping;
 pub(super) mod popout;
-mod preferences;
+pub(super) mod preferences;
 mod remote;
 #[cfg(test)]
 mod tests;

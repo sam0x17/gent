@@ -12,6 +12,7 @@ impl StoreSession<'_> {
             text,
             answers,
             files,
+            attachments,
         } = action
         else {
             unreachable!()
@@ -37,8 +38,25 @@ impl StoreSession<'_> {
             (answers.is_empty() && files.is_empty()) || (parent.question && !closed),
             "question already answered or withdrawn, refresh the thread"
         );
-        let (text, file_ids) =
-            forms::render(self, &sender, &parent.fields, &text, &answers, &files)?;
+        let (text, file_ids) = if attachments.is_empty() {
+            forms::render(self, &sender, &parent.fields, &text, &answers, &files)?
+        } else {
+            ensure!(
+                answers.is_empty() && files.is_empty() && attachments.len() <= 4,
+                "attach files to a free-text reply or complete the form separately"
+            );
+            let mut names = Vec::new();
+            for id in &attachments {
+                let grant = self.accessible_file(&sender, id)?;
+                names.push(grant.descriptor().name.clone());
+            }
+            let body = if text.trim().is_empty() {
+                format!("Attached {}", names.join(", "))
+            } else {
+                text
+            };
+            (body, attachments)
+        };
         let target = self.get_agent(&parent.chat)?;
         ensure!(
             !target.revoked && self.state.may_exchange_data(&target.node_id),

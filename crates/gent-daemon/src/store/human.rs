@@ -2,7 +2,7 @@
 //! Every write, including the Gent message that carries a human reply,
 //! commits in the enclosing daemon transaction.
 use super::*;
-use gent_protocol::inbox::{Action, DEFAULT_PROMPT, Enrollment, Field, Tag};
+use gent_protocol::inbox::{Action, Activity, DEFAULT_PROMPT, Enrollment, Field, Tag};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod forms;
@@ -582,7 +582,19 @@ impl StoreSession<'_> {
                 thread,
                 tag,
                 pending,
-            } => return self.human_list(after, thread, tag, pending),
+            } => {
+                return self.human_list(
+                    Activity {
+                        after,
+                        pending,
+                        ..Default::default()
+                    },
+                    thread,
+                    tag,
+                );
+            }
+            Action::Activity(query) => return self.human_list(query, None, None),
+            Action::Overview => return self.human_overview(),
             Action::Paths => {
                 let a = self.inbox_sender()?;
                 return self.file_paths(&a);

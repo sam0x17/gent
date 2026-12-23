@@ -38,6 +38,7 @@ window.gentInbox = (() => {
   error.setAttribute("role", "alert");
   const fail = (e) => {
     error.textContent = e.message || String(e);
+    if (!mobile && root.hidden) window.gentUI.notice("bridge-error", error.textContent, true);
     error.scrollIntoView({ block: "nearest" });
   };
   const button = (title, run, cls) => {
@@ -482,13 +483,18 @@ window.gentInbox = (() => {
         }
       }
       const request = { message_id: m.id, answers, files, text: mode === "choice" ? "" : d.text };
+      if (mode === "text" && d.extra?.length) {
+        request.attachments = [];
+        for (const item of d.extra) request.attachments.push(await upload(item));
+      }
       const signature = JSON.stringify(request);
       if (d.signature !== signature) {
         d.signature = signature;
         d.id = uuid();
       }
       await call("reply", { ...request, request_id: d.id });
-      drafts.delete(m.id);
+      if (mode !== "choice" || !(d.text || d.extra?.length)) drafts.delete(m.id);
+      desktop?.sent(m);
       if (banner?.dataset.messageId === m.id) dismiss();
       active = null;
       thread = m.thread;
@@ -506,7 +512,7 @@ window.gentInbox = (() => {
       box.append(button(typeof v === "boolean" ? (v ? "Yes" : "No") : v, () => sendChoice(v), "ib-choice"));
     }
   }
-  function composer(card, m) {
+  function composer(card, m, formOnly = false) {
     const d = draftFor(m.id),
       refreshers = [];
     const standalone =
@@ -525,8 +531,19 @@ window.gentInbox = (() => {
         card.append(box);
       }
       refreshers.forEach((fn) => fn());
-      card.append(button("Send answers", () => submit(m, "form"), "primary"));
+      card.append(
+        button(
+          "Send answers",
+          () => {
+            if (d.extra?.length)
+              throw Error("Remove the separate attachments first or send a free-text reply.");
+            return submit(m, "form");
+          },
+          "primary",
+        ),
+      );
     }
+    if (formOnly) return;
     const text = el("textarea");
     text.value = d.text;
     text.rows = 2;
@@ -542,18 +559,23 @@ window.gentInbox = (() => {
   }
   function tagsFor(m, card) {
     const chips = group(...m.tags.map((t) => el("span", t, "ib-tag")));
-    const edit = button("Edit tags", () => {
+    const editTags = () => {
       const [box, chosen] = tagChoices(m.tags);
       chips.replaceChildren(
         box,
         button("Save", async () => {
           await call("retag", { message_id: m.id, tags: chosen() });
+          desktop?.endTagEdit();
           await load();
         }),
-        button("Cancel", load),
+        button("Cancel", () => {
+          desktop?.endTagEdit();
+          return load();
+        }),
       );
-    });
-    chips.append(edit);
+    };
+    if (desktop) editTags();
+    else chips.append(button("Edit tags", editTags));
     card.append(chips);
   }
   const status = (m) =>
@@ -578,8 +600,9 @@ window.gentInbox = (() => {
       time = el(
         "time",
         date.toLocaleString(undefined, {
-          month: "short",
-          day: "numeric",
+          ...(!mobile && date.toDateString() === new Date().toDateString()
+            ? {}
+            : { month: "short", day: "numeric" }),
           hour: "numeric",
           minute: "2-digit",
         }),
@@ -609,11 +632,11 @@ window.gentInbox = (() => {
     } else card.append(button(m.needs_input ? "Answer" : "Reply", () => open(m)));
     return card;
   }
-  async function pageThrough(query, depth) {
+  async function pageThrough(query, depth, kind = "list") {
     let messages = [],
       next = null;
     for (let i = 0; i < depth; i++) {
-      const page = await call("list", { ...query, after: next });
+      const page = await call(kind, { ...query, after: next });
       messages = messages.concat(page.messages);
       next = page.next;
       if (!next) break;
@@ -625,8 +648,15 @@ window.gentInbox = (() => {
     thread = m.thread;
     active = m.id;
     view = "list";
+    if (desktop) {
+      desktop.target(m);
+      window.gentCenter.showPanel();
+    }
     await load();
-    root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
+    if (desktop) {
+      desktop.reveal();
+      await desktop.mark(m);
+    } else root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
   }
   function back() {
     active = null;
@@ -738,6 +768,7 @@ window.gentInbox = (() => {
       if (version !== generation) return;
       if (config && config.inbox !== next.inbox) {
         drafts.clear();
+        desktop?.reset();
         active = thread = selectedChat = null;
         filter = "";
         queue.length = 0;
@@ -752,6 +783,11 @@ window.gentInbox = (() => {
             "error",
           ),
         );
+      if (desktop && view === "list") {
+        await desktop.load(config, () => version === generation);
+        return;
+      }
+      root.classList.remove("activity");
       if (view === "settings") await settings(panel, version);
       else await messages(panel, version);
       if (version !== generation) return;
@@ -916,6 +952,7 @@ window.gentInbox = (() => {
     polling = true;
     try {
       const info = await call("revision");
+      if (desktop && desktopVisible) void desktop.sync(info);
       if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
       else await changes(info);
       if (view === "list" && !root.hidden && config?.revision !== info.revision && !sending) await load();
@@ -951,6 +988,34 @@ window.gentInbox = (() => {
     setInterval(poll, 2500);
     window.addEventListener("focus", poll);
   }
+  const desktop = mobile
+    ? null
+    : window.gentActivity({
+        root,
+        error,
+        call,
+        send,
+        submit,
+        group,
+        button,
+        when,
+        status,
+        pageThrough,
+        pageThroughActivity: (query, n) => pageThrough(query, n, "activity"),
+        draftFor,
+        uuid,
+        fail,
+        quick,
+        composer,
+        tagsFor,
+        focused,
+        reload: () => {
+          view = "list";
+          return load();
+        },
+        configure: (chat) => configure(chat),
+        busy: () => sending,
+      });
   if (mobile) {
     token = sessionStorage.getItem("gent-inbox");
     if (token) start();
@@ -964,11 +1029,13 @@ window.gentInbox = (() => {
   }
   return {
     load,
+    desktop,
     receive,
     configure,
     visibility: (visible, select) => {
       desktopVisible = visible;
       selectTab = select;
+      if (visible && desktop) poll();
     },
   };
 })();

@@ -433,7 +433,11 @@ impl Store {
                 ..
             } if matches!(
                 **action,
-                inbox::Action::Revision | inbox::Action::Settings | inbox::Action::List { .. }
+                inbox::Action::Revision
+                    | inbox::Action::Settings
+                    | inbox::Action::List { .. }
+                    | inbox::Action::Overview
+                    | inbox::Action::Activity(_)
             ) =>
             {
                 !projection_pending

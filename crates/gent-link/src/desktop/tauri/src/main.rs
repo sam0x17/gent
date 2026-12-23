@@ -266,9 +266,25 @@ fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
             .inner_size(820., 600.)
             .min_inner_size(320., 240.)
     } else {
+        // Leave room for the desktop panels and window decorations on a
+        // small display. Wider displays can show both sidebars immediately.
+        let (width, height) = app
+            .primary_monitor()
+            .ok()
+            .flatten()
+            .map_or((960., 720.), |screen| {
+                let size = screen
+                    .work_area()
+                    .size
+                    .to_logical::<f64>(screen.scale_factor());
+                (
+                    (size.width - 80.).clamp(460., 1440.),
+                    (size.height - 96.).clamp(360., 920.),
+                )
+            });
         builder
             .title("Gent Desktop")
-            .inner_size(960.0, 720.0)
+            .inner_size(width, height)
             .min_inner_size(460.0, 360.0)
     };
     let window = builder.build()?;

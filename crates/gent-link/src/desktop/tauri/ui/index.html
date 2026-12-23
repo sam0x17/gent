@@ -4,14 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="darkreader-lock">
   <title>Gent Desktop</title>
   <link rel="icon" href="inkling.svg">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="directory.css">
   <link rel="stylesheet" href="dashboard.css">
   <link rel="stylesheet" href="inbox.css">
-  <script defer src="inbox.js"></script>
   <script defer src="ui.js"></script>
+  <link rel="stylesheet" href="center.css">
+  <link rel="stylesheet" href="activity.css">
+  <script defer src="icons.js"></script>
+  <script defer src="compact.js"></script>
+  <script defer src="activity.js"></script>
+  <script defer src="inbox.js"></script>
+  <script defer src="center.js"></script>
   <script defer src="controls.js"></script>
   <script defer src="settings.js"></script>
   <script defer src="dashboard_order.js"></script>
@@ -20,20 +27,29 @@
   <script defer src="triggers.js"></script>
   <script defer src="app.js"></script>
 </head>
-<body>
+<body class="desktop">
+  <nav aria-label="Desktop pages" id="rail">
+    <div id="tabs" role="tablist" aria-orientation="vertical" aria-label="Desktop"></div>
+  </nav>
+  <aside id="sidebar">
+    <div class="brand"><img src="inkling.svg" alt="" width="24" height="24">Gent <span id="brand-page"></span></div>
+    <div id="side-list"></div>
+    <button id="cluster-status" type="button">Nodes</button>
+  </aside>
   <header class="toolbar">
-    <div class="brand"><img src="inkling.svg" alt="" width="30" height="30">Gent</div>
-    <nav aria-label="Desktop pages"><div id="tabs" role="tablist" aria-label="Desktop"></div></nav>
+    <span id="breadcrumb"></span>
+    <label id="search-box" hidden><input type="search" maxlength="240" id="activity-search" aria-label="Search Inbox" placeholder="Search"></label>
     <button type="button" id="refresh" aria-label="Refresh current page" title="Refresh current page"></button>
     <button type="button" id="dashboard-fullscreen" aria-pressed="false" aria-label="Enter dashboard fullscreen" hidden></button>
   </header>
+  <div id="work">
   <p id="bridge-error" role="alert" hidden></p>
   <section id="nodes-operation" aria-label="Node operation" tabindex="0" hidden>
     <progress id="nodes-progress" aria-labelledby="nodes-operation-status" hidden></progress>
     <p id="nodes-operation-status" class="lines" role="status"></p>
   </section>
   <main>
-    <section id="dashboard" class="page dashboard-page" hidden><div id="dashboard-content"></div></section>
+    <section id="dashboard" class="page dashboard-page" hidden><div id="board-heading"><h1>Dashboards</h1><div class="actions"></div></div><div id="dashboard-content"></div></section>
     <section id="inbox" class="page" hidden></section>
     <section id="triggers" class="page" hidden>
       <header class="page-head"><h1>Triggers</h1><button id="trigger-add" type="button" disabled>Create trigger</button></header>
@@ -91,6 +107,9 @@
     </section>
     <section id="settings" class="page" hidden><header class="page-head"><h1>Settings</h1></header>
       <p id="settings-setup" class="notice" hidden>Set up this node on the Nodes tab to change its settings.</p>
+      <div class="card preference"><label for="appearance">Appearance</label><select id="appearance">
+        <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+      </select></div>
       <div id="preferences"></div>
       <section id="editor" class="card" hidden><h2><label for="config-text">Full configuration</label></h2>
         <p class="muted">Save locally writes config.toml. Publishing also submits node and cluster names and policy to the cluster.</p>
@@ -115,6 +134,8 @@
       <section class="card" id="release" hidden><h2 id="release-heading"></h2><p class="lines" id="release-notes"></p></section>
     </section>
   </main>
+  </div>
+  <aside id="dock" aria-label="Control Center" hidden></aside>
   <dialog id="dialog" aria-labelledby="dialog-title"><form id="dialog-form"><h2 id="dialog-title"></h2><div id="dialog-body"></div><div id="dialog-buttons" class="actions"></div></form></dialog>
 </body>
 </html>

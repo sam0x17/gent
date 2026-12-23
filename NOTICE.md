@@ -12,4 +12,6 @@ You may reproduce the original artwork with an unmodified Gent client and show i
 
 Keep upstream copyright notices, license texts and attribution with any third-party material you redistribute. The public Noise test vector includes the Cacophony dedication and the MIT license for Snow in its [accompanying notice](crates/gent-crypto/src/authority/invitation/channel/nkpsk0-cacophony.NOTICE).
 
+Gent Desktop embeds the Inter font and Lucide icons. Their [license notices](crates/gent-link/src/desktop/tauri/ui/licenses.txt) ship with the presenter.
+
 Cargo.lock identifies the versions used by the Rust workspace. Each dependency supplies its own license or license files in its source package. Binary distributors must include the notices and other materials required by the components in their build.

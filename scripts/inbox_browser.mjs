@@ -90,6 +90,113 @@ async function paired() {
   await page.close();
 }
 
+// Exercise the packaged main window against the same disposable daemon
+// as the paired phone. Only the Tauri IPC transport and board source are stubbed.
+async function desktop() {
+  const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
+  const base = "http://127.0.0.1:" + process.argv[2];
+  const key = fs.readFileSync(process.argv[3], "utf8").trim();
+  const page = await browser.newPage({ viewport: { width: 1440, height: 916 }, colorScheme: "dark" });
+  const errors = [];
+  page.setDefaultTimeout(5000);
+  page.on("pageerror", (e) => errors.push(e.message));
+  await page.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/api") return route.continue();
+    const file = path.join(ui, url.pathname === "/" ? "index.html" : url.pathname.slice(1));
+    return fs.existsSync(file) ? route.fulfill({ path: file }) : route.abort();
+  });
+  await page.addInitScript(
+    ({ key }) => {
+      const emit = (detail) => dispatchEvent(new CustomEvent("gent-message", { detail }));
+      const action = async (request) => {
+        const reply = await fetch("/api", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+          body: JSON.stringify(request),
+        });
+        return reply.json();
+      };
+      window.gent = {
+        ready: async () => emit({ show: true, visible: true, tab: "inbox" }),
+        board: async (html) => URL.createObjectURL(new Blob([html], { type: "text/html" })),
+        releaseBoard: async (url) => URL.revokeObjectURL(url),
+        send: async ({ op, ticket, request }) => {
+          if (op === "human") {
+            const value = request.desktop_cursor ? { result: { previous: 100000 } } : await action(request);
+            emit({ page: "inbox", ticket, ...value });
+          }
+          if (op === "dashboard" || op === "chats") {
+            const { result: chats } = await action("directory");
+            if (op === "chats")
+              return emit({ page: "chats", rows: chats.map((m) => ({ ...m, state: "Registered" })) });
+            const agent = chats.find((m) => m.name === "Builder").id;
+            const html =
+              '<!doctype html><!--gent-compact:{"label":"<b>Tests</b>","value":"12/12","series":[0,5,12]}--><p>Board</p>';
+            emit({
+              page: "dashboard",
+              rows: [
+                {
+                  agent,
+                  chat: "Builder",
+                  revision: 1,
+                  updated_at: 1788600000,
+                  board: { html, title: "Build results" },
+                },
+              ],
+            });
+          }
+        },
+      };
+    },
+    { key },
+  );
+  await page.goto(base);
+  await page.locator(".feed .post").first().waitFor();
+  const search = page.locator("#activity-search");
+  await search.fill("skipping");
+  await page.locator(".feed .post").last().filter({ hasText: "Skipping tests." }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll(".feed .post").length === 1);
+  const text = page.locator(".post-text");
+  await text.click();
+  const input = page.locator(".compose-bar textarea");
+  await input.fill("Keep this draft");
+  await page.locator(".post-tools").getByRole("button", { name: "Thread", exact: true }).click();
+  await page.locator("#dock .thread-item").first().waitFor();
+  await page.getByRole("button", { name: "Close thread" }).click();
+  await page.locator("#dock .compact-board").waitFor();
+  assert.equal(await page.locator(".compact-board b").count(), 0);
+  assert.equal(await page.locator(".compact-board svg[role=img]").count(), 1);
+  await page.getByRole("button", { name: "Open dashboard", exact: true }).click();
+  await page.getByText("Compact view", { exact: true }).click();
+  await page.locator("#compact-wall .compact-board").waitFor();
+  await page.getByText("Full view", { exact: true }).click();
+  await page.locator("#tab-inbox").click();
+  await page.waitForFunction(
+    () => document.querySelector(".compose-bar textarea")?.value === "Keep this draft",
+  );
+  await input.fill("   ");
+  assert.equal(await page.locator(".send").isDisabled(), true);
+  await page
+    .locator(".compose-bar input[type=file]")
+    .setInputFiles({ name: "extra.txt", mimeType: "text/plain", buffer: Buffer.from("report") });
+  await page.locator(".send").click();
+  await search.fill("");
+  await page.getByText("Attached extra.txt", { exact: true }).first().waitFor();
+  await page.locator("#tab-chats").click();
+  await page.locator("#side-list button").filter({ hasText: "Builder" }).click();
+  await page.locator(".feed .post").first().waitFor();
+  await page.getByRole("button", { name: "Control Center", exact: true }).click();
+  await page.locator("#dock .quick-row").first().waitFor();
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
+  await page.setViewportSize({ width: 460, height: 440 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  assert.deepEqual(errors, []);
+  await page.close();
+  console.log("Control Center filters, drafts, thread, dashboard, attachment, chat and theme passed");
+}
+
 async function alerts() {
   const base = "http://127.0.0.1:12867/";
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
@@ -119,6 +226,7 @@ async function alerts() {
       const m = {
         id,
         thread: id,
+        chat: "builder",
         at: 1788600000,
         seq: ++revision,
         read: false,
@@ -144,7 +252,8 @@ async function alerts() {
       const a = req.action;
       if (!a) return {};
       if (["revision", "settings"].includes(a.kind)) return settings();
-      if (a.kind === "list")
+      if (a.kind === "overview") return { inbox: "test", pending: pending.length };
+      if (a.kind === "list" || a.kind === "activity")
         return { messages: pending.filter((m) => !a.thread || a.thread === m.thread), next: null };
       const item = pending.find((m) => m.id === a.message_id);
       if (a.kind === "read") item.read = true;
@@ -236,6 +345,7 @@ async function alerts() {
 
 try {
   await paired();
+  await desktop();
   await alerts();
 } finally {
   await browser.close();

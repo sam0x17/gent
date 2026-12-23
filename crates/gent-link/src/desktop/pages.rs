@@ -1,4 +1,5 @@
 //! Requests from the two native frontends travel only on the supervisor's private pipes.
+mod center;
 mod dashboard;
 
 use super::login;
@@ -23,6 +24,7 @@ enum PageRequest {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Cluster,
+    Center { edit: Option<center::Edit> },
     Permissions,
     Chats,
     Settings,
@@ -238,6 +240,7 @@ impl Pages {
     async fn other(&mut self, home: &Path, request: Request) -> Value {
         let page = match request {
             Request::Cluster => "cluster",
+            Request::Center { .. } => "center",
             Request::Permissions => "permissions",
             Request::Chats => "chats",
             _ => "settings",
@@ -254,6 +257,7 @@ impl Pages {
     async fn handle(&mut self, home: &Path, request: Request) -> Result<Value> {
         match request {
             Request::Cluster => super::admin::cluster(home),
+            Request::Center { edit } => center::preferences(home, edit),
             Request::Permissions => super::admin::permissions(home).await,
             Request::Chats => {
                 let nodes = owner(home, OwnerOp::Nodes).await?;

@@ -103,6 +103,41 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
     assert_eq!(items[0]["notify"], false);
     assert_eq!(items[1]["needs_input"], true);
     assert_eq!(items[1]["notify"], true);
+    let summary = owner(&mut p, 0, Action::Overview)?;
+    assert_eq!(summary["pending"], 1);
+    assert_eq!(summary["unread"], 2);
+    assert_eq!(summary["tags"]["Work"], 2);
+    let mut query = gent_protocol::inbox::Activity {
+        chat: Some(p.agents[1].clone()),
+        pending: true,
+        unread: true,
+        search: "PROCEED?".into(),
+        tag: Some("Work".into()),
+        ..Default::default()
+    };
+    let page = owner(&mut p, 0, Action::Activity(query.clone()))?;
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(page["messages"][0]["id"], message_id);
+    owner(
+        &mut p,
+        0,
+        Action::Read {
+            message_id: message_id.clone(),
+        },
+    )?;
+    let summary = owner(&mut p, 0, Action::Overview)?;
+    assert_eq!(summary["pending"], 1);
+    assert_eq!(summary["unread"], 1);
+    assert_eq!(
+        owner(&mut p, 0, Action::Activity(query.clone()))?["messages"],
+        json!([])
+    );
+    query.unread = false;
+    query.chat = Some(p.agents[0].clone());
+    assert_eq!(
+        owner(&mut p, 0, Action::Activity(query))?["messages"],
+        json!([])
+    );
     enroll(&mut p, 1, &[])?;
     p.pump();
     p.reopen(1);
@@ -113,6 +148,7 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
         text: String::new(),
         answers: BTreeMap::from([("go".to_owned(), json!(false))]),
         files: BTreeMap::new(),
+        attachments: vec![],
     };
     let receipt = owner(&mut p, 0, reply.clone())?;
     assert_eq!(owner(&mut p, 0, reply.clone())?["duplicate"], true);
@@ -250,6 +286,7 @@ async fn human_late_follow_up_keeps_thread_and_an_ordinary_reply_returns_once() 
         text: "Tell me more".into(),
         answers: Default::default(),
         files: Default::default(),
+        attachments: vec![],
     };
     let first = owner(&mut p, 0, answer.clone())?;
     p.reopen(0);
@@ -294,6 +331,7 @@ async fn human_late_follow_up_keeps_thread_and_an_ordinary_reply_returns_once() 
         text: "Any news?".into(),
         answers: Default::default(),
         files: Default::default(),
+        attachments: vec![],
     };
     let sent = owner(&mut p, 0, late)?;
     assert_eq!(sent["thread"], id);
@@ -329,6 +367,7 @@ async fn human_concurrent_marker_and_offline_reply_converge_after_restart() -> R
         text: "Continue".into(),
         answers: BTreeMap::new(),
         files: BTreeMap::new(),
+        attachments: vec![],
     };
     owner(&mut p, 0, reply.clone())?;
     assert_eq!(list(&mut p, 0)?[0]["delivery"], "pending");

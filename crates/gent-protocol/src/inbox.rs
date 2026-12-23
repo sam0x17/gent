@@ -78,10 +78,25 @@ pub struct Enrollment {
     pub prompt: String,
 }
 
+/// Desktop activity filters apply before pagination. The existing thread
+/// and tag list remains available to paired clients and the CLI.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Activity {
+    pub after: Option<i64>,
+    pub chat: Option<String>,
+    pub tag: Option<String>,
+    pub pending: bool,
+    pub unread: bool,
+    pub search: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
     Settings,
+    Overview,
+    Activity(Activity),
     Chat {
         chat: String,
         enrollment: Enrollment,
@@ -123,6 +138,9 @@ pub enum Action {
         answers: BTreeMap<String, Value>,
         #[serde(default)]
         files: BTreeMap<String, Vec<String>>,
+        // Omit absent attachments so a pre-upgrade retry has the same fingerprint.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attachments: Vec<String>,
     },
 }
 

@@ -26,9 +26,13 @@ window.gent = {
     if (message.op === "dashboard") { setTimeout(reply, 0); return; }
     if (message === "refresh") return;
     // The main window also watches Inbox while the gallery is visible.
-    // Answer only the revision read. A mutation must still fail this test.
+    // Answer only the read-only Inbox queries. A mutation must still fail this test.
     if (message.op === "human" && message.request?.action?.kind === "revision") {
       emit({page:"inbox", ticket:message.ticket, result:{revision:0, inbox:"grid-test"}});
+      return;
+    }
+    if (message.op === "human" && ["overview","activity"].includes(message.request?.action?.kind)) {
+      emit({page:"inbox", ticket:message.ticket, result:{inbox:"grid-test",messages:[],pending:0,unread:0}});
       return;
     }
     if (message.op === "human" && message.request?.desktop_cursor?.inbox === "grid-test"

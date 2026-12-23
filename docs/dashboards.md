@@ -22,6 +22,28 @@ Use your own import's ID. Alternatively, supply the HTML string in the `html` fi
 
 Upgraded nodes synchronize the document through Gent's encrypted durable queue, including mailbox-only connections. After delivery, the viewer can read the dashboard while the publisher is offline. A returning or newly enrolled peer receives the current revision. Deleting a board retains its revision and removes its document. A hosted chat's checkpoint includes its document for restore on a compatible carrier. Peers using dashboard protocol 9–11 receive the title and native fallback. A receiver that already negotiated protocol 12 needs compatible software to drain a queued HTML publication.
 
+### Compact summaries
+
+A publisher can include one optional JSON summary in the same document as
+the full board. Put it in a comment immediately after the doctype.
+
+```html
+<!--gent-compact:{"label":"Completed","value":"42 / 50","series":[7,13,26,42],"facts":[["Remaining","8"],["Errors","0"]]}-->
+```
+
+Use nonempty strings for `label` and `value`. The optional `series` holds up
+to 120 finite numbers in time order, with at least two points for a plot.
+Keep magnitudes at or below 1e100. Optional `facts` holds up to four pairs
+of strings. Keep each string within 96 UTF-16 code units, the comment within
+4,096 characters and the whole publication within 65,536 UTF-8 bytes.
+Avoid double hyphens inside the comment.
+
+Gent draws the summary in the Inbox sidebar and the compact gallery. It
+uses the current visible revision for the publishing chat, including its
+update time. A missing or invalid summary falls back to the title, publisher,
+age and **Open dashboard**. Hiding a dashboard also removes its summary.
+No additional publication, network request or script is needed.
+
 ### Styling a new board
 
 Start with a light gray page and white cards. In dark mode, use `#303030` for the page and `#3a3a3a` for cards. Use color for a status label, a graph series or a button. Give statuses a text label and charts a value or legend. Keep the author's palette when updating an existing board.
