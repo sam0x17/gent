@@ -254,6 +254,7 @@ def restart_desktop(cli, home, env, sizes):
         process = subprocess.Popen([*cli, "desktop"], env=env)
         cleanup.callback(stop, process)
         wait_for(process, lambda: find(pyatspi.ROLE_HEADING, heading, exact=True), "restarted Desktop shows board")
+        check_panels(process, home, restarted=True)
         menu = tray.menu("Daemon running", lambda check, msg: wait_for(process, check, msg))
         check_restarted_tray(process, tray, heading, sizes)
         menu("Quit Gent Desktop")
@@ -344,6 +345,24 @@ def exercise_inbox(process, cli, env, publisher, agent):
     print("PASS Gent Inbox WebKit question and one-tap No", flush=True)
 
 
+def check_panels(process, home, *, restarted=False):
+    """Check the two WebKit separators against the supervisor's saved widths."""
+    def saved():
+        file = next(home.glob("*.center.widths.json"), None)
+        return json.loads(file.read_text()) if file else {}
+
+    for panel, label, key in [("sidebar", "Sidebar width", "Right"), ("dock", "Right panel width", "Left")]:
+        handle = wait_for(process, lambda: find(None, label, exact=True), label)
+        if restarted:
+            expected = saved()[panel]
+            wait_for(process, lambda: handle.queryValue().currentValue == expected, label + " restored")
+            continue
+        expected = handle.queryValue().currentValue + 10
+        assert handle.queryComponent().grabFocus()
+        subprocess.run(["xdotool", "key", key], check=True)
+        wait_for(process, lambda: saved().get(panel) == expected, label + " saved")
+
+
 def exercise(cli, home, env, publisher, agent, nodes, tray):
     process = subprocess.Popen([*cli, "desktop"], env=env)
     try:
@@ -356,6 +375,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
         exercise_chats(process, cli, env, home, agent)
         exercise_inbox(process, cli, env, publisher, agent)
+        check_panels(process, home)
         settings = wait_for(process, lambda: find(pyatspi.ROLE_PAGE_TAB, "Settings"), "WebKit Settings tab")
         assert settings.queryAction().doAction(0)
         option = "Continue ordinary chats after provider errors"

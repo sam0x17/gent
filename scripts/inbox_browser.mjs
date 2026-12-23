@@ -92,6 +92,82 @@ async function paired() {
 
 // Exercise the packaged main window against the same disposable daemon
 // as the paired phone. Only the Tauri IPC transport and board source are stubbed.
+async function resizePanels(page) {
+  const left = page.getByRole("separator", { name: "Sidebar width" });
+  const right = page.getByRole("separator", { name: "Right panel width" });
+  const width = async (selector) => page.locator(selector).evaluate((node) => node.offsetWidth);
+  const start = async (divider, dx) => {
+    const box = await divider.boundingBox();
+    const x = box.x + box.width / 2, y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + dx, y, { steps: 6 });
+  };
+  const side = await width("#sidebar"), dock = await width("#dock");
+  await start(left, 68);
+  assert.equal(await width("#sidebar"), side + 68);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem("widths")), null);
+  await page.mouse.up();
+  await start(right, -124);
+  await page.mouse.up();
+  assert.equal(await width("#dock"), dock + 124);
+  await page.evaluate(() => window.gentCenter.preferences({
+    appearance: "system", stack: false, pins: [], widths: { sidebar: 210, dock: 320 },
+  }));
+  assert.equal(await width("#sidebar"), side + 68);
+  assert.equal(await width("#dock"), dock + 124);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({ path: path.join(process.env.INBOX_SCREENSHOTS, "resized.png") });
+  await start(left, -44);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  assert.equal(await width("#sidebar"), side + 68);
+  await right.press("Shift+ArrowRight");
+  await page.reload();
+  await page.locator(".feed .post").first().waitFor();
+  assert.equal(await width("#sidebar"), side + 68);
+  assert.equal(await width("#dock"), dock + 123);
+  await page.locator("#tab-dashboard").click();
+  assert.equal(await width("#dock"), dock + 123);
+  await start(right, -150);
+  await page.evaluate(() => window.gentCenter.paintDock());
+  assert.equal(await page.locator("body.resizing").count(), 1);
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  assert.equal(await width("#dock"), dock + 123);
+  await page.setViewportSize({ width: 1130, height: 800 });
+  await page.waitForFunction(() => document.querySelector("#work").offsetWidth >= 460);
+  await page.setViewportSize({ width: 990, height: 800 });
+  await right.waitFor({ state: "hidden" });
+  await left.waitFor();
+  await page.setViewportSize({ width: 600, height: 800 });
+  await left.waitFor({ state: "hidden" });
+  await page.setViewportSize({ width: 1440, height: 916 });
+  await right.waitFor();
+  assert.equal(await width("#dock"), dock + 123);
+  await page.evaluate(() => window.gent.setDashboardFullscreen(true));
+  assert.equal(await page.locator(".panel-divider:visible").count(), 0);
+  await page.evaluate(() => window.gent.setDashboardFullscreen(false));
+  await page.locator("#tab-inbox").click();
+  await left.dblclick();
+  assert.equal(await width("#sidebar"), side);
+  assert.equal(await width("#dock"), dock + 123);
+  await right.press("Enter");
+  assert.equal(await width("#dock"), dock);
+  await left.press("End");
+  await right.press("End");
+  assert.equal(await width("#work"), 460);
+  await left.press("Home");
+  await right.press("Home");
+  assert.equal(await width("#sidebar"), 176);
+  assert.equal(await width("#dock"), 268);
+  for (const id of ["#dock", "#sidebar"])
+    assert.equal(await page.locator(id).evaluate((node) => node.scrollWidth <= node.clientWidth), true, id);
+  await left.press("Enter");
+  await right.press("Enter");
+  console.log("Panel drag, cancel, keyboard, restore, compact layout, fullscreen and reset passed");
+}
+
 async function desktop() {
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
   const base = "http://127.0.0.1:" + process.argv[2];
@@ -118,10 +194,21 @@ async function desktop() {
         return reply.json();
       };
       window.gent = {
-        ready: async () => emit({ show: true, visible: true, tab: "inbox" }),
+        ready: async () => {
+          emit({ show: true, visible: true, tab: "inbox" });
+          emit({ page: "center", appearance: "system", pins: [], stack: false,
+            widths: JSON.parse(sessionStorage.getItem("widths") || "{}") });
+        },
+        setDashboardFullscreen: async (active) => emit({ dashboard_fullscreen: active }),
         board: async (html) => URL.createObjectURL(new Blob([html], { type: "text/html" })),
         releaseBoard: async (url) => URL.revokeObjectURL(url),
-        send: async ({ op, ticket, request }) => {
+        send: async ({ op, ticket, request, edit }) => {
+          if (op === "center" && edit?.kind === "resize") {
+            const widths = JSON.parse(sessionStorage.getItem("widths") || "{}");
+            widths[edit.panel] = edit.width;
+            sessionStorage.setItem("widths", JSON.stringify(widths));
+            return emit({ page: "center", resized: true });
+          }
           if (op === "human") {
             const value = request.desktop_cursor ? { result: { previous: 100000 } } : await action(request);
             emit({ page: "inbox", ticket, ...value });
@@ -164,6 +251,7 @@ async function desktop() {
   );
   await page.goto(base);
   await page.locator(".feed .post").first().waitFor();
+  await resizePanels(page);
   const search = page.locator("#activity-search");
   await search.fill("skipping");
   await page.locator(".feed .post").last().filter({ hasText: "Skipping tests." }).waitFor();

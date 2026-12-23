@@ -63,7 +63,7 @@
 #rail .badge {position:absolute;right:-2px;top:-3px;box-shadow:0 0 0 2px var(--rail);font-size:10px;min-width:16px;min-height:16px;padding:0 4px}
 #sidebar {grid-column:2;grid-row:1/-1;width:var(--side-size);display:flex;flex-direction:column}
 .brand {padding:0 16px;min-height:62px;border-bottom:var(--line);font-size:18px}
-.brand span {font-size:15px;letter-spacing:-.03em;margin-left:2px;font-weight:610}
+.brand span {font-size:15px;letter-spacing:-.03em;margin-left:2px;font-weight:610;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #side-list {padding:14px 10px;flex:1;overflow:auto;min-height:0;scrollbar-width:thin}
 #side-list h4 {margin:24px 0 9px 12px;font-size:10.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted)}
 #side-list h4:first-child {margin-top:8px}
@@ -83,6 +83,16 @@
   border:0;border-left:var(--line);overflow-wrap:anywhere;font-size:13px;
 }
 body[data-page=inbox] #dock {width:clamp(296px,23.5vw,362px)}
+.panel-divider {
+  position:relative;z-index:5;width:10px;cursor:col-resize;touch-action:none;
+  outline:none;user-select:none;-webkit-user-select:none;
+}
+#sidebar + .panel-divider {grid-area:1/2/-1/3;justify-self:end;margin-right:-5px}
+#dock + .panel-divider {grid-area:2/4/3/5;justify-self:start;margin-left:-5px}
+.panel-divider::after {content:"";position:absolute;inset:0 4px;background:transparent}
+.panel-divider:is(:hover,:focus-visible,.dragging)::after {background:var(--blue)}
+.resizing {cursor:col-resize;user-select:none;-webkit-user-select:none}
+.resizing iframe {pointer-events:none}
 #dock h2 {font-size:16px;flex:1}
 #dock h3 {font-size:14px;letter-spacing:-.018em;font-weight:620;margin:22px 0 8px}
 #dock h3:first-child {margin-top:3px}
@@ -130,7 +140,7 @@ body[data-page=inbox] #dock {width:clamp(296px,23.5vw,362px)}
 svg[role=img] polygon {fill:var(--blue);opacity:.11}
 svg[role=img] polyline {fill:none;stroke:var(--blue);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .desktop.dashboard-fullscreen {grid-template-rows:minmax(0,1fr) auto;grid-template-columns:100%}
-.desktop.dashboard-fullscreen :is(#rail,#sidebar,#dock,#board-heading) {display:none}
+.desktop.dashboard-fullscreen :is(#rail,#sidebar,#dock,#board-heading,.panel-divider) {display:none}
 .desktop.dashboard-fullscreen #work {grid-area:1/1}
 .desktop.dashboard-fullscreen .toolbar {grid-area:2/1;min-height:0;padding:0 8px 6px;gap:6px}
 @media(max-width:1129px) {

@@ -31,6 +31,7 @@ window.gentCenter = (() => {
     stale = false;
   let sidebar,
     panel,
+    panels,
     compactMode = false,
     stack = false;
   const pinned = new Set(),
@@ -77,6 +78,7 @@ window.gentCenter = (() => {
     const showDock = panel ?? (wide.matches && (current === "inbox" || current === "dashboard"));
     byId("sidebar").hidden = !showSide;
     dock.hidden = !showDock;
+    panels.layout();
     sideButton.setAttribute("aria-pressed", String(showSide));
     panelButton.setAttribute("aria-pressed", String(showDock));
     byId("search-box").hidden = !feed;
@@ -343,6 +345,7 @@ window.gentCenter = (() => {
   }
   function setup(select) {
     go = select;
+    panels = window.gentPanels(save, wide, narrow);
     toolbar.prepend(sideButton);
     panelButton.append(el("span", "Control Center"));
     toolbar.append(themeButton, panelButton);
@@ -411,6 +414,8 @@ window.gentCenter = (() => {
         window.gentUI.notice("bridge-error", m.error, true);
         return;
       }
+      if (m.resized) return;
+      if (m.widths) panels.restore(m.widths);
       appearance.value = m.appearance;
       theme();
       setStack(m.stack);
@@ -425,6 +430,7 @@ window.gentCenter = (() => {
     },
     overview(data) {
       if (scope && scope !== data.inbox) {
+        panels.restore();
         pinned.clear();
         changed.clear();
         seen.clear();
