@@ -164,7 +164,11 @@ window.gentActivity = (api) => {
   function navigation(side, totals) {
     const editor = api.editor();
     const filter = (name, key, value, n, glyph, who, tone) => {
-      const b = button("", () => channel(key ? { [key]: value } : {}), "side-option");
+      const create = () => button("", () => channel(key ? { [key]: value } : {}), "side-option");
+      const tag = key === "tag" || key === "chat";
+      const b = tag
+        ? window.gentMenu.trigger(JSON.stringify([settings.inbox, key, value, name, settings.tag_versions?.[name]]), create)
+        : create();
       b.setAttribute(
         "aria-current",
         String(
@@ -174,7 +178,7 @@ window.gentActivity = (api) => {
       );
       b.title = who ? [name, who.node, who.id].join(" · ") : name;
       if (tone) b.dataset.color = tone;
-      if (key === "tag" || key === "chat") bindTag(b, name, who?.id);
+      if (tag) bindTag(b, name, who?.id);
       b.append(who && !tone ? avatar(who.id) : icon(glyph), el("span", name), badge(n));
       side.append(b);
     };

@@ -298,6 +298,8 @@ async function dashboardViews(page) {
   assert.deepEqual(await titles(), ["East coast", "West coast"]);
   const other = page.locator("#grid-tabs").getByText("South only");
   await other.click({button:"right"});
+  await publish(6);
+  assert.equal(await page.getByRole("menuitem", {name:"Delete grid…"}).count(), 1);
   await page.getByRole("menuitem", {name:"Delete grid…"}).click();
   assert.equal(await page.evaluate(() => document.activeElement.innerText), "Cancel");
   await page.keyboard.press("Escape");
@@ -585,6 +587,9 @@ async function deleteTags(page) {
   await side("builder").click();
   await idle();
   await side("builder").click({button:"right"});
+  // Overview counts and incoming posts rebuild the sidebar during a click.
+  await page.evaluate(() => window.gentCenter.drawSide());
+  assert.equal(await menu.getByText("Delete chat tag…").count(), 1);
   await menu.getByText("Delete chat tag…").click();
   await dialog.getByText("Delete #builder?").waitFor();
   assert.match(await dialog.innerText(), /Builder/);

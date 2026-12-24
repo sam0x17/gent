@@ -92,15 +92,16 @@ window.gentViews = (() => {
     const currentFocus = tabs.contains(document.activeElement);
     const position = tabs.scrollLeft;
     tabs.replaceChildren(...entries.map(([id, title]) => {
-      const b = button("", () => {
+      const target = grids.find(g => g.id === id);
+      const create = () => button("", () => {
         if (id !== active || selected.size || input.value) window.gentHistory.record();
         select(id);
       });
+      const b = target ? window.gentMenu.trigger(target, create) : create();
       if (id) b.append(icon(id === "pinned" ? "pin" : "layout-grid", 14));
       b.append(el("span", title));
       b.title = title;
       b.setAttribute("aria-pressed", String(id === active));
-      const target = grids.find(g => g.id === id);
       if (target) window.gentMenu.bind(b, () => [
         {title: "Edit grid…", run: () => edit(target)},
         {title: "Delete grid…", destructive: true, run: () =>

@@ -3,6 +3,7 @@
 window.gentMenu = (() => {
   const { el, button } = window.gentUI;
   const bindings = new WeakMap();
+  const identities = new WeakMap();
   let menu, opener, point;
 
   function close(restore = false) {
@@ -194,6 +195,17 @@ window.gentMenu = (() => {
   });
 
   return {
+    // Keep the open menu attached across a synchronous redraw of the same
+    // control. If the target changed or vanished, the observer closes it.
+    trigger(identity, create) {
+      if (opener && identities.get(opener) === identity) {
+        opener.replaceChildren();
+        return opener;
+      }
+      const node = create();
+      identities.set(node, identity);
+      return node;
+    },
     bind(node, items, trigger = node) {
       bindings.set(node, { trigger, items });
     },
