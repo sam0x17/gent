@@ -215,26 +215,39 @@ def main():
     try:
         f.load()
         wait(lambda: f.js('return document.querySelectorAll("iframe").length===2'), "initial frames")
-        f.js("clip.scrollTop=76;bay().scrollTop=4")
         assert f.js('return card("A").querySelector(".board-toggle").getAttribute("aria-expanded")') == "false"
+        # The subsequent drag test scrolls the first title to within a few
+        # pixels of the fixed toolbar. Test right-click before that scroll.
+        # Wait for WebKit itself to see the pointer over the intended target.
+        f.window.present()
+        f.web.grab_focus()
         f.js("""window.addEventListener("contextmenu", e => {
-            window.lastContext = [e.defaultPrevented, e.isTrusted];
+            window.lastContext = [e.target.id || e.target.className, e.defaultPrevented, e.isTrusted];
         })""")
-        f.mouse('card("A").querySelector(".board-toggle")')
-        f.input("click", "3")
-        wait(lambda: f.js("return !!document.querySelector('[role=menu]')"), "dashboard context menu")
-        assert f.js("return lastContext") == [True, True]
+
+        def right_click(selector, name):
+            f.js("window.lastContext = null")
+            wait(lambda: f.js(f"""const node = {selector};
+                return document.hasFocus() && document.elementFromPoint(...point(node)) === node"""),
+                 "visible right-click target " + name)
+            f.mouse(selector)
+            wait(lambda: f.js(f"return {selector}.matches(':hover')"), "pointer over " + name)
+            f.input("click", "3")
+            observed = wait(lambda: f.js("return window.lastContext"), "physical right-click on " + name)
+            assert observed == [name, True, True], (name, observed)
+
+        right_click('card("A").querySelector(".board-toggle")', "board-toggle")
         labels = f.js("return [...document.querySelectorAll('[role=menuitem]')].map(n => n.textContent)")
         assert "Open dashboard in new window" in labels and "Expand dashboard" in labels, labels
         assert "Hide dashboard" not in labels and f.js("return !calls.length && !panel()")
         f.input("key", "Return")
         wait(lambda: f.js("return opened.length"), "dashboard action from context menu")
         assert f.js("return opened.splice(0)") == [["A", False]]
-        f.js("window.lastContext = null")
-        f.mouse('document.getElementById("dashboard-fullscreen")')
-        f.input("click", "3")
-        wait(lambda: f.js("return lastContext") == [True, True], "no page menu on toolbar")
+        right_click('document.getElementById("dashboard-fullscreen")', "dashboard-fullscreen")
         assert f.js("return !document.querySelector('[role=menu]') && !fullscreenClicks && !calls.length")
+        f.js("""window.scrolled = false; clip.scrollTop=76;bay().scrollTop=4;
+            requestAnimationFrame(() => requestAnimationFrame(() => { window.scrolled = true; }))""")
+        wait(lambda: f.js("return window.scrolled"), "painted scrolled drag targets")
         frames = f.js("return issued")
         scroll = f.js("return [clip.scrollTop,bay().scrollTop]")
         # Release the cancelled drag over an opaque document, then physically
