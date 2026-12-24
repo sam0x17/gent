@@ -194,6 +194,9 @@ enum Command {
     /// List known chats across the cluster, grouped by node.
     #[command(name = "chats", alias = "agents", visible_aliases = ["ls", "list"])]
     Agents {
+        /// Include internal senders when inspecting IDs for permission rules.
+        #[arg(long)]
+        include_services: bool,
         #[command(subcommand)]
         command: Option<AgentsCommand>,
     },
@@ -988,7 +991,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
         Some(Command::Nodes) => Some(display::View::Nodes),
         Some(Command::Stats) => Some(display::View::Stats),
         Some(Command::Sync { .. }) => Some(display::View::Sync),
-        Some(Command::Agents { command: None }) => Some(display::View::Agents),
+        Some(Command::Agents { command: None, .. }) => Some(display::View::Agents),
         Some(Command::Resolve { .. }) => Some(display::View::Resolution),
         Some(Command::Agent {
             command: AgentCommand::Show { .. } | AgentCommand::Rename { .. },
@@ -1178,10 +1181,14 @@ async fn execute(mut cli: Cli) -> Result<()> {
         }
         Some(Command::Agents {
             command: Some(AgentsCommand::Clear { dry_run }),
+            ..
         }) => owner(&home, OwnerOp::ClearRetiredAgents { dry_run }).await?,
-        Some(Command::Agents { command: None }) => {
+        Some(Command::Agents {
+            command: None,
+            include_services,
+        }) => {
             let mut agents = owner(&home, OwnerOp::Agents).await?;
-            if let Some(rows) = agents.as_array_mut() {
+            if !include_services && let Some(rows) = agents.as_array_mut() {
                 rows.retain(|row| {
                     !row["provider"]
                         .as_str()

@@ -16,6 +16,12 @@ offline nodes retain their known registrations. Retired registrations are
 collapsed into a count. `--verbose` or `--json` shows the full flat directory,
 including retired entries, their last known `node_name` and `node_id`.
 
+Chat lists omit internal senders such as Gent Scheduler and Gent Desktop.
+Use `gent chats --include-services` to find their IDs for permission rules.
+The owner's JSON view includes `gent_volume` when available, with the latest
+Gent message time and sent plus received counts for 24 hours, 7 days,
+30 days and all time. See [Gent-active chats](desktop.md) for coverage.
+
 `chat` and `chats` are the canonical command names. The older `agent` and
 `agents` spellings remain accepted aliases, including their subcommands.
 History selection uses `--from-chat` and `--chat`; the previous flags still work.

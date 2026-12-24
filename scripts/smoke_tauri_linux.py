@@ -104,7 +104,10 @@ def boards(process, cli, home, env, publisher, agent):
     publish(0, "First observed result")
     click(process, pyatspi.ROLE_PUSH_BUTTON, "Request dashboard update")
     message, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "publisher refresh message")
-    members = json.loads(subprocess.check_output([*cli, "--json", "agents"], env=env))
+    chats = json.loads(subprocess.check_output([*cli, "--json", "chats"], env=env))
+    assert agent["id"] in {chat["id"] for chat in chats}
+    assert message["sender"] not in {chat["id"] for chat in chats}
+    members = json.loads(subprocess.check_output([*cli, "--json", "agents", "--include-services"], env=env))
     desktop, = [a for a in members if a["provider"] == "desktop"]
     assert message["sender"] == desktop["id"] and message["recipient"] == agent["id"]
     assert f"Board ID {agent['id']}, viewed revision 1," in message["text"]

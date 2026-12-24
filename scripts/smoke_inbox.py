@@ -217,7 +217,14 @@ def check_browser(base, home, sender):
         tools = sender.rpc("tools/list", {})["result"]["tools"]
         profile = next(t for t in tools if t["name"] == "gent_update_profile")
         icons = profile["inputSchema"]["properties"]["icon"]["enum"]
-        subprocess.run(["node", script, str(port), key, json.dumps(icons)], cwd=script.parent.parent, check=True, timeout=90)
+        # The Chats page uses the owner directory. The Inbox picker has a
+        # separate projection so new traffic cannot invalidate its controls.
+        rows = json.loads(subprocess.check_output([*base, "--json", "chats"], timeout=10))
+        volumes = {row["id"]: row["gent_volume"] for row in rows if "gent_volume" in row}
+        subprocess.run(
+            ["node", script, str(port), key, json.dumps(icons), json.dumps(volumes)],
+            cwd=script.parent.parent, check=True, timeout=90,
+        )
         items = sender.call("gent_inbox")[0]
         assert sum(m["text"].endswith("\nNo") for m in items) == 1
         assert any(len(m.get("attachments", [])) == 2 for m in items)

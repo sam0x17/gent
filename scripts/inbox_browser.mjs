@@ -101,6 +101,8 @@ async function paired() {
 async function checkInboxSettings(page, columns) {
   const settings = page.locator(".ib-settings");
   await settings.getByRole("button", { name: "Save chat" }).waitFor();
+  // A fresh directory response can replace the cached panel.
+  await page.locator('#refresh[aria-busy="false"]').waitFor();
   const layout = await settings.evaluate(grid => {
     const root = grid.closest("#inbox");
     return {
@@ -636,7 +638,7 @@ async function desktop() {
     return fs.existsSync(file) ? route.fulfill({ path: file }) : route.abort();
   });
   await page.addInitScript(
-    ({ key }) => {
+    ({ key, volumes }) => {
       const emit = (detail) => dispatchEvent(new CustomEvent("gent-message", { detail }));
       const action = async (request) => {
         const reply = await fetch("/api", {
@@ -683,11 +685,13 @@ async function desktop() {
           if (op === "dashboard" || op === "chats") {
             const { result: chats } = await action("directory");
             if (op === "chats") {
+              if (chats.some(m => "gent_volume" in m))
+                throw new Error("The Inbox chat picker should not change with message volume");
               const now = Math.floor(Date.now() / 1000);
               return emit({
                 page: "chats",
                 rows: [
-                  ...chats.map((m) => ({ ...m, state: "Registered" })),
+                  ...chats.map((m) => ({ ...m, state: "Registered", gent_volume: volumes[m.id] })),
                   { id: "native", name: "Native only", state: "Registered", last_activity_at: now },
                   { id: "wake", name: "Wake only", state: "Registered", last_gent_message_at: now,
                     has_gent_messages: true, gent_volume: {latest: 0, day: 0, week: 0, month: 0, total: 0} },
@@ -725,7 +729,7 @@ async function desktop() {
         },
       };
     },
-    { key },
+    { key, volumes: JSON.parse(process.argv[5]) },
   );
   await page.goto(base);
   await page.locator(".feed .post").first().waitFor();

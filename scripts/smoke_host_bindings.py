@@ -200,6 +200,9 @@ def main():
             receipt = codex.call('gent_wake_schedule', job, meta=a)[0]
             rows = json.loads(cli('--json', 'chats', check=True).stdout)
             assert {row['id'] for row in rows} == {aid, bid, old, new, child}
+            all_rows = json.loads(cli('--json', 'agents', '--include-services', check=True).stdout)
+            scheduler, = [r for r in all_rows if r['provider'] == 'scheduler']
+            assert scheduler['name'] == 'Gent Scheduler'
             before = {r['id']: r.get('gent_volume', {}).get('total', 0) for r in rows if r['id'] in (aid, old)}
             assert {r['chat_id'] for r in codex.call('gent_chats', meta=a)[0]} == {aid, bid, old, new, child}
             assert {r['id'] for r in call('chat-old', 'gent_agents')} == {aid, bid, old, new, child}
