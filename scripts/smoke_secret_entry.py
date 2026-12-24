@@ -65,6 +65,84 @@ def refused(command):
         assert output
 
 
+def direct(connect, home, enter):
+    # Both endpoint roles run on one private node. The network test exercises
+    # the same two signed messages across separately enrolled nodes.
+    sessions = [str(uuid.uuid4()) for _ in range(3)]
+    with (
+        closing(connect(sessions[0])) as collector,
+        closing(connect(sessions[1])) as recipient,
+        closing(connect(sessions[2])) as other,
+    ):
+        a, b, c = [
+            chat.call("gent_register", {"provider": "quip", "name": label})[0]["agent"][
+                "id"
+            ]
+            for chat, label in zip(
+                (collector, recipient, other), ("collect", "dest", "unrelated")
+            )
+        ]
+        rid = recipient.request_id()
+        prepare = {"request_id": rid, "collector": a, "purpose": "Demo transfer"}
+        request = {"request_id": rid, "recipient": b, "purpose": prepare["purpose"]}
+        accept = {"request_id": rid}
+        collector.call(TOOL, request, error=True)
+        collector.call(TOOL, dict(request, recipient=None), error=True)
+        recipient.call(
+            "gent_secret_prepare", dict(prepare, public_key="invalid"), error=True
+        )
+        notice, result = recipient.call("gent_secret_prepare", prepare)
+        assert notice["state"] == "prepared" and notice["recipient"] == b
+        assert "AGE-SECRET-KEY" not in str(result) and "age1" not in str(result)
+        assert recipient.call("gent_secret_prepare", prepare)[0]["duplicate"]
+        recipient.call("gent_secret_prepare", dict(prepare, collector=c), error=True)
+        recipient.call("gent_secret_accept", accept, error=True)
+        other.call(TOOL, request, error=True)
+        other.call("gent_secret_accept", accept, error=True)
+        collector.call(TOOL, dict(request, purpose="wrong"), error=True)
+        collector.call(TOOL, dict(request, recipient=c), error=True)
+        collector.call("gent_ack", {"message_id": notice["message_id"]})
+        actual = collector.call(TOOL, request)[0]
+        assert actual["state"] == "pending" and actual["recipient"]["chat_id"] == b
+        assert not collector.call(TOOL, request)[0]["created"]
+        collector.call(
+            TOOL, {"request_id": rid, "purpose": request["purpose"]}, error=True
+        )
+        with terminal(enter) as (fd, read, screen):
+            read(b"Paste or type")
+            assert (
+                b"collect" in screen
+                and b"Send to" in screen
+                and b"dest" in screen
+                and b.encode() in screen
+            )
+            os.write(fd, b"\x1b[200~" + MARKER + b"\x1b[201~")
+            read("••••".encode())
+            os.write(fd, b"\r")
+            read()
+        sent = collector.call(TOOL, request)[0]
+        assert sent["state"] == "sent" and "path" not in sent
+        assert not (home / "secrets" / rid).exists()
+        assert collector.call(TOOL, request)[0] == sent
+        refused(enter + [rid])
+        collector.call("gent_secret_accept", accept, error=True)
+        other.call("gent_secret_accept", accept, error=True)
+        receiver = home / "secret-receivers" / rid
+        assert receiver.stat().st_mode & 0o777 == 0o600
+    with closing(connect(sessions[1])) as resumed:
+        installed, result = resumed.call("gent_secret_accept", accept)
+        assert installed["state"] == "installed" and installed["acknowledged"]
+        assert installed["message_id"] == sent["message_id"]
+        assert "AGE-SECRET-KEY" not in receiver.read_text()
+        assert MARKER not in json.dumps(result).encode()
+        path = Path(installed["path"])
+        assert path.read_bytes() == MARKER and path.stat().st_mode & 0o777 == 0o600
+        path.unlink()
+        assert resumed.call("gent_secret_accept", accept)[0] == installed
+        assert not path.exists()
+        resumed.call("gent_secret_prepare", prepare, error=True)
+
+
 def exercise(base, home):
     session = str(uuid.uuid4())
 
@@ -205,6 +283,7 @@ def exercise(base, home):
             read("••••".encode())
         refused(enter + [abandoned["request_id"]])
         assert not list((home / "secrets").iterdir())
+    direct(connect, home, enter)
     for file in home.rglob("*"):
         if file.is_file():
             assert MARKER not in file.read_bytes(), (
@@ -236,7 +315,7 @@ def main():
             finally:
                 daemon.terminate()
     print(
-        "PASS: native secret entry, receipt, binding, reconnect, single claim, masking and disconnect"
+        "PASS: native secret entry, receipt, binding, reconnect, single claim, selection, masking, disconnect and direct transfer"
     )
 
 

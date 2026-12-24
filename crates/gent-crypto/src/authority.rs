@@ -12,6 +12,7 @@ mod hosting;
 #[cfg(feature = "invitation")]
 mod noise;
 pub mod peer;
+pub mod secret_transfer;
 mod suspension;
 pub use agents::*;
 pub use helper::verify_helper_channel;

@@ -327,6 +327,16 @@ Tell a registered native chat “I have a staging API key for you. Request it th
 
 Gent creates a **persistent, mode-0600 file** at `secrets/REQUEST_ID` under the node’s Gent home. The chat gets a receipt and the path, so it can pass the file to the intended application. Remove the file when finished. The terminal, clipboard, SSH host, OS user and application must be trusted. Other processes with the same account privileges, including an agent with unrestricted shell access, can read the file. Masking keeps plaintext out of normal chat and MCP traffic.
 
+### Send directly to another chat
+
+Tell the chat you are using “Ask deployment-helper to prepare for a staging API key. Collect it here and send it directly to that chat through Gent Secrets.” Both chats need native Gent, mutual visibility and permission to send messages both ways. They can run on different nodes.
+
+1. The receiving chat checks that its application is ready and calls `gent_secret_prepare` with the collecting chat’s ID, a short public purpose and a new request ID. Gent creates a one-use receiver and sends a signed readiness notice.
+2. The collecting chat calls `gent_secret_request` with that same request ID, purpose and the receiving chat ID as `recipient`. Check **Send to**, the destination node and chat ID in the private prompt. Enter seals directly for that destination. The collecting node saves no plaintext copy.
+3. On delivery, the destination calls `gent_secret_accept` with the same request ID. Gent verifies both registrations, permissions and the signed transfer before installing the private file. Only the recipient gets a file path. No manual key exchange is necessary.
+
+The five-minute window starts with the preparation ID and includes acceptance. A `sent` receipt confirms submission for delivery. A message acknowledgment confirms receipt. Only `installed` confirms file installation. Check the application separately before reporting success. Never reuse an entry for a different session. The receiving helper keeps its one-use key in a private file until installation or expiry cleanup. If the host exits early, the next prepare or accept clears abandoned expired keys. The installed file persists until removed.
+
 ### How native entry works
 
 Codex needs a visible request reference and active tool call in one foreground window. Claude Code needs the foreground parent terminal. Ambiguous, small, unsupported or disconnected clients use manual entry. A shared Codex server can retain another tmux server’s socket. Gent never chooses the most recently used pane as a fallback. Reconnect the native MCP server after an upgrade if the new tool is missing.

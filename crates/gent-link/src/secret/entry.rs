@@ -1,10 +1,12 @@
-//! A host-bound request carries only a public label. The owner helper alone
-//! runs the terminal, holds the one-use age identity and publishes the file.
+//! A host-bound request carries public metadata only. The terminal helper
+//! seals to a fresh local identity or to a verified receiver's one-use key.
+pub(crate) mod receiver;
 use super::{files, open, seal_bytes, terminal, tmux};
 use crate::{integration::Host, managed_file, node_home};
 use age::x25519;
 use anyhow::{Context, Result, ensure};
 use gent_daemon::config;
+use gent_protocol::secret_handoff::{Endpoint, Ready, Step, Transfer, valid_purpose};
 use gent_protocol::{
     AgentOp, OwnerOp, Request, secret_handoff::ENTRY_LIFETIME_SECONDS as LIFETIME,
 };
@@ -39,9 +41,10 @@ pub struct Args {
 pub(crate) fn tool() -> Tool {
     serde_json::from_value(json!({
         "name":"gent_secret_request",
-        "description":"Only when the user explicitly offers a secret for this registered chat. Ask Gent for private terminal entry. Supply a short non-sensitive purpose and a new UUIDv7 from gent_request_ids. Never include the value. In Codex before the first call, show a short progress message with Gent Secrets and the final 12 characters of request_id so Gent can find this tmux pane or GNU Screen window. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path on this host. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
+        "description":"Only after the user explicitly offers a secret. For this chat supply a short public purpose and new UUIDv7 from gent_request_ids. For another native chat wait for gent_secret_prepare there, then supply its exact recipient chat ID, purpose and request_id. Never collect locally to forward. Never include the value. In Codex before the first call, show a short progress message with Gent Secrets and the final 12 characters of request_id so Gent can find this tmux pane or GNU Screen window. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path on this host. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["request_id","purpose"],"properties":{
             "request_id":{"type":"string","format":"uuid"},
+            "recipient":{"type":"string","format":"uuid","description":"Only for a prepared direct transfer. Exact receiving chat ID."},
             "purpose":{"type":"string","minLength":1,"maxLength":48,"description":"Public label such as Stripe test API key. Use letters, digits, spaces and ._/- only."}
         }}
     })).expect("secret request schema")
@@ -50,6 +53,7 @@ pub(crate) fn tool() -> Tool {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    recipient: Option<String>,
     request_id: String,
     purpose: String,
 }
@@ -60,6 +64,7 @@ enum State {
     Pending,
     Entering,
     Installed,
+    Sent,
     Cancelled,
     Failed,
     Expired,
@@ -80,6 +85,8 @@ struct Record {
     expires_at: u64,
     state: State,
     message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ready: Option<Ready>,
 }
 
 fn now() -> Result<u64> {
@@ -108,20 +115,76 @@ fn directory(home: &Path) -> Result<PathBuf> {
     Ok(dir)
 }
 
-fn valid_purpose(s: &str) -> bool {
-    (1..=48).contains(&s.len())
-        && s.trim() == s
-        && s.bytes().any(|b| b.is_ascii_alphanumeric())
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" ._/-".contains(&b))
+fn transfer(
+    id: &str,
+    purpose: &str,
+    collector: &str,
+    recipient: &str,
+    local_generation: u64,
+    step: Step,
+) -> OwnerOp {
+    OwnerOp::SecretTransfer {
+        transfer: Box::new(Transfer {
+            request_id: id.into(),
+            purpose: purpose.into(),
+            collector: collector.into(),
+            recipient: recipient.into(),
+            local_generation,
+            step,
+        }),
+    }
+}
+
+async fn identity(home: &Path, credential: String) -> Result<(String, Endpoint)> {
+    let identity = gent_daemon::request(
+        home,
+        Request::Agent {
+            credential,
+            action: AgentOp::Identity,
+        },
+    )
+    .await?;
+    let agent = &identity["agent"];
+    ensure!(
+        identity["node_kind"] == "native"
+            && identity["messaging_enabled"] == true
+            && agent["node_id"] == identity["transport_node"],
+        "native messaging must be enabled"
+    );
+    let string = |v: &Value| {
+        v.as_str()
+            .map(String::from)
+            .context("missing chat metadata")
+    };
+    Ok((
+        string(&identity["cluster_id"])?,
+        Endpoint {
+            node_id: string(&agent["node_id"])?,
+            node_name: string(&identity["node_name"])?,
+            chat_id: string(&agent["id"])?,
+            chat_name: string(&agent["name"])?,
+            generation: identity["registration_generation"]
+                .as_u64()
+                .context("missing chat generation")?,
+        },
+    ))
 }
 
 impl Record {
+    fn choice(&self) -> terminal::Choice<'_> {
+        terminal::Choice {
+            chat: &self.chat_name,
+            host: self.host.name(),
+            purpose: &self.purpose,
+            reference: &self.request_id[24..],
+            destination: self.ready.as_ref().map(|ready| &ready.recipient),
+        }
+    }
     fn load(dir: &Path, id: &str) -> Result<Self> {
         let stamp = issued(id)?;
         // The helper replaces the record atomically. A reader of the old
         // inode can observe its link count drop during publication.
-        let read = || files::read(&dir.join(id), 4096, true);
+        let read = || files::read(&dir.join(id), 8192, true);
         let bytes = read()
             .or_else(|_| read())
             .context("secret request unavailable")?;
@@ -152,7 +215,16 @@ impl Record {
         let mut status = json!({"version":1,"created":created,"request_id":self.request_id,"chat_id":self.chat_id,
             "registration_generation":self.registration_generation,"node_id":self.node_id,
             "node_name":self.node_name,"expires_at":self.expires_at,"state":state});
+        if let Some(ready) = &self.ready {
+            status["recipient"] = json!(ready.recipient);
+        }
         match state {
+            State::Sent => {
+                status["message_id"] = json!(self.message_id);
+                status["next_action"] = json!(
+                    "Gent accepted the encrypted transfer. The receiving chat must call gent_secret_accept with this request_id. Confirm installation and application use separately. Do not resend."
+                );
+            }
             State::Installed => {
                 status["path"] = json!(self.output(home));
                 status["message_id"] = json!(self.message_id);
@@ -207,7 +279,8 @@ fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
                 && old.node_id == record.node_id
                 && old.host == record.host
                 && old.registration_generation == record.registration_generation
-                && old.purpose == record.purpose,
+                && old.purpose == record.purpose
+                && old.ready == record.ready,
             "secret request unavailable or changed"
         );
         return Ok((old, false));
@@ -243,7 +316,12 @@ pub(crate) async fn request(
     credential: String,
     arguments: Value,
 ) -> Result<Value> {
+    ensure!(
+        arguments.get("recipient").is_none_or(Value::is_string),
+        "expected a recipient chat ID"
+    );
     let Input {
+        recipient,
         request_id,
         purpose,
     } = serde_json::from_value(arguments)
@@ -253,38 +331,58 @@ pub(crate) async fn request(
         "use a short non-sensitive purpose with letters, digits, spaces or ._/-"
     );
     let expires_at = issued(&request_id)? + LIFETIME;
-    let identity = gent_daemon::request(
-        home,
-        Request::Agent {
-            credential,
-            action: AgentOp::Identity,
-        },
-    )
-    .await?;
-    let agent = &identity["agent"];
-    ensure!(
-        identity["node_kind"] == "native"
-            && identity["messaging_enabled"] == true
-            && agent["node_id"] == identity["transport_node"],
-        "native messaging must be enabled"
-    );
-    let string = |v: &Value| {
-        v.as_str()
-            .map(String::from)
-            .context("missing chat metadata")
-    };
+    let (cluster_id, local) = identity(home, credential).await?;
     let dir = directory(home)?;
+    let ready = if let Some(recipient) = recipient {
+        ensure!(
+            Uuid::parse_str(&recipient).is_ok_and(|v| !v.is_nil() && v.to_string() == recipient),
+            "expected a recipient chat ID"
+        );
+        // Status reads must survive expiry and changes in remote availability.
+        // create() still checks the original host, chat, arguments and generation.
+        if dir.join(&request_id).try_exists()? {
+            let old = Record::load(&dir, &request_id)?
+                .ready
+                .context("not a direct request")?;
+            ensure!(old.recipient.chat_id == recipient, "recipient changed");
+            Some(old)
+        } else {
+            let ready: Ready = serde_json::from_value(
+                crate::owner(
+                    home,
+                    transfer(
+                        &request_id,
+                        &purpose,
+                        &local.chat_id,
+                        &recipient,
+                        local.generation,
+                        Step::Inspect,
+                    ),
+                )
+                .await?,
+            )?;
+            ensure!(
+                ready.collector == local
+                    && ready.recipient.chat_id == recipient
+                    && ready.cluster_id == cluster_id,
+                "secret transfer changed"
+            );
+            super::parse_recipient(&ready.public_key)?;
+            Some(ready)
+        }
+    } else {
+        None
+    };
     let (record, new) = create(
         &dir,
         Record {
-            cluster_id: string(&identity["cluster_id"])?,
-            node_id: string(&agent["node_id"])?,
-            node_name: string(&identity["node_name"])?,
-            chat_id: string(&agent["id"])?,
-            chat_name: string(&agent["name"])?,
-            registration_generation: identity["registration_generation"]
-                .as_u64()
-                .context("missing chat generation")?,
+            ready,
+            cluster_id,
+            node_id: local.node_id,
+            node_name: local.node_name,
+            chat_id: local.chat_id,
+            chat_name: local.chat_name,
+            registration_generation: local.generation,
             request_id,
             purpose,
             host,
@@ -326,15 +424,7 @@ fn choose(dir: &Path) -> Result<Option<String>> {
     let index = if pending.len() == 1 {
         0
     } else {
-        let choices = pending
-            .iter()
-            .map(|r| terminal::Choice {
-                chat: &r.chat_name,
-                host: r.host.name(),
-                purpose: &r.purpose,
-                reference: &r.request_id[24..],
-            })
-            .collect::<Vec<_>>();
+        let choices = pending.iter().map(Record::choice).collect::<Vec<_>>();
         let Some(index) = terminal::choose(&choices, pending[0].expires_at)? else {
             return Ok(None);
         };
@@ -406,17 +496,23 @@ pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
     record.state = match &result {
         Ok(Some(message)) => {
             record.message_id = Some(message.clone());
-            State::Installed
+            if record.ready.is_some() {
+                State::Sent
+            } else {
+                State::Installed
+            }
         }
         Ok(None) => State::Cancelled,
         Err(_) if now()? >= record.expires_at => State::Expired,
         Err(_) => State::Failed,
     };
     record.save(&dir)?;
-    if result?.is_some() {
-        eprintln!("Gent saved a new private file for this chat.");
-    } else {
+    if result?.is_none() {
         eprintln!("Gent secret request cancelled.");
+    } else if record.ready.is_some() {
+        eprintln!("Gent accepted the encrypted transfer. Destination installation is unconfirmed.");
+    } else {
+        eprintln!("Gent saved a new private file for this chat.");
     }
     Ok(())
 }
@@ -440,12 +536,24 @@ async fn submit(
             && target["registration_generation"] == record.registration_generation,
         "chat registration changed"
     );
+    let direct = |ready: &Ready, step| {
+        transfer(
+            &record.request_id,
+            &record.purpose,
+            &record.chat_id,
+            &ready.recipient.chat_id,
+            record.registration_generation,
+            step,
+        )
+    };
+    if let Some(ready) = &record.ready {
+        let current: Ready =
+            serde_json::from_value(crate::owner(home, direct(ready, Step::Inspect)).await?)?;
+        ensure!(current == *ready, "secret transfer changed before entry");
+    }
     let Some(bytes) = terminal::prompt(
-        &record.purpose,
-        &record.chat_name,
-        record.host.name(),
+        record.choice(),
         &record.node_name,
-        &record.request_id[24..],
         record.expires_at,
         attached,
     )?
@@ -453,6 +561,30 @@ async fn submit(
         return Ok(None);
     };
     ensure!(now()? < record.expires_at, "secret request expired");
+    if let Some(ready) = &record.ready {
+        let armor = String::from_utf8(seal_bytes(
+            &super::parse_recipient(&ready.public_key)?,
+            &bytes,
+        )?)?;
+        drop(bytes);
+        let sent = crate::owner(
+            home,
+            direct(
+                ready,
+                Step::Send {
+                    expected: Box::new(ready.clone()),
+                    armor,
+                },
+            ),
+        )
+        .await?;
+        return Ok(Some(
+            sent["message_id"]
+                .as_str()
+                .context("missing transfer receipt")?
+                .to_owned(),
+        ));
+    }
     let key = x25519::Identity::generate();
     let armor = String::from_utf8(seal_bytes(&key.to_public(), &bytes)?)?;
     drop(bytes);

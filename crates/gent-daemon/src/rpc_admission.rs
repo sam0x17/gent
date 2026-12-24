@@ -22,6 +22,7 @@ pub(super) async fn check(store: Arc<Mutex<Store>>, request: &Request) -> Result
             | OwnerOp::WebDeliveryChecked { node_id, .. } => Some(node_id),
             OwnerOp::HumanInbox { .. }
             | OwnerOp::SecretDeliver { .. }
+            | OwnerOp::SecretTransfer { .. }
             | OwnerOp::DashboardClick { .. }
             | OwnerOp::DashboardRefresh { .. }
             | OwnerOp::WorkReconcile { .. }

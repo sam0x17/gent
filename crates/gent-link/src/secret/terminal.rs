@@ -123,6 +123,7 @@ pub(super) struct Choice<'a> {
     pub host: &'a str,
     pub purpose: &'a str,
     pub reference: &'a str,
+    pub destination: Option<&'a gent_protocol::secret_handoff::Endpoint>,
 }
 
 pub(super) fn choose(choices: &[Choice<'_>], expires_at: u64) -> Result<Option<usize>> {
@@ -142,6 +143,15 @@ pub(super) fn choose(choices: &[Choice<'_>], expires_at: u64) -> Result<Option<u
             item.host,
             item.reference,
         )?;
+        if let Some(dest) = item.destination {
+            write!(
+                out,
+                "       Send to {} on {} ({})\r\n",
+                crate::display::visible(&dest.chat_name),
+                crate::display::visible(&dest.node_name),
+                dest.chat_id
+            )?;
+        }
     }
     write!(
         out,
@@ -201,11 +211,8 @@ pub(super) fn choose(choices: &[Choice<'_>], expires_at: u64) -> Result<Option<u
 }
 
 pub(super) fn prompt(
-    purpose: &str,
-    chat: &str,
-    host: &str,
+    item: Choice<'_>,
     node: &str,
-    reference: &str,
     expires_at: u64,
     attached: impl Fn() -> Result<()>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
@@ -225,15 +232,31 @@ pub(super) fn prompt(
             "\x1b[?2004h\x1b[?25l\r\n",
             "  \x1b[1;36mGent Secrets\x1b[0m    Private terminal entry    {}\r\n\r\n",
             "  Purpose     \x1b[1m{}\x1b[0m\r\n  Chat        {}  ({})\r\n",
-            "  Node        {}\r\n\r\n",
-            "  Saves a new private file readable by this OS user.\r\n",
-            "  Enter  Encrypt and send    Esc  Cancel    Ctrl-U  Clear\r\n\r\n"
+            "  Node        {}\r\n",
         ),
-        reference,
-        purpose,
-        label(chat),
-        host,
+        item.reference,
+        item.purpose,
+        label(item.chat),
+        item.host,
         label(node),
+    )?;
+    if let Some(dest) = item.destination {
+        write!(
+            out,
+            "  \x1b[1;33mSend to\x1b[0m     {} on {}\r\n  Chat ID     {}\r\n  Only the destination saves a private file.\r\n",
+            label(&dest.chat_name),
+            label(&dest.node_name),
+            dest.chat_id
+        )?;
+    } else {
+        write!(
+            out,
+            "\r\n  Saves a new private file readable by this OS user.\r\n"
+        )?;
+    }
+    write!(
+        out,
+        "  Enter  Encrypt and send    Esc  Cancel    Ctrl-U  Clear\r\n\r\n"
     )?;
     let mut field = Field::new();
     let mut buffer = Zeroizing::new([0u8; 1024]);

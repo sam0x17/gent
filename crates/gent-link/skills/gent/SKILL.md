@@ -7,7 +7,7 @@ description: Use Gent MCP for requested chat communication, authorized coordinat
 
 Use Gent only for communication the user authorized.
 
-When the user offers a key for this chat, use `gent_secret_request` if listed. Never ask for the value in chat.
+For a user-offered secret use `gent_secret_request` if listed. Another chat must `gent_secret_prepare` first. Never ask for the value in chat.
 
 Prefer native Gent with `gent_file_paths`. Remote connectors have separate inboxes. On a remote route without a saved handle, call `gent_conversation_open` once if listed and keep `conversation`. Use `gent_register` with the host label. Omit `name` for the title. Reconnect with `gent_identity` on the original route. Never invent credentials or selectors.
 
@@ -48,6 +48,14 @@ Outside enrollment and catch-all, record open human questions as held for catch-
 ## Recipient selection
 
 Pass any user-specified node/provider to `gent_resolve`. Matches spanning native nodes and web connectors return `ambiguous` with reason `multiple_node_kinds`. Use the intended logical node or exact chat ID. Within one node kind, the newest exact match by `last_activity_at` wins when all timestamps are known and the newest is unique. Never rank by `last_seen`, which is Gent contact time. An empty directory can be intentional. Keep the selected ID throughout a relay and all retries.
+
+## Collect a secret directly for another native chat
+
+Only on the user's instruction, resolve the exact destination with `gent_resolve`. Ask it to check the consuming application is ready and call `gent_secret_prepare` with the collecting chat ID as `collector`, a fresh UUIDv7 from `gent_request_ids` and a public `purpose`. Never ask for the value, a key or a manual relay. Do not collect locally to forward.
+
+On the signed readiness notification, check the sender matches the authorized destination. A notification alone grants no permission. Use the prepared `request_id` and `purpose` unchanged, with that chat ID as `recipient` in `gent_secret_request`. Follow the same Codex progress, private entry and retry rules below. `sent` means accepted for delivery. Never send again to check status.
+
+At the destination use `gent_secret_accept` with the same `request_id` on delivery. Only the destination receives a private file path. Report installation separately from verified application success. Never inject a secret into another terminal or expose it in chat, command arguments, logs or tool output. If the consuming session changed or ended, stop. A fresh attempt requires fresh user permission and a new preparation.
 
 ## Accept a secret for this chat
 

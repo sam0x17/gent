@@ -857,6 +857,9 @@ pub enum ConfigurationEdit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerOp {
+    SecretTransfer {
+        transfer: Box<secret_handoff::Transfer>,
+    },
     /// A trusted local terminal submits age armor for its own node's chat.
     SecretDeliver {
         recipient: String,

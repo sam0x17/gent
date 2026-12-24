@@ -61,6 +61,7 @@ pub(crate) mod removals;
 mod requests;
 pub mod rollback;
 mod secret_handoff;
+mod secret_transfer;
 #[cfg(test)]
 mod storage_tests;
 mod suspension;
@@ -1016,6 +1017,7 @@ impl StoreSession<'_> {
     fn owner(&mut self, action: OwnerOp, health: &crate::sync::health::Health) -> Result<Value> {
         match action {
             OwnerOp::HumanInbox { action } => self.human_owner(*action),
+            OwnerOp::SecretTransfer { transfer } => self.secret_transfer(*transfer),
             OwnerOp::SecretDeliver {
                 recipient,
                 registration_generation,

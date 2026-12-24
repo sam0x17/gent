@@ -187,3 +187,76 @@ async fn secret_read_respects_the_relay_queue_head() -> Result<()> {
     assert_eq!(pair.agent(1, read)?["armor"], armor);
     Ok(())
 }
+
+#[tokio::test]
+async fn prepared_transfer_requires_two_current_native_chats_and_owner_confirmation() -> Result<()>
+{
+    use gent_protocol::secret_handoff::{Ready, Step, Transfer};
+    let mut pair = Pair::new().await;
+    let id = Uuid::now_v7().to_string();
+    let [collector, recipient] = pair.agents.clone();
+    let operation = |step| OwnerOp::SecretTransfer {
+        transfer: Box::new(Transfer {
+            request_id: id.clone(),
+            purpose: "Synthetic transfer".into(),
+            collector: collector.clone(),
+            recipient: recipient.clone(),
+            local_generation: 1,
+            step,
+        }),
+    };
+    let identity = age::x25519::Identity::generate();
+    let public_key = identity.to_public().to_string();
+    let prepare = operation(Step::Prepare {
+        public_key: public_key.clone(),
+    });
+    // The default pair fixture has a one-way grant.
+    assert!(pair.owner(1, prepare.clone()).is_err());
+    let mut policy = Policy::default();
+    for (a, b) in [(0, 1), (1, 0)] {
+        for permission in [Permission::Enumerate, Permission::Send, Permission::Receive] {
+            policy.rules.push(Rule {
+                actor: Selector::Agent(pair.agents[a].clone()),
+                peer: Selector::Agent(pair.agents[b].clone()),
+                permission,
+                effect: Effect::Allow,
+            });
+        }
+    }
+    pair.owner(0, OwnerOp::SetPolicy { policy })?;
+    pair.pump();
+    assert!(pair.owner(0, prepare.clone()).is_err());
+    let notice = pair.owner(1, prepare.clone())?;
+    assert_eq!(pair.owner(1, prepare)?["duplicate"], true);
+    assert!(pair.owner(0, operation(Step::Inspect)).is_err());
+    pair.pump();
+    let ready: Ready = serde_json::from_value(pair.owner(0, operation(Step::Inspect))?)?;
+    assert_eq!(ready.public_key, public_key);
+    assert_eq!(ready.recipient.chat_id, recipient);
+    assert_eq!(ready.collector.chat_id, collector);
+    let armor = age::encrypt_and_armor(&identity.to_public(), b"synthetic")?;
+    let send = |expected: Ready| {
+        operation(Step::Send {
+            expected: Box::new(expected),
+            armor: armor.clone(),
+        })
+    };
+    let mut wrong = ready.clone();
+    wrong.recipient.generation += 1;
+    assert!(pair.owner(0, send(wrong)).is_err());
+    let sent = pair.owner(0, send(ready.clone()))?;
+    assert_ne!(sent["message_id"], notice["message_id"]);
+    assert!(pair.owner(0, operation(Step::Inspect)).is_err());
+    assert_eq!(pair.owner(0, send(ready))?["duplicate"], true);
+    let accept = operation(Step::Accept { public_key });
+    assert!(pair.owner(1, accept.clone()).is_err());
+    pair.pump();
+    assert!(pair.owner(0, accept.clone()).is_err());
+    let response = pair.owner(1, accept.clone())?;
+    assert_eq!(response["armor"], armor);
+    assert_eq!(response["message_id"], sent["message_id"]);
+    pair.policy(false);
+    pair.pump();
+    assert!(pair.owner(1, accept).is_err());
+    Ok(())
+}
