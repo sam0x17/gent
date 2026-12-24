@@ -108,15 +108,48 @@ def exercise(base, home):
         client.call(TOOL, dict(args, purpose="changed"), error=True)
         client.call(TOOL, dict(args, request_id=client.request_id()), error=True)
         with closing(connect(str(uuid.uuid4()))) as other:
-            other.call("gent_register", {"provider": "quip"})
+            other.call("gent_register", {"provider": "quip", "name": "second-chat"})
             other.call(TOOL, args, error=True)
-            second = dict(args, request_id=other.request_id())
+            second = dict(args, request_id=other.request_id(), purpose="Second purpose")
             other.call(TOOL, second)
-            refused(enter)
-            with terminal(enter + [second["request_id"]]) as (fd, read, _):
-                read(b"Paste or type")
-                os.write(fd, MARKER + b"\x03")
+            with terminal(enter) as (fd, read, menu):
+                read(b"Request (1")
+                assert not termios.tcgetattr(fd)[3] & termios.ECHO
+                assert all(
+                    label in menu
+                    for label in (
+                        b"second-chat",
+                        b"Second purpose",
+                        b"fixture",
+                        b"Test API key",
+                    )
+                )
+                choice = (
+                    b"1\r"
+                    if menu.index(b"Second purpose") < menu.index(b"Test API key")
+                    else b"2\r"
+                )
+                os.write(fd, b"9\r")
+                read(b"Choose a listed request")
+                os.write(fd, b"\x1b")
                 read()
+                assert b"Private terminal entry" not in menu
+            assert client.call(TOOL, args)[0]["state"] == "pending"
+            assert other.call(TOOL, second)[0]["state"] == "pending"
+            # A stale picker must neither lock out other terminals nor retarget
+            # a choice when its request has already been claimed.
+            with terminal(enter) as (stale_fd, stale_read, stale_menu):
+                stale_read(b"Request (1")
+                with terminal(enter) as (fd, read, menu):
+                    read(b"Request (1")
+                    os.write(fd, choice)
+                    read(b"Paste or type")
+                    assert b"Second purpose" in menu.split(b"Private terminal entry")[1]
+                    os.write(stale_fd, choice)
+                    stale_read()
+                    assert b"Private terminal entry" not in stale_menu
+                    os.write(fd, MARKER + b"\x03")
+                    read()
             assert other.call(TOOL, second)[0]["state"] == "cancelled"
             refused(enter + [second["request_id"]])
 

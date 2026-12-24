@@ -262,7 +262,7 @@ fn render_configuration(home: &Path, binary: &Path, host: Host) -> Result<Value>
     let args = ["--home", home, "mcp", "serve", "--host", host.name()];
     match host {
         Host::Codex => Ok(
-            json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args,"env_vars":["TMUX"]}}}),
+            json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args,"env_vars":["TMUX","SCREENDIR"]}}}),
         ),
         Host::Quip => Ok(json!({"host":host,"mcp":{"servers":{"gent":{
             "transport":"stdio","connection_scope":"chat","executable":binary,"cwd":home,"args":args,

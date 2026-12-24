@@ -51,7 +51,7 @@ Pass any user-specified node/provider to `gent_resolve`. Matches spanning native
 
 ## Accept a secret for this chat
 
-Only after a direct user offer, get a UUIDv7 from `gent_request_ids`. In Codex, immediately before calling the tool, show a progress message like “Opening Gent Secrets 123456789abc. Paste only in the private prompt.” Substitute the last 12 characters of the request ID. This helps Gent find the correct tmux pane.
+Only after a direct user offer, get a UUIDv7 from `gent_request_ids`. In Codex, immediately before calling the tool, show a progress message like “Opening Gent Secrets 123456789abc. Paste only in the private prompt.” Substitute the last 12 characters of the request ID. This helps Gent find the correct tmux pane or GNU Screen window on Linux.
 
 Call `gent_secret_request` with that `request_id` and a short public `purpose` such as `Staging API key`. Keep the value out of all messages and arguments. Only the user may operate the prompt. For `pending`, show the exact node and command for the user to run in a separate terminal there. For `entering`, wait by repeating the identical call. Use the same arguments after reconnect. Stop on cancellation, expiry or failure.
 

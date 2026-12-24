@@ -1,6 +1,8 @@
 //! File-only credential handoffs, interoperable with standard age X25519 armor.
 pub(crate) mod entry;
 mod files;
+#[cfg(target_os = "linux")]
+mod screen;
 mod terminal;
 #[cfg(test)]
 mod tests;

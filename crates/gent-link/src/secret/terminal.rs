@@ -118,6 +118,88 @@ impl Field {
     }
 }
 
+pub(super) struct Choice<'a> {
+    pub chat: &'a str,
+    pub host: &'a str,
+    pub purpose: &'a str,
+    pub reference: &'a str,
+}
+
+pub(super) fn choose(choices: &[Choice<'_>], expires_at: u64) -> Result<Option<usize>> {
+    let _guard = Raw::start()?;
+    let mut out = io::stderr().lock();
+    write!(
+        out,
+        "\x1b[?2004h\r\n  \x1b[1;36mGent Secrets\x1b[0m    Pending requests\r\n"
+    )?;
+    for (i, item) in choices.iter().enumerate() {
+        write!(
+            out,
+            "\r\n  {:>3}  \x1b[1m{}\x1b[0m\r\n       {}  ({})  ·  {}\r\n",
+            i + 1,
+            item.purpose,
+            crate::display::visible(item.chat),
+            item.host,
+            item.reference,
+        )?;
+    }
+    write!(
+        out,
+        "\r\n  Enter a request number, then press Enter. Esc to cancel.\r\n"
+    )?;
+    let mut number = 0usize;
+    let mut invalid = false;
+    let mut redraw = true;
+    loop {
+        if redraw {
+            write!(out, "\r\x1b[2K  Request (1–{}) > ", choices.len())?;
+            if invalid {
+                write!(out, "Choose a listed request. Ctrl-U to clear")?;
+            } else if number > 0 {
+                write!(out, "{number}")?;
+            }
+            out.flush()?;
+            redraw = false;
+        }
+        ensure!(
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() < expires_at,
+            "pending requests expired"
+        );
+        // One key at a time. Esc (including the start of a bracketed paste)
+        // cancels before claiming anything. Raw drops any queued input.
+        let mut key = [0];
+        if rustix::io::read(io::stdin(), &mut key)? == 0 {
+            check()?;
+            continue;
+        }
+        check()?;
+        match key[0] {
+            3 | 4 | 27 | b'q' => return Ok(None),
+            21 => {
+                number = 0;
+                invalid = false;
+            }
+            b'\r' if invalid => {
+                number = 0;
+                invalid = false;
+            }
+            _ if invalid => continue,
+            b'0'..=b'9' => {
+                let next = number * 10 + usize::from(key[0] - b'0');
+                if next == 0 || next > choices.len() {
+                    invalid = true;
+                } else {
+                    number = next;
+                }
+            }
+            8 | 127 => number /= 10,
+            b'\r' if number > 0 => return Ok(Some(number - 1)),
+            _ => invalid = true,
+        }
+        redraw = true;
+    }
+}
+
 pub(super) fn prompt(
     purpose: &str,
     chat: &str,
@@ -125,7 +207,9 @@ pub(super) fn prompt(
     node: &str,
     reference: &str,
     expires_at: u64,
+    attached: impl Fn() -> Result<()>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    attached()?;
     let _guard = Raw::start()?;
     let input = io::stdin();
     let mut out = io::stderr().lock();
@@ -174,6 +258,7 @@ pub(super) fn prompt(
         );
         // Avoid an additional buffered copy in the process-wide stdin reader.
         let n = rustix::io::read(&input, &mut buffer[..])?;
+        attached()?;
         if n == 0 {
             if field.escape == 1 && !field.paste {
                 return Ok(None);

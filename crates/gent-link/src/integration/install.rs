@@ -55,6 +55,8 @@ struct Spec {
     inbox_hooks: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     tmux: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    screen: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wake_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,6 +97,8 @@ impl Spec {
                 .as_object_mut()
                 .expect("Codex entry")
                 .remove("env_vars");
+        } else if host == Host::Codex && !self.screen {
+            config["mcp_servers"]["gent"]["env_vars"] = json!(["TMUX"]);
         }
         super::configure_wake(config, host, self.wake_socket.as_deref())
     }
@@ -722,6 +726,7 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
             quip_created_settings: false,
             inbox_hooks: args.host != Host::Quip,
             tmux: args.host == Host::Codex,
+            screen: args.host == Host::Codex,
             wake_socket,
             claude_wake: None,
             codex_ide: None,

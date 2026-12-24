@@ -23,7 +23,7 @@ const RETAIN: u64 = 86_400;
 
 #[derive(clap::Args)]
 pub struct Args {
-    /// Omit only if exactly one request is pending on this node.
+    /// Omit to choose a pending request, or open the only one directly.
     request_id: Option<String>,
     #[arg(long, requires_all = ["expect_generation", "expect_node", "request_id"])]
     expect_chat: Option<String>,
@@ -31,12 +31,15 @@ pub struct Args {
     expect_generation: Option<u64>,
     #[arg(long, requires = "expect_chat")]
     expect_node: Option<String>,
+    #[cfg(target_os = "linux")]
+    #[arg(long, hide = true, requires = "request_id")]
+    screen_client: Option<u32>,
 }
 
 pub(crate) fn tool() -> Tool {
     serde_json::from_value(json!({
         "name":"gent_secret_request",
-        "description":"Only when the user explicitly offers a secret for this registered chat. Ask Gent for private terminal entry. Supply a short non-sensitive purpose and a new UUIDv7 from gent_request_ids. Never include the value. In Codex before the first call, show a short progress message with Gent Secrets and the final 12 characters of request_id so the tmux popup can find this pane. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path on this host. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
+        "description":"Only when the user explicitly offers a secret for this registered chat. Ask Gent for private terminal entry. Supply a short non-sensitive purpose and a new UUIDv7 from gent_request_ids. Never include the value. In Codex before the first call, show a short progress message with Gent Secrets and the final 12 characters of request_id so Gent can find this tmux pane or GNU Screen window. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path on this host. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["request_id","purpose"],"properties":{
             "request_id":{"type":"string","format":"uuid"},
             "purpose":{"type":"string","minLength":1,"maxLength":48,"description":"Public label such as Stripe test API key. Use letters, digits, spaces and ._/- only."}
@@ -224,6 +227,16 @@ fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
     Ok((record, true))
 }
 
+async fn launch(home: &Path, host: Host, id: &str) -> bool {
+    if tmux::launch(home, host, id).await {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    return super::screen::launch(home, host, id).await;
+    #[cfg(not(target_os = "linux"))]
+    false
+}
+
 pub(crate) async fn request(
     home: &Path,
     host: Host,
@@ -280,7 +293,7 @@ pub(crate) async fn request(
             message_id: None,
         },
     )?;
-    let popup = new && host != Host::Quip && tmux::launch(home, host, &record.request_id).await;
+    let popup = new && host != Host::Quip && launch(home, host, &record.request_id).await;
     if popup || record.current(now()?) == State::Entering {
         let start = tokio::time::Instant::now();
         loop {
@@ -297,21 +310,42 @@ pub(crate) async fn request(
     record.status(home, new)
 }
 
-fn select(dir: &Path, args: &Args) -> Result<Record> {
-    let time = now()?;
-    let record = if let Some(id) = &args.request_id {
-        Record::load(dir, id)?
-    } else {
-        let mut pending = records(dir, time)?
+// The menu is a snapshot. Never wait for terminal input under requests.lock,
+// and never resolve an index against a newer list of requests.
+fn choose(dir: &Path) -> Result<Option<String>> {
+    let mut pending = {
+        let _lock = managed_file::lock(&dir.join("requests.lock"))?;
+        let time = now()?;
+        records(dir, time)?
             .into_iter()
-            .filter(|r| r.current(time) == State::Pending);
-        let r = pending.next().context("no pending secret request")?;
-        ensure!(
-            pending.next().is_none(),
-            "multiple requests pending, use gent secret enter REQUEST_ID"
-        );
-        r
+            .filter(|r| r.current(time) == State::Pending)
+            .collect::<Vec<_>>()
     };
+    ensure!(!pending.is_empty(), "no pending secret request");
+    pending.sort_unstable_by(|a, b| b.request_id.cmp(&a.request_id));
+    let index = if pending.len() == 1 {
+        0
+    } else {
+        let choices = pending
+            .iter()
+            .map(|r| terminal::Choice {
+                chat: &r.chat_name,
+                host: r.host.name(),
+                purpose: &r.purpose,
+                reference: &r.request_id[24..],
+            })
+            .collect::<Vec<_>>();
+        let Some(index) = terminal::choose(&choices, pending[0].expires_at)? else {
+            return Ok(None);
+        };
+        index
+    };
+    Ok(Some(pending.swap_remove(index).request_id))
+}
+
+fn select(dir: &Path, id: &str, args: &Args) -> Result<Record> {
+    let record = Record::load(dir, id)?;
+    let time = now()?;
     ensure!(
         record.current(time) == State::Pending,
         "request already claimed, completed or expired"
@@ -329,15 +363,33 @@ fn select(dir: &Path, args: &Args) -> Result<Record> {
 
 pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
     terminal::check()?;
+    let attached = || -> Result<()> {
+        #[cfg(target_os = "linux")]
+        if let Some(client) = args.screen_client {
+            ensure!(super::screen::attached(client), "Screen display changed");
+        }
+        Ok(())
+    };
+    attached()?;
     ensure!(
         gent_daemon::machine::paused(home)?.is_none(),
         "Gent is passive on this machine"
     );
     let cfg = node_home::inspect(home)?;
     let dir = directory(home)?;
+    let id = match &args.request_id {
+        Some(id) => id.clone(),
+        None => match choose(&dir)? {
+            Some(id) => id,
+            None => {
+                eprintln!("Selection cancelled. No request was claimed.");
+                return Ok(());
+            }
+        },
+    };
     let mut record = {
         let _lock = managed_file::lock(&dir.join("requests.lock"))?;
-        let mut record = select(&dir, &args)?;
+        let mut record = select(&dir, &id, &args)?;
         ensure!(
             record.node_id == cfg.node.id
                 && record.cluster_id == cfg.cluster.id
@@ -350,7 +402,7 @@ pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
         record.save(&dir)?;
         record
     };
-    let result = submit(home, &record).await;
+    let result = submit(home, &record, attached).await;
     record.state = match &result {
         Ok(Some(message)) => {
             record.message_id = Some(message.clone());
@@ -369,7 +421,11 @@ pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
     Ok(())
 }
 
-async fn submit(home: &Path, record: &Record) -> Result<Option<String>> {
+async fn submit(
+    home: &Path,
+    record: &Record,
+    attached: impl Fn() -> Result<()>,
+) -> Result<Option<String>> {
     let target = crate::owner(
         home,
         OwnerOp::Agent {
@@ -391,6 +447,7 @@ async fn submit(home: &Path, record: &Record) -> Result<Option<String>> {
         &record.node_name,
         &record.request_id[24..],
         record.expires_at,
+        attached,
     )?
     else {
         return Ok(None);

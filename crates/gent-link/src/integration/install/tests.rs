@@ -25,6 +25,7 @@ pub(super) fn fixture(host: Host) -> (tempfile::TempDir, Layout, Spec) {
         quip_created_settings: false,
         inbox_hooks: false,
         tmux: false,
+        screen: false,
         wake_socket: None,
         claude_wake: None,
         codex_ide: None,

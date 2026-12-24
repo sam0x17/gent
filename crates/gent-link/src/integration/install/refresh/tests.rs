@@ -56,7 +56,10 @@ fn refresh_upgrades_legacy_manual_delivery_without_reinstalling_removed_integrat
                 assert!(upgraded.tmux);
                 let text = get(&layout.server);
                 let doc = Document::parse(Some(&text), Host::Codex).unwrap();
-                assert_eq!(doc.server().unwrap().unwrap()["env_vars"], json!(["TMUX"]));
+                assert_eq!(
+                    doc.server().unwrap().unwrap()["env_vars"],
+                    json!(["TMUX", "SCREENDIR"])
+                );
             }
             Host::ClaudeCode => assert!(upgraded.claude_wake.is_some()),
             Host::Quip => unreachable!("no legacy Quip installs"),
@@ -104,6 +107,7 @@ fn edited_module_blocks_only_that_target_and_foreign_installs_are_not_adopted() 
 fn refresh_recovers_interrupted_removal_and_keeps_custom_codex_routes() {
     let (_root, layout, mut spec) = fixture(Host::Codex);
     config::initialize(&spec.home, "refresh").unwrap();
+    spec.tmux = true; // Previously released configuration forwarded TMUX only.
     spec.wake_socket = Some(layout.directory.join("custom.sock"));
     spec.codex_ide =
         Some(vscode::Installation::select(layout.directory.join("vscode-settings.json")).unwrap());
@@ -111,6 +115,7 @@ fn refresh_recovers_interrupted_removal_and_keeps_custom_codex_routes() {
     refresh_one(&spec.home, &layout, &spec.binary).unwrap();
     spec.inbox_hooks = true;
     spec.tmux = true;
+    spec.screen = true;
     assert_eq!(layout.read().unwrap().1.installed, Some(spec.clone()));
     let (snapshot, mut state) = layout.read().unwrap();
     state.pending = Some(Transition { after: None });
@@ -160,6 +165,7 @@ fn codex_refresh_preserves_tool_approval_preferences_but_rejects_changed_command
     updated.wake_socket = Some(layout.directory.join("native.sock"));
     updated.inbox_hooks = true;
     updated.tmux = true;
+    updated.screen = true;
     mutate(&layout, &spec.home, Some(updated.clone())).unwrap();
     let text = get(&layout.server);
     let doc = Document::parse(Some(&text), Host::Codex).unwrap();
