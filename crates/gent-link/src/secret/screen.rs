@@ -9,7 +9,10 @@ use rustix::{
 use std::{
     fs::{self, File},
     io::Read,
-    os::{fd::AsRawFd, unix::fs::symlink},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{PermissionsExt, symlink},
+    },
     path::{Path, PathBuf},
     process::Stdio,
     time::Duration,
@@ -50,6 +53,10 @@ fn single_display(server: u32) -> Option<PathBuf> {
     let mut display = None;
     for entry in fs::read_dir(format!("/proc/{server}/fd")).ok()? {
         let path = fs::read_link(entry.ok()?.path()).ok()?;
+        if path.as_os_str().as_encoded_bytes().starts_with(b"/dev/tty") {
+            // A second attachment can also be on a physical console.
+            return None;
+        }
         if path.starts_with("/dev/pts") && !path.ends_with("ptmx") {
             if display.is_some() {
                 return None;
@@ -232,7 +239,10 @@ async fn visible(target: &Target, id: &str) -> Option<bool> {
     // The private alias disappears before the fd can be reused, even when
     // a delayed -X command arrives after cancellation. No text on disk.
     let file = File::from(memfd_create("gent-screen", MemfdFlags::CLOEXEC).ok()?);
-    let alias = tempfile::tempdir().ok()?;
+    let alias = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .ok()?;
     let dir = alias.path().join("fds");
     symlink(format!("/proc/{}/fd", std::process::id()), &dir).ok()?;
     let path = dir.join(file.as_raw_fd().to_string());
