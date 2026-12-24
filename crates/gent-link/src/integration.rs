@@ -261,9 +261,9 @@ fn render_configuration(home: &Path, binary: &Path, host: Host) -> Result<Value>
     let home = home.to_str().context("Gent state path must be UTF-8")?;
     let args = ["--home", home, "mcp", "serve", "--host", host.name()];
     match host {
-        Host::Codex => {
-            Ok(json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args}}}))
-        }
+        Host::Codex => Ok(
+            json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args,"env_vars":["TMUX"]}}}),
+        ),
         Host::Quip => Ok(json!({"host":host,"mcp":{"servers":{"gent":{
             "transport":"stdio","connection_scope":"chat","executable":binary,"cwd":home,"args":args,
             "inherit_environment":["HOME","QUIP_SESSION_ID","QUIP_HOME","QUIP_CONFIG_HOME","QUIP_MCP_SCOPE"]
@@ -422,6 +422,10 @@ impl Bindings {
             wake_endpoint: None,
         })
     }
+    pub(crate) fn host(&self) -> Host {
+        self.host
+    }
+
     pub fn credential(
         &mut self,
         client: &str,

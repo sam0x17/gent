@@ -1,7 +1,10 @@
 //! File-only credential handoffs, interoperable with standard age X25519 armor.
+pub(crate) mod entry;
 mod files;
+mod terminal;
 #[cfg(test)]
 mod tests;
+mod tmux;
 
 use age::{
     armor::{ArmoredReader, ArmoredWriter, Format},
@@ -21,6 +24,8 @@ use zeroize::Zeroizing;
 
 #[derive(clap::Subcommand)]
 pub enum Command {
+    /// Complete one pending private request in this foreground terminal.
+    Enter(entry::Args),
     /// Create a fresh private identity file and show its public recipient and handoff URL.
     Keygen {
         #[arg(long)]
@@ -48,6 +53,7 @@ pub enum Command {
 
 pub fn execute(command: Command) -> Result<Value> {
     match command {
+        Command::Enter(_) => anyhow::bail!("secret entry requires a live Gent node"),
         Command::Keygen { identity } => {
             let key = x25519::Identity::generate();
             let recipient = key.to_public().to_string();
@@ -65,17 +71,7 @@ pub fn execute(command: Command) -> Result<Value> {
         } => {
             let recipient = parse_recipient(&recipient)?;
             let plaintext = files::read(&input, MAX_SECRET, false)?;
-            let encryptor = age::Encryptor::with_recipients(std::iter::once(
-                &recipient as &dyn age::Recipient,
-            ))?;
-            let armor = ArmoredWriter::wrap_output(Vec::new(), Format::AsciiArmor)?;
-            let mut encrypted = encryptor.wrap_output(armor)?;
-            encrypted.write_all(&plaintext)?;
-            let envelope = encrypted.finish()?.finish()?;
-            ensure!(
-                envelope.len() <= MAX_ARMOR,
-                "encrypted handoff exceeds message limit"
-            );
+            let envelope = seal_bytes(&recipient, &plaintext)?;
             files::publish(&out, |file| file.write_all(&envelope))?;
             Ok(json!({"state": "sealed"}))
         }
@@ -97,6 +93,24 @@ pub fn execute(command: Command) -> Result<Value> {
             Ok(json!({"state": "opened"}))
         }
     }
+}
+
+fn seal_bytes(recipient: &x25519::Recipient, plaintext: &[u8]) -> Result<Vec<u8>> {
+    ensure!(
+        (1..=MAX_SECRET).contains(&plaintext.len()),
+        "invalid secret size"
+    );
+    let encryptor =
+        age::Encryptor::with_recipients(std::iter::once(recipient as &dyn age::Recipient))?;
+    let armor = ArmoredWriter::wrap_output(Vec::new(), Format::AsciiArmor)?;
+    let mut encrypted = encryptor.wrap_output(armor)?;
+    encrypted.write_all(plaintext)?;
+    let envelope = encrypted.finish()?.finish()?;
+    ensure!(
+        envelope.len() <= MAX_ARMOR,
+        "encrypted handoff exceeds message limit"
+    );
+    Ok(envelope)
 }
 
 fn parse_recipient(encoded: &str) -> Result<x25519::Recipient> {

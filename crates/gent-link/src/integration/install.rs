@@ -53,6 +53,8 @@ struct Spec {
     quip_created_settings: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     inbox_hooks: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    tmux: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wake_socket: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,11 +89,14 @@ impl Spec {
                 "installation paths cannot contain control characters"
             );
         }
-        super::configure_wake(
-            render_configuration(&self.home, &self.binary, host)?,
-            host,
-            self.wake_socket.as_deref(),
-        )
+        let mut config = render_configuration(&self.home, &self.binary, host)?;
+        if host == Host::Codex && !self.tmux {
+            config["mcp_servers"]["gent"]
+                .as_object_mut()
+                .expect("Codex entry")
+                .remove("env_vars");
+        }
+        super::configure_wake(config, host, self.wake_socket.as_deref())
     }
 }
 
@@ -716,6 +721,7 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
             binary: std::fs::canonicalize(std::env::current_exe()?)?,
             quip_created_settings: false,
             inbox_hooks: args.host != Host::Quip,
+            tmux: args.host == Host::Codex,
             wake_socket,
             claude_wake: None,
             codex_ide: None,

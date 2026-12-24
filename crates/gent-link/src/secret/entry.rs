@@ -1,0 +1,425 @@
+//! A host-bound request carries only a public label. The owner helper alone
+//! runs the terminal, holds the one-use age identity and publishes the file.
+use super::{files, open, seal_bytes, terminal, tmux};
+use crate::{integration::Host, managed_file, node_home};
+use age::x25519;
+use anyhow::{Context, Result, ensure};
+use gent_daemon::config;
+use gent_protocol::{
+    AgentOp, OwnerOp, Request, secret_handoff::ENTRY_LIFETIME_SECONDS as LIFETIME,
+};
+use rmcp::model::Tool;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+
+const RETAIN: u64 = 86_400;
+
+#[derive(clap::Args)]
+pub struct Args {
+    /// Omit only if exactly one request is pending on this node.
+    request_id: Option<String>,
+    #[arg(long, requires_all = ["expect_generation", "expect_node", "request_id"])]
+    expect_chat: Option<String>,
+    #[arg(long, requires = "expect_chat")]
+    expect_generation: Option<u64>,
+    #[arg(long, requires = "expect_chat")]
+    expect_node: Option<String>,
+}
+
+pub(crate) fn tool() -> Tool {
+    serde_json::from_value(json!({
+        "name":"gent_secret_request",
+        "description":"Only when the user explicitly offers a secret for this registered chat. Ask Gent for private terminal entry. Supply a short non-sensitive purpose and a new UUIDv7 from gent_request_ids. Never include the value. In Codex before the first call, show a short progress message with Gent Secrets and the final 12 characters of request_id so the tmux popup can find this pane. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path on this host. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["request_id","purpose"],"properties":{
+            "request_id":{"type":"string","format":"uuid"},
+            "purpose":{"type":"string","minLength":1,"maxLength":48,"description":"Public label such as Stripe test API key. Use letters, digits, spaces and ._/- only."}
+        }}
+    })).expect("secret request schema")
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Input {
+    request_id: String,
+    purpose: String,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum State {
+    Pending,
+    Entering,
+    Installed,
+    Cancelled,
+    Failed,
+    Expired,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    request_id: String,
+    cluster_id: String,
+    node_id: String,
+    node_name: String,
+    chat_id: String,
+    chat_name: String,
+    registration_generation: u64,
+    host: Host,
+    purpose: String,
+    expires_at: u64,
+    state: State,
+    message_id: Option<String>,
+}
+
+fn now() -> Result<u64> {
+    Ok(SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs())
+}
+
+fn issued(id: &str) -> Result<u64> {
+    let parsed = Uuid::parse_str(id)
+        .ok()
+        .filter(|v| {
+            v.to_string() == id
+                && v.get_version_num() == 7
+                && v.get_variant() == uuid::Variant::RFC4122
+        })
+        .context("use a canonical UUIDv7 from gent_request_ids")?;
+    Ok(parsed
+        .get_timestamp()
+        .context("missing request timestamp")?
+        .to_unix()
+        .0)
+}
+
+fn directory(home: &Path) -> Result<PathBuf> {
+    let dir = home.join("secret-requests");
+    config::private_dir(&dir)?;
+    Ok(dir)
+}
+
+fn valid_purpose(s: &str) -> bool {
+    (1..=48).contains(&s.len())
+        && s.trim() == s
+        && s.bytes().any(|b| b.is_ascii_alphanumeric())
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ._/-".contains(&b))
+}
+
+impl Record {
+    fn load(dir: &Path, id: &str) -> Result<Self> {
+        let stamp = issued(id)?;
+        // The helper replaces the record atomically. A reader of the old
+        // inode can observe its link count drop during publication.
+        let read = || files::read(&dir.join(id), 4096, true);
+        let bytes = read()
+            .or_else(|_| read())
+            .context("secret request unavailable")?;
+        let record: Self = serde_json::from_slice(&bytes).context("invalid secret request")?;
+        ensure!(
+            record.request_id == id
+                && valid_purpose(&record.purpose)
+                && record.expires_at == stamp + LIFETIME,
+            "invalid secret request"
+        );
+        Ok(record)
+    }
+    fn save(&self, dir: &Path) -> Result<()> {
+        config::write_private(&dir.join(&self.request_id), &serde_json::to_vec(self)?)
+    }
+    fn current(&self, now: u64) -> State {
+        if matches!(self.state, State::Pending | State::Entering) && now >= self.expires_at {
+            State::Expired
+        } else {
+            self.state
+        }
+    }
+    fn output(&self, home: &Path) -> PathBuf {
+        home.join("secrets").join(&self.request_id)
+    }
+    fn status(&self, home: &Path, created: bool) -> Result<Value> {
+        let state = self.current(now()?);
+        let mut status = json!({"version":1,"created":created,"request_id":self.request_id,"chat_id":self.chat_id,
+            "registration_generation":self.registration_generation,"node_id":self.node_id,
+            "node_name":self.node_name,"expires_at":self.expires_at,"state":state});
+        match state {
+            State::Installed => {
+                status["path"] = json!(self.output(home));
+                status["message_id"] = json!(self.message_id);
+                status["next_action"] = json!(
+                    "Use the file by path. Never print its contents. Installation does not verify the credential."
+                );
+            }
+            State::Pending => {
+                status["command"] = json!(format!("gent secret enter {}", self.request_id));
+                status["next_action"] = json!(
+                    "Have the user run command in a separate trusted terminal on node_name. Never run it for them. Check status with identical arguments."
+                );
+            }
+            State::Entering => {
+                status["next_action"] = json!(
+                    "Wait by repeating gent_secret_request with identical arguments. Never create a second request."
+                )
+            }
+            _ => {
+                status["next_action"] =
+                    json!("Stop. Do not request another secret without new user authorization.")
+            }
+        }
+        Ok(status)
+    }
+}
+
+fn records(dir: &Path, time: u64) -> Result<Vec<Record>> {
+    let mut records = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(id) = name.to_str() else { continue };
+        let Ok(stamp) = issued(id) else { continue };
+        if stamp.saturating_add(RETAIN) < time {
+            fs::remove_file(entry.path())?;
+        } else {
+            records.push(Record::load(dir, id)?);
+        }
+    }
+    Ok(records)
+}
+
+fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
+    let _lock = managed_file::lock(&dir.join("requests.lock"))?;
+    let time = now()?;
+    if dir.join(&record.request_id).try_exists()? {
+        let old = Record::load(dir, &record.request_id)?;
+        ensure!(
+            old.chat_id == record.chat_id
+                && old.cluster_id == record.cluster_id
+                && old.node_id == record.node_id
+                && old.host == record.host
+                && old.registration_generation == record.registration_generation
+                && old.purpose == record.purpose,
+            "secret request unavailable or changed"
+        );
+        return Ok((old, false));
+    }
+    ensure!(
+        record.expires_at > time && record.expires_at <= time + LIFETIME + 60,
+        "stale request ID, use gent_request_ids"
+    );
+    let recent = records(dir, time)?;
+    ensure!(recent.len() < 1024, "too many recent secret requests");
+    ensure!(
+        !recent.iter().any(|r| r.chat_id == record.chat_id
+            && matches!(r.current(time), State::Pending | State::Entering)),
+        "this chat already has an active secret request, use its original arguments"
+    );
+    record.save(dir)?;
+    Ok((record, true))
+}
+
+pub(crate) async fn request(
+    home: &Path,
+    host: Host,
+    credential: String,
+    arguments: Value,
+) -> Result<Value> {
+    let Input {
+        request_id,
+        purpose,
+    } = serde_json::from_value(arguments)
+        .map_err(|_| anyhow::anyhow!("expected request_id and purpose"))?;
+    ensure!(
+        valid_purpose(&purpose),
+        "use a short non-sensitive purpose with letters, digits, spaces or ._/-"
+    );
+    let expires_at = issued(&request_id)? + LIFETIME;
+    let identity = gent_daemon::request(
+        home,
+        Request::Agent {
+            credential,
+            action: AgentOp::Identity,
+        },
+    )
+    .await?;
+    let agent = &identity["agent"];
+    ensure!(
+        identity["node_kind"] == "native"
+            && identity["messaging_enabled"] == true
+            && agent["node_id"] == identity["transport_node"],
+        "native messaging must be enabled"
+    );
+    let string = |v: &Value| {
+        v.as_str()
+            .map(String::from)
+            .context("missing chat metadata")
+    };
+    let dir = directory(home)?;
+    let (record, new) = create(
+        &dir,
+        Record {
+            cluster_id: string(&identity["cluster_id"])?,
+            node_id: string(&agent["node_id"])?,
+            node_name: string(&identity["node_name"])?,
+            chat_id: string(&agent["id"])?,
+            chat_name: string(&agent["name"])?,
+            registration_generation: identity["registration_generation"]
+                .as_u64()
+                .context("missing chat generation")?,
+            request_id,
+            purpose,
+            host,
+            expires_at,
+            state: State::Pending,
+            message_id: None,
+        },
+    )?;
+    let popup = new && host != Host::Quip && tmux::launch(home, host, &record.request_id).await;
+    if popup || record.current(now()?) == State::Entering {
+        let start = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            let updated = Record::load(&dir, &record.request_id)?;
+            if !matches!(updated.current(now()?), State::Entering | State::Pending)
+                || start.elapsed() >= Duration::from_secs(20)
+                || (updated.state == State::Pending && start.elapsed() >= Duration::from_secs(2))
+            {
+                return updated.status(home, new);
+            }
+        }
+    }
+    record.status(home, new)
+}
+
+fn select(dir: &Path, args: &Args) -> Result<Record> {
+    let time = now()?;
+    let record = if let Some(id) = &args.request_id {
+        Record::load(dir, id)?
+    } else {
+        let mut pending = records(dir, time)?
+            .into_iter()
+            .filter(|r| r.current(time) == State::Pending);
+        let r = pending.next().context("no pending secret request")?;
+        ensure!(
+            pending.next().is_none(),
+            "multiple requests pending, use gent secret enter REQUEST_ID"
+        );
+        r
+    };
+    ensure!(
+        record.current(time) == State::Pending,
+        "request already claimed, completed or expired"
+    );
+    if let Some(chat) = &args.expect_chat {
+        ensure!(
+            chat == &record.chat_id
+                && args.expect_generation == Some(record.registration_generation)
+                && args.expect_node.as_ref() == Some(&record.node_id),
+            "secret request binding changed"
+        );
+    }
+    Ok(record)
+}
+
+pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
+    terminal::check()?;
+    ensure!(
+        gent_daemon::machine::paused(home)?.is_none(),
+        "Gent is passive on this machine"
+    );
+    let cfg = node_home::inspect(home)?;
+    let dir = directory(home)?;
+    let mut record = {
+        let _lock = managed_file::lock(&dir.join("requests.lock"))?;
+        let mut record = select(&dir, &args)?;
+        ensure!(
+            record.node_id == cfg.node.id
+                && record.cluster_id == cfg.cluster.id
+                && record.node_name == cfg.node.name,
+            "request belongs to another node or the node was renamed"
+        );
+        config::private_dir(&home.join("secrets"))?;
+        ensure!(!record.output(home).try_exists()?, "output already exists");
+        record.state = State::Entering;
+        record.save(&dir)?;
+        record
+    };
+    let result = submit(home, &record).await;
+    record.state = match &result {
+        Ok(Some(message)) => {
+            record.message_id = Some(message.clone());
+            State::Installed
+        }
+        Ok(None) => State::Cancelled,
+        Err(_) if now()? >= record.expires_at => State::Expired,
+        Err(_) => State::Failed,
+    };
+    record.save(&dir)?;
+    if result?.is_some() {
+        eprintln!("Gent saved a new private file for this chat.");
+    } else {
+        eprintln!("Gent secret request cancelled.");
+    }
+    Ok(())
+}
+
+async fn submit(home: &Path, record: &Record) -> Result<Option<String>> {
+    let target = crate::owner(
+        home,
+        OwnerOp::Agent {
+            agent_id: record.chat_id.clone(),
+        },
+    )
+    .await?;
+    ensure!(
+        target["node_id"] == record.node_id
+            && target["revoked"] == false
+            && target["name"] == record.chat_name
+            && target["registration_generation"] == record.registration_generation,
+        "chat registration changed"
+    );
+    let Some(bytes) = terminal::prompt(
+        &record.purpose,
+        &record.chat_name,
+        record.host.name(),
+        &record.node_name,
+        &record.request_id[24..],
+        record.expires_at,
+    )?
+    else {
+        return Ok(None);
+    };
+    ensure!(now()? < record.expires_at, "secret request expired");
+    let key = x25519::Identity::generate();
+    let armor = String::from_utf8(seal_bytes(&key.to_public(), &bytes)?)?;
+    drop(bytes);
+    // Keep the private identity in this helper only. Even local daemon IPC
+    // carries standard age armor, and the owner transaction checks delivery.
+    let operation = OwnerOp::SecretDeliver {
+        recipient: record.chat_id.clone(),
+        registration_generation: record.registration_generation,
+        request_id: record.request_id.clone(),
+        armor,
+    };
+    let receipt = crate::owner(home, operation)
+        .await
+        .context("Gent could not deliver the sealed handoff")?;
+    let id = receipt["message_id"]
+        .as_str()
+        .context("missing handoff receipt")?;
+    let envelope = receipt["armor"]
+        .as_str()
+        .context("missing sealed handoff")?;
+    let value = open(&key, envelope.as_bytes())
+        .map_err(|_| anyhow::anyhow!("cannot open sealed handoff"))?;
+    ensure!(now()? < record.expires_at, "secret request expired");
+    config::private_dir(&home.join("secrets"))?;
+    files::publish(&record.output(home), |file| file.write_all(&value))?;
+    Ok(Some(id.to_owned()))
+}

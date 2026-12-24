@@ -124,6 +124,7 @@ fn refresh_one(home: &Path, layout: &Layout, binary: &Path) -> Result<Value> {
         }
     }
     desired.inbox_hooks = layout.host != Host::Quip;
+    desired.tmux = layout.host == Host::Codex;
     let changed = state.installed.as_ref() != Some(&desired)
         || layout
             .edits(state.installed.as_ref(), Some(&desired), false, true)?

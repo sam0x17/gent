@@ -317,6 +317,32 @@ Distinguish a mobile notification from a chat turn or user response. A notificat
 
 All support `--json`. Cleanup runs automatically at startup and every 15 minutes. These owner commands require no model call. Message limits and the UUIDv7 chat-request contract are documented in [message history and retries](local-proof.md#message-history-and-retries); encrypted transport and provider histories are separate.
 
+## Give this chat an API key
+
+Tell a registered native chat “I have a staging API key for you. Request it through Gent Secrets.” Keep the key out of the conversation.
+
+1. In tmux, look for a **Gent Secrets** popup. Verify the purpose, chat, node and public reference. The chat supplies the purpose. If the destination is unexpected, press Esc.
+2. If no popup appears, open a separate terminal on the named Gent node. Over SSH this can be a second pane on the same server. Run `gent secret enter REQUEST_ID` using the ID the chat supplies. With exactly one pending request, `gent secret enter` also works. Use the same Gent home as the requesting chat.
+3. Type or paste only in the masked field. Use a single printable ASCII line up to 32 KiB. Press Enter to encrypt and send, Ctrl-U to clear, or Esc or Ctrl-C to cancel. For multiline or binary data, use the file flow below.
+
+Gent creates a **persistent, mode-0600 file** at `secrets/REQUEST_ID` under the node’s Gent home. The chat gets a receipt and the path, so it can pass the file to the intended application. Remove the file when finished. The terminal, clipboard, SSH host, OS user and application must be trusted. Other processes with the same account privileges, including an agent with unrestricted shell access, can read the file. Masking keeps plaintext out of normal chat and MCP traffic.
+
+### How native entry works
+
+Codex needs a visible request reference and active tool call in one tmux client. Claude Code needs the foreground parent terminal. Ambiguous, small, unsupported or disconnected clients use manual entry. A shared Codex server can retain another tmux server’s socket. Gent never chooses the most recently used pane as a fallback. Reconnect the native MCP server after an upgrade if the new tool is missing.
+
+`gent_secret_request` takes a fresh UUIDv7 from `gent_request_ids` and a public `purpose` of 1–48 characters using ASCII letters, digits, spaces and `._/-`. Repeat identical arguments for status. One live request per chat expires five minutes after UUID issuance. Changing the registration, purpose or target invalidates a retry. An interrupted claim can stay in `entering` until expiry. A retry cannot open a second prompt or recreate a deleted file. After explicit submission a disconnect cannot recall the result.
+
+Version 1 returns `created`, `request_id`, `chat_id`, `registration_generation`, `node_id`, `node_name`, `expires_at` (Unix seconds), `state` and `next_action`. Only `pending` includes the manual command. Only `installed` includes `path` and `message_id`. Stop on `cancelled`, `expired` or `failed`. A receipt records past delivery. It does not check continued file existence or whether a third party accepts the key.
+
+Native hosts such as Quip can offer their own foreground handoff on a fresh `created=true`, `pending` response from their trusted chat-scoped server. Verify the current attachment, local host and `gent_identity` binding. Suspend normal input, then directly launch the configured Gent executable with the following arguments.
+
+```text
+--home NODE_HOME secret enter REQUEST_ID --expect-chat CHAT_ID --expect-generation GENERATION --expect-node NODE_ID
+```
+
+The helper owns the single-use claim and terminal. Read status again after it exits. A remote client must direct the user to the request node. This interface has no remote submission endpoint and does not import a host’s memory-only secrets.
+
 ## Send a credential through a chat
 
 On the destination machine, create a fresh handoff key in a private directory.

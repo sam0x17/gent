@@ -90,6 +90,9 @@ impl GentMcp {
         {
             tools.push(crate::gateway::downloads::tool());
         }
+        if matches!(self.credentials, Credentials::Host(_)) {
+            tools.push(crate::secret::entry::tool());
+        }
         if let Credentials::Host(bindings) = &self.credentials
             && bindings
                 .lock()
@@ -934,8 +937,14 @@ impl ServerHandler for GentMcp {
         };
         let inbox_credential = credential.clone();
         let mut file_checkin_ids = std::collections::BTreeSet::new();
-        let result = if operation == "inbox" && !matches!(self.credentials, Credentials::Remote(_))
-        {
+        let result = if operation == "secret_request" {
+            let Credentials::Host(bindings) = &self.credentials else {
+                return Err(ErrorData::invalid_params("native chat required", None));
+            };
+            let host = bindings.lock().expect("host bindings lock poisoned").host();
+            crate::secret::entry::request(&self.home, host, credential, Value::Object(arguments))
+                .await
+        } else if operation == "inbox" && !matches!(self.credentials, Credentials::Remote(_)) {
             receiving::inbox(&self.home, credential, arguments.get("message_id"))
                 .await
                 .map(|page| {

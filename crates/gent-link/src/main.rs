@@ -108,7 +108,7 @@ enum Command {
         #[command(subcommand)]
         command: backup::Command,
     },
-    /// Seal or open a small secret using local files and an age recipient.
+    /// Complete a private chat request, or seal and open files using age.
     Secret {
         #[command(subcommand)]
         command: secret::Command,
@@ -689,6 +689,21 @@ async fn execute(mut cli: Cli) -> Result<()> {
         .clone()
         .or_else(|| std::env::var_os("GENT_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".gent")));
+    // Enter owns its terminal. No other interactive prompts may precede it.
+    if let Some(Command::Secret {
+        command: secret::Command::Enter(args),
+    }) = cli.command
+    {
+        ensure!(
+            !cli.json && !cli.verbose,
+            "secret entry needs an interactive terminal"
+        );
+        let home = node_home::resolve(
+            &root.context("cannot find Gent home")?,
+            cli.context.as_deref(),
+        )?;
+        return secret::entry::enter(&home, args).await;
+    }
     if let Some(ref root) = root
         && !machine::proceed(&cli, root).await?
     {

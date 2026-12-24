@@ -1016,6 +1016,12 @@ impl StoreSession<'_> {
     fn owner(&mut self, action: OwnerOp, health: &crate::sync::health::Health) -> Result<Value> {
         match action {
             OwnerOp::HumanInbox { action } => self.human_owner(*action),
+            OwnerOp::SecretDeliver {
+                recipient,
+                registration_generation,
+                request_id,
+                armor,
+            } => self.deliver_secret(&recipient, registration_generation, &request_id, &armor),
             OwnerOp::WebDeliveryDemand { node_id } => self.web_delivery_demand(&node_id),
             OwnerOp::WebDeliveryChecked {
                 node_id,

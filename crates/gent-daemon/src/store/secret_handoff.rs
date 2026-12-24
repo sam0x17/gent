@@ -70,6 +70,45 @@ pub(super) fn file_part(armor: &str) -> Result<FilePart> {
 }
 
 impl StoreSession<'_> {
+    // The interactive helper consumes the handoff for this chat inside the
+    // owner transaction. No second inbox wake or race with an agent inbox read.
+    pub(super) fn deliver_secret(
+        &mut self,
+        recipient: &str,
+        generation: u64,
+        request_id: &str,
+        armor: &str,
+    ) -> Result<Value> {
+        let issued = requests::issued(request_id).context(UNAVAILABLE)?;
+        ensure!(
+            self.timestamp < issued + gent_protocol::secret_handoff::ENTRY_LIFETIME_SECONDS as i64,
+            "secret request expired"
+        );
+        let target = self.get_agent(recipient)?;
+        ensure!(
+            !target.revoked
+                && target.node_id == self.identity.node.id()
+                && self.state.may_exchange_data(&target.node_id)
+                && self.registration_generation(&target)? == generation,
+            UNAVAILABLE
+        );
+        let file = file_part(armor)?;
+        let sender =
+            self.service_agent("secret_handoff_credential", "Gent Secrets", "gent-secrets")?;
+        let sent = self.send(
+            &sender,
+            recipient,
+            request_id,
+            String::new(),
+            vec![file],
+            SendContext::default(),
+        )?;
+        let id = sent["message_id"].as_str().context(UNAVAILABLE)?;
+        let receipt = self.secret_read(&target, id)?;
+        self.acknowledge(&target, id)?;
+        Ok(receipt)
+    }
+
     pub(super) fn secret_read(&self, who: &Agent, id: &str) -> Result<Value> {
         let message = self.message(id)?;
         ensure!(

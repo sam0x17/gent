@@ -1,0 +1,241 @@
+//! Read one value only from the foreground owner terminal. Keep paste frames
+//! separate from keyboard commands, including when split across reads.
+use super::MAX_SECRET;
+use anyhow::{Result, ensure};
+use rustix::termios::{self, OptionalActions, SpecialCodeIndex, Termios};
+use std::{
+    io::{self, IsTerminal, Write},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use zeroize::{Zeroize, Zeroizing};
+
+pub(super) fn check() -> Result<()> {
+    let input = io::stdin();
+    let output = io::stderr();
+    ensure!(
+        input.is_terminal()
+            && output.is_terminal()
+            && termios::ttyname(&input, Vec::new())? == termios::ttyname(&output, Vec::new())?
+            && termios::tcgetpgrp(&input)? == rustix::process::getpgrp(),
+        "open a foreground terminal for private entry"
+    );
+    Ok(())
+}
+
+struct Raw(Termios);
+impl Raw {
+    fn start() -> Result<Self> {
+        check()?;
+        let saved = termios::tcgetattr(io::stdin())?;
+        let mut raw = saved.clone();
+        raw.make_raw();
+        raw.special_codes[SpecialCodeIndex::VMIN] = 0;
+        raw.special_codes[SpecialCodeIndex::VTIME] = 2;
+        termios::tcsetattr(io::stdin(), OptionalActions::Flush, &raw)?;
+        let guard = Self(saved);
+        ensure!(
+            !termios::tcgetattr(io::stdin())?
+                .local_modes
+                .contains(termios::LocalModes::ECHO),
+            "cannot disable terminal echo"
+        );
+        Ok(guard)
+    }
+}
+impl Drop for Raw {
+    fn drop(&mut self) {
+        let _ = io::stderr().write_all(b"\x1b[?2004l\x1b[?25h\x1b[0m\r\x1b[2K");
+        let _ = termios::tcsetattr(io::stdin(), OptionalActions::Flush, &self.0);
+    }
+}
+
+#[derive(PartialEq, Debug)]
+enum Event {
+    Wait,
+    Cancel,
+    Submit,
+    Invalid,
+}
+struct Field {
+    value: Zeroizing<Vec<u8>>,
+    paste: bool,
+    escape: usize,
+    invalid: bool,
+}
+impl Field {
+    fn new() -> Self {
+        Self {
+            value: Zeroizing::new(Vec::with_capacity(MAX_SECRET)),
+            paste: false,
+            escape: 0,
+            invalid: false,
+        }
+    }
+
+    fn feed(&mut self, byte: u8) -> Event {
+        if self.escape > 0 {
+            let sequence = if self.paste {
+                b"\x1b[201~"
+            } else {
+                b"\x1b[200~"
+            };
+            if byte == sequence[self.escape] {
+                self.escape += 1;
+                if self.escape == sequence.len() {
+                    self.paste = !self.paste;
+                    self.escape = 0;
+                }
+                return Event::Wait;
+            }
+            self.escape = 0;
+            self.invalid = true;
+        }
+        match byte {
+            27 => self.escape = 1,
+            3 | 4 if !self.paste => return Event::Cancel,
+            21 if !self.paste => {
+                self.value.zeroize();
+                self.invalid = false;
+            }
+            8 | 127 if !self.paste => {
+                if let Some(last) = self.value.last_mut() {
+                    last.zeroize();
+                    self.value.pop();
+                }
+            }
+            b'\r' if !self.paste => {
+                if self.invalid || self.value.iter().all(u8::is_ascii_whitespace) {
+                    self.value.zeroize();
+                    self.invalid = false;
+                    return Event::Invalid;
+                }
+                return Event::Submit;
+            }
+            32..=126 if self.value.len() < MAX_SECRET => self.value.push(byte),
+            _ => self.invalid = true,
+        }
+        Event::Wait
+    }
+}
+
+pub(super) fn prompt(
+    purpose: &str,
+    chat: &str,
+    host: &str,
+    node: &str,
+    reference: &str,
+    expires_at: u64,
+) -> Result<Option<Zeroizing<Vec<u8>>>> {
+    let _guard = Raw::start()?;
+    let input = io::stdin();
+    let mut out = io::stderr().lock();
+    let label = |s: &str| {
+        crate::display::visible(s)
+            .chars()
+            .take(36)
+            .collect::<String>()
+    };
+    write!(
+        out,
+        concat!(
+            "\x1b[?2004h\x1b[?25l\r\n",
+            "  \x1b[1;36mGent Secrets\x1b[0m    Private terminal entry    {}\r\n\r\n",
+            "  Purpose     \x1b[1m{}\x1b[0m\r\n  Chat        {}  ({})\r\n",
+            "  Node        {}\r\n\r\n",
+            "  Saves a new private file readable by this OS user.\r\n",
+            "  Enter  Encrypt and send    Esc  Cancel    Ctrl-U  Clear\r\n\r\n"
+        ),
+        reference,
+        purpose,
+        label(chat),
+        host,
+        label(node),
+    )?;
+    let mut field = Field::new();
+    let mut buffer = Zeroizing::new([0u8; 1024]);
+    let mut hint = "Paste or type a single-line key";
+    let mut previous = "";
+    loop {
+        let display = if field.invalid {
+            "Invalid input. Ctrl-U to clear"
+        } else if field.value.is_empty() {
+            hint
+        } else {
+            "••••••••••••"
+        };
+        if display != previous {
+            write!(out, "\r\x1b[2K  Value       \x1b[36m{display}\x1b[0m")?;
+            out.flush()?;
+            previous = display;
+        }
+        ensure!(
+            SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() < expires_at,
+            "secret request expired"
+        );
+        // Avoid an additional buffered copy in the process-wide stdin reader.
+        let n = rustix::io::read(&input, &mut buffer[..])?;
+        if n == 0 {
+            if field.escape == 1 && !field.paste {
+                return Ok(None);
+            }
+            check()?;
+            continue;
+        }
+        ensure!(
+            termios::tcgetpgrp(&input)? == rustix::process::getpgrp(),
+            "terminal disconnected"
+        );
+        for (index, &byte) in buffer[..n].iter().enumerate() {
+            match field.feed(byte) {
+                Event::Wait => {}
+                Event::Cancel => return Ok(None),
+                Event::Submit if index + 1 == n => return Ok(Some(field.value)),
+                Event::Submit => field.invalid = true,
+                Event::Invalid => hint = "Use a nonempty printable ASCII key, up to 32 KiB",
+            }
+        }
+        buffer.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn feed(field: &mut Field, input: &[u8]) -> Event {
+        for byte in input {
+            let event = field.feed(*byte);
+            if event != Event::Wait {
+                return event;
+            }
+        }
+        Event::Wait
+    }
+    #[test]
+    fn paste_frames_and_editing() {
+        let mut field = Field::new();
+        assert_eq!(feed(&mut field, b"ab\x7f\x1b[20"), Event::Wait);
+        assert_eq!(feed(&mut field, b"0~c\x1b[201~"), Event::Wait);
+        assert_eq!(field.feed(13), Event::Submit);
+        assert_eq!(&*field.value, b"ac");
+        assert_eq!(feed(&mut field, b"\x15\r"), Event::Invalid);
+        assert_eq!(field.feed(3), Event::Cancel);
+    }
+    #[test]
+    fn invalid_paste_cannot_submit_a_prefix() {
+        let mut field = Field::new();
+        for bad in [
+            b"line\rbreak".as_slice(),
+            b"\x03",
+            b"\0",
+            b"",
+            &[b'x'; MAX_SECRET + 1],
+        ] {
+            assert_eq!(feed(&mut field, b"\x1b[200~"), Event::Wait);
+            assert_eq!(feed(&mut field, bad), Event::Wait);
+            assert_eq!(feed(&mut field, b"\x1b[201~\r"), Event::Invalid);
+            assert!(field.value.is_empty());
+        }
+        assert_eq!(feed(&mut field, &[b'x'; MAX_SECRET]), Event::Wait);
+        assert_eq!(field.feed(13), Event::Submit);
+    }
+}

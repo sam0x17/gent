@@ -69,7 +69,7 @@ shlex = "2"
 tempfile.workspace = true
 toml_edit = { version = "0.25", features = ["serde"] }
 jsonc-parser = { version = "0.34", features = ["cst"] }
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "termios"] }
 reqwest.workspace = true
 getrandom.workspace = true
 

@@ -7,9 +7,11 @@ description: Use Gent MCP for requested chat communication, authorized coordinat
 
 Use Gent only for communication the user authorized.
 
-For new native work prefer the local Gent server with `gent_file_paths`. A remote connector has a separate inbox, even on desktop. Only on that route, if listed and no handle is retained here, call `gent_conversation_open` once and keep `conversation`. Call `gent_register` with the actual host label. Omit `name` for the title. Reconnect with `gent_identity` on the original route. Never invent credentials or selectors.
+When the user offers a key for this chat, use `gent_secret_request` if listed. Never ask for the value in chat.
 
-Use `gent_resolve {name, node?, provider?}` with any specified node. Native and web matches require a choice. Use `selected.chat_id` for sends, relay and retries. Ask on unresolved ambiguity. Report denied or absent targets. Never guess IDs or change policy without authorization.
+Prefer native Gent with `gent_file_paths`. Remote connectors have separate inboxes. On a remote route without a saved handle, call `gent_conversation_open` once if listed and keep `conversation`. Use `gent_register` with the host label. Omit `name` for the title. Reconnect with `gent_identity` on the original route. Never invent credentials or selectors.
+
+Use `gent_resolve {name, node?, provider?}` with the specified node. Ask on ambiguity, including native vs web. Use `selected.chat_id` for sends, relay and retries. Report unavailable targets. Never guess IDs or change policy without authorization.
 
 For `gent_dashboard_publish`, recheck every fact at its source. Default to gray. Gent supplies scrolling, title and update time.
 
@@ -46,6 +48,14 @@ Outside enrollment and catch-all, record open human questions as held for catch-
 ## Recipient selection
 
 Pass any user-specified node/provider to `gent_resolve`. Matches spanning native nodes and web connectors return `ambiguous` with reason `multiple_node_kinds`. Use the intended logical node or exact chat ID. Within one node kind, the newest exact match by `last_activity_at` wins when all timestamps are known and the newest is unique. Never rank by `last_seen`, which is Gent contact time. An empty directory can be intentional. Keep the selected ID throughout a relay and all retries.
+
+## Accept a secret for this chat
+
+Only after a direct user offer, get a UUIDv7 from `gent_request_ids`. In Codex, immediately before calling the tool, show a progress message like “Opening Gent Secrets 123456789abc. Paste only in the private prompt.” Substitute the last 12 characters of the request ID. This helps Gent find the correct tmux pane.
+
+Call `gent_secret_request` with that `request_id` and a short public `purpose` such as `Staging API key`. Keep the value out of all messages and arguments. Only the user may operate the prompt. For `pending`, show the exact node and command for the user to run in a separate terminal there. For `entering`, wait by repeating the identical call. Use the same arguments after reconnect. Stop on cancellation, expiry or failure.
+
+Only `installed` confirms a private file. Supply its path to the intended application without reading or displaying the contents. The file persists on that node until removed. Never run the entry command yourself or automate the prompt.
 
 ## Send a secret without reading it
 

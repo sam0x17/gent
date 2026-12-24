@@ -51,7 +51,13 @@ fn refresh_upgrades_legacy_manual_delivery_without_reinstalling_removed_integrat
         assert_eq!(upgraded.home, spec.home);
         assert_eq!(upgraded.binary, spec.binary);
         match host {
-            Host::Codex => assert_eq!(upgraded.wake_socket, Some(layout.wake_socket().unwrap())),
+            Host::Codex => {
+                assert_eq!(upgraded.wake_socket, Some(layout.wake_socket().unwrap()));
+                assert!(upgraded.tmux);
+                let text = get(&layout.server);
+                let doc = Document::parse(Some(&text), Host::Codex).unwrap();
+                assert_eq!(doc.server().unwrap().unwrap()["env_vars"], json!(["TMUX"]));
+            }
             Host::ClaudeCode => assert!(upgraded.claude_wake.is_some()),
             Host::Quip => unreachable!("no legacy Quip installs"),
         }
@@ -104,6 +110,7 @@ fn refresh_recovers_interrupted_removal_and_keeps_custom_codex_routes() {
     mutate(&layout, &spec.home, Some(spec.clone())).unwrap();
     refresh_one(&spec.home, &layout, &spec.binary).unwrap();
     spec.inbox_hooks = true;
+    spec.tmux = true;
     assert_eq!(layout.read().unwrap().1.installed, Some(spec.clone()));
     let (snapshot, mut state) = layout.read().unwrap();
     state.pending = Some(Transition { after: None });
@@ -152,6 +159,7 @@ fn codex_refresh_preserves_tool_approval_preferences_but_rejects_changed_command
     let mut updated = spec.clone();
     updated.wake_socket = Some(layout.directory.join("native.sock"));
     updated.inbox_hooks = true;
+    updated.tmux = true;
     mutate(&layout, &spec.home, Some(updated.clone())).unwrap();
     let text = get(&layout.server);
     let doc = Document::parse(Some(&text), Host::Codex).unwrap();
