@@ -17,6 +17,14 @@ pub const MAX_PENDING_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub revision: i64,
+    pub icon: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Registration {
     pub id: String,
     pub node: String,
@@ -106,6 +114,8 @@ pub enum Event {
         timestamp: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         message_dates: Option<gent_protocol::directory::MessageDates>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<Profile>,
     },
     Message {
         sender: Box<Registration>,

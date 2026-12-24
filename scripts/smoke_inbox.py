@@ -39,6 +39,8 @@ def run(binary, browser=None):
                 assert daemon.poll() is None and time.monotonic() < deadline
                 time.sleep(0.05)
             a, aid = chat("Builder")
+            profile = a.call("gent_update_profile", {"icon": "git-branch", "color": "amber"})[0]
+            assert profile["agent"]["id"] == aid
             b, _ = chat("QA")
 
             def post(client, text, fields=None, **kwargs):
@@ -54,6 +56,11 @@ def run(binary, browser=None):
             assert not a.call("gent_user_context")[0]["enrolled"]
             create_tag = "gent_user_tag_create"
             tools = {t["name"]: t for t in a.rpc("tools/list", {})["result"]["tools"]}
+            appearance = tools["gent_update_profile"]["inputSchema"]["properties"]
+            assert set(appearance) == {"icon", "color"}
+            for tool in ("gent_register", "gent_rename"):
+                props = tools[tool]["inputSchema"]["properties"]
+                assert all(props[field] == choices for field, choices in appearance.items())
             schema = tools[create_tag]["inputSchema"]
             assert schema["required"] == ["name"]
             assert set(schema["properties"]) == {"name", "description", "color"}
@@ -207,7 +214,10 @@ def check_browser(base, home, sender):
             assert server.poll() is None and time.monotonic() < deadline
             time.sleep(0.05)
         script = Path(__file__).resolve().with_name("inbox_browser.mjs")
-        subprocess.run(["node", script, str(port), key], cwd=script.parent.parent, check=True, timeout=90)
+        tools = sender.rpc("tools/list", {})["result"]["tools"]
+        profile = next(t for t in tools if t["name"] == "gent_update_profile")
+        icons = profile["inputSchema"]["properties"]["icon"]["enum"]
+        subprocess.run(["node", script, str(port), key, json.dumps(icons)], cwd=script.parent.parent, check=True, timeout=90)
         items = sender.call("gent_inbox")[0]
         assert sum(m["text"].endswith("\nNo") for m in items) == 1
         assert any(len(m.get("attachments", [])) == 2 for m in items)

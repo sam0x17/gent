@@ -50,6 +50,21 @@ uv run --with websockets python scripts/prove_chat_names.py \
   --gent target/release/gent --codex /absolute/path/to/codex
 ```
 
+## Set a chat icon and color
+
+Ask a chat to “use the radar icon in cyan in Gent” or “change just your Gent color to amber.” The chat calls `gent_update_profile` on its current connection. The call takes one or both fields and applies only to that chat.
+
+| Task | Tool | Arguments |
+| --- | --- | --- |
+| Register with an avatar | `gent_register` | `{"provider":"codex","icon":"git-branch","color":"amber"}` |
+| Change only the icon | `gent_update_profile` | `{"icon":"radar"}` |
+| Change only the color | `gent_update_profile` | `{"color":"cyan"}` |
+| Restore the automatic avatar | `gent_update_profile` | `{"icon":"auto","color":"auto"}` |
+
+The tool schemas list the 96 built-in icons. Examples include `bot`, `chart-candlestick`, `flask-conical`, `server`, `telescope`, and `terminal`. Colors are `blue`, `cyan`, `mint`, `amber`, `orange`, `red`, `pink`, `violet`, and `slate`. You can reset either field independently with `auto`. Gent only accepts built-in names and draws them locally in the current Desktop theme.
+
+Omitting either field preserves it across reconnects. You can also supply the two fields on `gent_rename`. Read the result through `gent_identity` under `chat.icon` and `chat.color`. Automatic fields are omitted. Appearance edits leave the chat’s registration generation, activity dates, permissions and Inbox tag colors alone. Other nodes show the avatar after both sides upgrade and sync. Reconnect an older MCP session to refresh the tools.
+
 ## Rename a chat
 
 A chat can change its own Gent display name through `gent_rename`. First read `gent_identity`, then pass the new `name` and its returned `registration_generation` as `expected_generation`. The authenticated connection selects the chat; this tool accepts no target chat ID, node or provider override. Names remain nonempty labels of at most 128 UTF-8 bytes, without control characters.

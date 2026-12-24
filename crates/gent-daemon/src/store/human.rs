@@ -619,7 +619,17 @@ impl StoreSession<'_> {
                         .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
                             r.get(0)
                         })?;
-                return Ok(json!({"revision":revision,"inbox":self.human_scope()}));
+                let profiles: Option<String> = self
+                    .db
+                    .query_row(
+                        "SELECT value FROM metadata WHERE key='profile_revision'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                return Ok(
+                    json!({"revision":revision,"inbox":self.human_scope(),"profile_revision":profiles}),
+                );
             }
             Action::Retag { message_id, tags } => {
                 ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);

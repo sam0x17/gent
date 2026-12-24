@@ -300,7 +300,7 @@
           if (inventory) showNodes(inventory);
         }
         break;
-      case "chats": chats(m); center.directory(m.rows || []); break;
+      case "chats": if (m.rows) window.gentIcons.setProfiles(m.rows); chats(m); center.directory(m.rows || []); break;
       case "triggers": window.gentTriggers.receive(m); break;
       case "settings": settings.receive(m); break;
       case "release_channel": settings.receiveChannel(m); break;

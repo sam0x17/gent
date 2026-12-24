@@ -40,7 +40,8 @@ def quip_bindings(base, folder, clients, codex, codex_meta):
     impostor.close()
     first = connect(session)
     first.call('gent_register', {'provider': 'codex'}, error=True)
-    identity = first.call('gent_register', {'provider': 'quip'})[0]['agent']
+    identity = first.call('gent_register', {'provider': 'quip', 'icon': 'monitor'})[0]['agent']
+    assert first.call('gent_update_profile', {'color': 'cyan'})[0]['agent']['icon'] == 'monitor'
     assert identity['name'].startswith('quip-')
     other = connect(sibling)
     other_id = other.call('gent_register', {'provider': 'quip'})[0]['agent']['id']
@@ -110,6 +111,8 @@ def main():
             aid = registered['agent']['id']
             bid = codex.call('gent_register', {'name': 'b', 'provider': 'codex'}, meta=b)[0]['agent']['id']
             assert aid != bid
+            assert codex.call('gent_update_profile', {'icon': 'git-merge'}, meta=a)[0]['agent']['id'] == aid
+            assert 'icon' not in codex.call('gent_identity', meta=b)[0]['agent']
             codex.call('gent_identity', {'threadId': a['threadId']}, error=True, meta=b)
             codex.call('gent_identity', error=True, meta={'sessionId': 'same-root'})
             assert codex.call('gent_identity', meta=b)[0]['agent']['id'] == bid
@@ -147,6 +150,8 @@ def main():
             new = call('chat-new', 'gent_register', {'name': 'new', 'provider': 'claude-code'})['agent']['id']
             child = call('chat-old', 'gent_register', {'name': 'child', 'provider': 'claude-code'}, agent='child')['agent']['id']
             assert len({aid, bid, old, new, child}) == 5
+            assert call('chat-old', 'gent_update_profile', {'icon': 'satellite'}, agent='child')['agent']['id'] == child
+            assert 'icon' not in call('chat-old', 'gent_identity')['agent']
 
             def context(host, session, event, agent=None):
                 path = Path(folder) / host / ("hooks.json" if host == "codex" else "settings.json")

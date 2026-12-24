@@ -2,6 +2,114 @@
 use crate::Agent;
 use serde::{Deserialize, Serialize};
 
+/// Chat appearance is independent of the registration label and Inbox tags.
+pub const CHAT_ICONS: &[&str] = &[
+    "activity",
+    "alarm-clock",
+    "antenna",
+    "app-window",
+    "archive",
+    "atom",
+    "audio-waveform",
+    "bell",
+    "binary",
+    "blocks",
+    "book-open",
+    "bot",
+    "box",
+    "brain-circuit",
+    "briefcase-business",
+    "bug",
+    "calendar",
+    "camera",
+    "chart-candlestick",
+    "chart-line",
+    "chart-no-axes-combined",
+    "circuit-board",
+    "clipboard-list",
+    "clock",
+    "cloud",
+    "code",
+    "compass",
+    "cpu",
+    "database",
+    "diamond",
+    "eye",
+    "feather",
+    "file-code",
+    "fish",
+    "flag",
+    "flame",
+    "flask-conical",
+    "folder-code",
+    "gauge",
+    "git-branch",
+    "git-merge",
+    "globe",
+    "graduation-cap",
+    "hard-drive",
+    "hash",
+    "headphones",
+    "heart-pulse",
+    "hexagon",
+    "inbox",
+    "key-round",
+    "laptop",
+    "layers",
+    "layout-dashboard",
+    "layout-grid",
+    "lightbulb",
+    "lock",
+    "mail",
+    "map",
+    "message-square",
+    "messages-square",
+    "microscope",
+    "monitor",
+    "moon",
+    "mountain",
+    "music",
+    "network",
+    "orbit",
+    "package-check",
+    "palette",
+    "pencil",
+    "pin",
+    "plane",
+    "puzzle",
+    "radar",
+    "radio",
+    "rocket",
+    "satellite",
+    "scan-search",
+    "search",
+    "server",
+    "settings",
+    "shield-check",
+    "ship",
+    "sparkles",
+    "star",
+    "sun",
+    "telescope",
+    "terminal",
+    "timer",
+    "triangle-alert",
+    "trophy",
+    "users",
+    "wallet",
+    "workflow",
+    "wrench",
+    "zap",
+];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appearance {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+}
+
 /// Most recent messages with known dates, independent of directory presence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageDates {
@@ -36,6 +144,8 @@ pub enum NodeKind {
 pub struct Entry {
     #[serde(flatten)]
     pub agent: Agent,
+    #[serde(flatten)]
+    pub appearance: Appearance,
     #[serde(default)]
     pub node_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,6 +248,7 @@ mod tests {
             registration_generation: None,
             can_rename: false,
             rename_request: None,
+            appearance: Default::default(),
             message_dates: MessageDates::default(),
         }
     }

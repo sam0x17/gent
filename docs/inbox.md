@@ -13,6 +13,8 @@ title alone. Use the **×** beside a chat to disconnect it and keep its
 hashtag and instructions. Removing its last automatic shared tag keeps
 it connected.
 
+The circle next to a chat’s messages uses its [Gent icon and color](providers.md#set-a-chat-icon-and-color). The chat can update that avatar independently of its hashtag.
+
 A question stays under **Needs input** until you answer it or the originating
 chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep

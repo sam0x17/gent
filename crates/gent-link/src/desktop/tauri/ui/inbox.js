@@ -720,7 +720,7 @@ window.gentInbox = (() => {
     } else detail.append(el("div", "Select a thread to read and reply.", "ib-empty"));
     layout.append(list, detail);
   }
-  let scope,
+  let profileRevision, scope,
     refreshing = false;
   function checkScope(inbox) {
     const changed = scope && scope !== inbox;
@@ -731,6 +731,8 @@ window.gentInbox = (() => {
     window.gentUI?.checking("inbox", false);
     drafts.clear();
     desktop?.clearCache();
+    profileRevision = undefined;
+    window.gentIcons?.setProfiles([]);
     updateEditor = config = directory = active = thread = selectedChat = selectedTag = null;
     filter = "";
     manageTags = pending = false;
@@ -805,7 +807,10 @@ window.gentInbox = (() => {
         activity && !rows && JSON.stringify(config?.chats) !== JSON.stringify(next.chats);
       const updated = refreshDirectory ? await send("directory") : rows;
       if (!valid()) return;
-      if (updated) directory = updated;
+      if (updated) {
+        directory = updated;
+        window.gentIcons?.setProfiles(updated);
+      }
       config = next;
       if (filter && !Object.hasOwn(config.tags, filter) &&
           !Object.values(config.chats).some((c) => c.chat_tag?.name === filter)) filter = "";
@@ -998,6 +1003,14 @@ window.gentInbox = (() => {
       if (desktop && desktopVisible) void desktop.sync(info);
       if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
       else await changes(info);
+      // Avatar refreshes must never hold up an alert or invalidate an open draft.
+      if (desktop && desktopVisible && info.profile_revision && profileRevision !== info.profile_revision) {
+        const rows = await send("directory");
+        if (scope !== info.inbox) return;
+        directory = rows;
+        window.gentIcons.setProfiles(rows);
+        profileRevision = info.profile_revision;
+      }
       if (view === "settings" && (mobile || desktopVisible)) await refreshHosts();
       if (view === "list" && !root.hidden && config?.revision !== info.revision && !sending && !refreshing)
         await load();

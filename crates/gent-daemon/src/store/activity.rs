@@ -1,7 +1,7 @@
 //! Activity replication is negotiated using an extra authenticated presence reply.
 //! Legacy peers ignore unmatched replies and never receive the new event type.
 use super::*;
-use crate::messages::Event;
+use crate::messages::{Event, Profile, wire};
 use gent_protocol::directory::MessageDates;
 use uuid::Uuid;
 
@@ -83,13 +83,27 @@ impl StoreSession<'_> {
             return Ok(true);
         }
         let timestamp = self.activity(id)?;
-        let message_dates =
-            if self.wire_version(peer)? >= crate::messages::wire::MESSAGE_DATES_VERSION {
-                Some(self.message_dates(id)?).filter(|d| *d != MessageDates::default())
-            } else {
-                None
-            };
-        let event = if let Some(dates) = message_dates {
+        let capability = self.wire_version(peer)?;
+        let profile = if capability >= wire::CHAT_PROFILE_CAPABILITY {
+            self.profile(id)?
+        } else {
+            None
+        };
+        let message_dates = if capability >= wire::MESSAGE_DATES_VERSION {
+            Some(self.message_dates(id)?).filter(|d| *d != MessageDates::default())
+        } else {
+            None
+        };
+        let event = if let Some(profile) = &profile {
+            gent_crypto::scoped_id(
+                b"gent/activity/v3\0",
+                &[
+                    peer.as_bytes(),
+                    id.as_bytes(),
+                    &serde_json::to_vec(&(timestamp, message_dates, profile))?,
+                ],
+            )
+        } else if let Some(dates) = message_dates {
             gent_crypto::scoped_id(
                 b"gent/activity/v2\0",
                 &[
@@ -119,6 +133,7 @@ impl StoreSession<'_> {
                 agent: self.registration(id)?,
                 timestamp,
                 message_dates,
+                profile,
             },
             None,
         );
@@ -142,8 +157,14 @@ impl StoreSession<'_> {
         agent: &crate::messages::Registration,
         timestamp: Option<i64>,
         message_dates: Option<MessageDates>,
+        profile: Option<Profile>,
     ) -> Result<()> {
         self.import_registration(peer, agent)?;
+        if let Some(profile) = profile
+            && !self.get_agent(&agent.id)?.revoked
+        {
+            self.import_profile(&agent.id, &profile)?;
+        }
         let valid = |t: &i64| *t > 0 && *t <= self.timestamp.saturating_add(60);
         if !self.get_agent(&agent.id)?.revoked
             && let Some(timestamp) = timestamp.filter(valid)

@@ -54,6 +54,8 @@ impl StoreSession<'_> {
         if matches!(
             action,
             AgentOp::Register { .. }
+                | AgentOp::RegisterProfile { .. }
+                | AgentOp::UpdateProfile { .. }
                 | AgentOp::Rename { .. }
                 | AgentOp::Send { .. }
                 | AgentOp::SecretSend { .. }

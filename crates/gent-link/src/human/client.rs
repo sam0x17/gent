@@ -73,7 +73,8 @@ impl Client {
                 call(&self.home, Action::Revision).await?;
                 let chats=directory(&self.home).await?.into_iter()
                     .filter(|e|!e.retired&&!e.agent.revoked&&e.agent.provider!="gent-inbox")
-                    .map(|e|json!({"id":e.agent.id,"name":e.agent.name,"node":e.node_name,"provider":e.agent.provider})).collect::<Vec<_>>();
+                    .map(|e|json!({"id":e.agent.id,"name":e.agent.name,"node":e.node_name,"provider":e.agent.provider,
+                        "icon":e.appearance.icon,"color":e.appearance.color})).collect::<Vec<_>>();
                 Ok(json!(chats))
             }
             Request::Action(Action::Paths | Action::Import { .. }) => {

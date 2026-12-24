@@ -27,7 +27,9 @@ pub const INBOX_CAPABILITY: u8 = 17;
 pub const INBOX_TAGS_CAPABILITY: u8 = 18;
 // V19 adds shared tag deletion and distinct identities for reused names.
 pub const INBOX_TAG_LIFETIME_CAPABILITY: u8 = 19;
-pub const CURRENT_CAPABILITY: u8 = INBOX_TAG_LIFETIME_CAPABILITY;
+// V20 carries optional avatar metadata on authenticated activity records.
+pub const CHAT_PROFILE_CAPABILITY: u8 = 20;
+pub const CURRENT_CAPABILITY: u8 = CHAT_PROFILE_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -47,6 +49,7 @@ pub const NEGOTIATED: &[u8] = &[
     INBOX_CAPABILITY,
     INBOX_TAGS_CAPABILITY,
     INBOX_TAG_LIFETIME_CAPABILITY,
+    CHAT_PROFILE_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.
@@ -62,10 +65,11 @@ fn check_activity_version(event: &Event, version: u8) -> Result<(), &'static str
     if let Event::ConversationActivity {
         timestamp,
         message_dates,
+        profile,
         ..
     } = event
         && version < MESSAGE_DATES_VERSION
-        && (message_dates.is_some() || timestamp.is_none())
+        && (message_dates.is_some() || profile.is_some() || timestamp.is_none())
     {
         return Err("message dates require protocol 11");
     }

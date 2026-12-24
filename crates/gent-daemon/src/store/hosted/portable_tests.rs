@@ -1116,3 +1116,30 @@ fn legacy_dashboard_migration_is_atomic_and_replays_after_hosted_restore() -> Re
     assert!(pair.parent.execute(get()).is_err());
     Ok(())
 }
+
+#[test]
+fn chat_profile_survives_web_checkpoint_restore() -> Result<()> {
+    let mut pair = fixture();
+    let node = pair.child.identity.node.id().to_owned();
+    let update = |icon: &str| AgentOp::UpdateProfile {
+        name: None,
+        expected_generation: None,
+        icon: Some(icon.into()),
+        color: Some("blue".into()),
+    };
+    call(&mut pair, 1, update("moon"))?;
+    let checkpoint = snapshot::export(pair.homes[0].path(), &node)?;
+    call(&mut pair, 1, update("sun"))?;
+    let tx = pair.parent.db.transaction()?;
+    snapshot::restore(&tx, &checkpoint, &pair.state, &node)?;
+    tx.commit()?;
+    let identity = call(&mut pair, 1, AgentOp::Identity)?;
+    assert_eq!(identity["agent"]["icon"], "moon");
+    assert_eq!(identity["agent"]["color"], "blue");
+    assert!(
+        call(&mut pair, 0, AgentOp::Identity)?["agent"]
+            .get("icon")
+            .is_none()
+    );
+    Ok(())
+}

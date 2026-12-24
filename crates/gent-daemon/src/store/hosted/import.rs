@@ -142,6 +142,7 @@ pub(super) fn import(
                 copy(parent_tx, &snapshot, table, child_id)?;
             }
         }
+        crate::store::profile::import_hosted(parent_tx, &snapshot, child_id)?;
         if snapshot.table_exists(None, "chat_message_dates")? {
             copy(parent_tx, &snapshot, "chat_message_dates", child_id)?;
         } else {

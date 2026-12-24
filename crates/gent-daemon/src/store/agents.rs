@@ -64,6 +64,7 @@ impl StoreSession<'_> {
         let generation = self.registration_generation(&agent)?;
         let mut details = serde_json::to_value(agent)?;
         details["registration_generation"] = json!(generation);
+        self.add_appearance(id, &mut details)?;
         Ok(details)
     }
 
@@ -83,6 +84,7 @@ impl StoreSession<'_> {
             "node_kind":directory::node_kind(member), "messaging_enabled":enabled,
             "transport_node":transport, "transport_node_name":self.state.state().nodes.get(transport).map(|n| &n.name),
             "delivery":"host_dependent", "remote_ready":self.remote_ready()?});
+        self.add_appearance(id, &mut value["agent"])?;
         if enabled {
             value["inbox_delivery"] = self.inbox_delivery(id)?;
         }

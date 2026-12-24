@@ -61,10 +61,15 @@ impl StoreSession<'_> {
             return Ok(());
         }
         let member = self.state.state().nodes.get(peer).context("unknown peer")?;
-        let learned_message_dates = version >= crate::messages::wire::MESSAGE_DATES_VERSION
-            && self
-                .last_wire_version(peer, &member.signing_key)?
-                .is_none_or(|previous| previous < crate::messages::wire::MESSAGE_DATES_VERSION);
+        let previous = self
+            .last_wire_version(peer, &member.signing_key)?
+            .unwrap_or_default();
+        let learned_activity = [
+            crate::messages::wire::MESSAGE_DATES_VERSION,
+            crate::messages::wire::CHAT_PROFILE_CAPABILITY,
+        ]
+        .iter()
+        .any(|&threshold| previous < threshold && version >= threshold);
         let confirmed = self.db.execute(
             "INSERT INTO wire_peers(peer,peer_key,version,confirmed_at)
              SELECT peer,peer_key,?3,?4 FROM network_links WHERE peer=?1 AND peer_key=?2
@@ -81,8 +86,8 @@ impl StoreSession<'_> {
                 self.human_sync_peer(peer)?;
             }
             // An idle publisher may learn of a reader's upgrade only from the
-            // reader's incoming record. Send its retained dates on that proof.
-            if learned_message_dates {
+            // reader's incoming record. Send retained dates and profiles on that proof.
+            if learned_activity {
                 self.confirm_activity_support(peer)?;
             }
         }

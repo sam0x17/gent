@@ -20,6 +20,21 @@ async fn inbox_tag_creation_follows_the_enrolled_http_conversation() {
             .await;
         ids.push(result["agent"]["id"].as_str().unwrap().to_owned());
     }
+    let profile = server
+        .call(
+            &client,
+            &f.token,
+            "enrolled",
+            "gent_update_profile",
+            json!({"icon":"radar","color":"mint"}),
+        )
+        .await;
+    assert_eq!(profile["agent"]["id"], ids[0]);
+    assert_eq!(profile["agent"]["icon"], "radar");
+    let other = server
+        .call(&client, &f.token, "other", "gent_identity", json!({}))
+        .await;
+    assert!(other["agent"].get("icon").is_none());
     let inbox = |action| OwnerOp::HumanInbox {
         action: Box::new(action),
     };

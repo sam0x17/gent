@@ -371,6 +371,18 @@ pub enum AgentOp {
         name: String,
         provider: String,
     },
+    RegisterProfile {
+        name: String,
+        provider: String,
+        icon: Option<String>,
+        color: Option<String>,
+    },
+    UpdateProfile {
+        icon: Option<String>,
+        color: Option<String>,
+        name: Option<String>,
+        expected_generation: Option<u64>,
+    },
     Identity,
     /// Rename only this authenticated registration, preserving its identity.
     Rename {

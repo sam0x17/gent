@@ -159,6 +159,7 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
                 "rename_request":entry.rename_request,
                 "last_activity_at":activity,
                 "name": chat.name,
+                "icon": entry.appearance.icon, "color": entry.appearance.color,
                 "node": entry.node_name.unwrap_or(chat.node_id),
                 "provider": chat.provider,
                 "state": state,

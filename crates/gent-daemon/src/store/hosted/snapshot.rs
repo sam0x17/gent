@@ -42,6 +42,7 @@ const TABLES: &[(&str, &str)] = &[
     ("restore_uncertain_messages", "message IN wm"),
     ("agent_activity", "agent IN wp"),
     ("chat_message_dates", "agent IN wa"),
+    ("chat_profiles", "agent IN wa"),
     ("recovered_sources", "target IN wa"),
     (
         "recovered_messages",
@@ -212,6 +213,8 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
     for &(table, predicate) in TABLES {
         if (table == "chat_message_dates"
             && min_capability < crate::messages::wire::MESSAGE_DATES_VERSION)
+            || (table == "chat_profiles"
+                && min_capability < crate::messages::wire::CHAT_PROFILE_CAPABILITY)
             || (table == "dashboard_times"
                 && min_capability < crate::messages::wire::DASHBOARD_TIME_VERSION)
         {
@@ -228,6 +231,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                 | "dashboard_grants"
                 | "message_admissions"
                 | "chat_message_dates"
+                | "chat_profiles"
         ) && names.is_empty()
         {
             continue;
@@ -250,6 +254,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                 | "dashboard_grants"
                 | "message_admissions"
                 | "chat_message_dates"
+                | "chat_profiles"
         ) && rows.is_empty()
         {
             continue;
@@ -380,6 +385,7 @@ pub(in crate::store) fn restore(
                 | "dashboard_grants"
                 | "message_admissions"
                 | "chat_message_dates"
+                | "chat_profiles"
         ) && !snapshot.tables.contains_key(table)
         {
             continue;
@@ -467,7 +473,12 @@ pub(in crate::store) fn restore(
             // Boards and messages merge their dependent records with each primary row.
             continue;
         }
-        if table == "dashboards" {
+        if table == "chat_profiles" {
+            if snapshot.tables.contains_key(table) {
+                parent.execute("DELETE FROM chat_profiles WHERE agent IN (SELECT id FROM agents WHERE node_id=?1)", [node])?;
+                crate::store::profile::import_hosted(parent, &source, node)?;
+            }
+        } else if table == "dashboards" {
             import::dashboards(parent, &source, node)?;
         } else {
             import::copy(parent, &source, table, node)?;

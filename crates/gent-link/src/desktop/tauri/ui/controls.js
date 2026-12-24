@@ -326,6 +326,7 @@ window.gentUI = (() => {
         const tr = tbody.insertRow(); tr.dataset.id = row.id;
         for (const [key] of columns) {
           const cell = tr.insertCell(); cell.textContent = row[key] || "—";
+          if (page === "chats" && key === "name") cell.prepend(window.gentIcons.avatar(row.id));
           if (key === "id") cell.className = "identifier";
           if (key === "state") {
             if (row.status_detail) cell.append(el("small",row.status_detail,"row-detail"));

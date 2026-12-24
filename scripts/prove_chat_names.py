@@ -78,7 +78,10 @@ def main():
                 daemon = start_daemon()
                 binding = str(root / "generic.key")
                 generic = connect("--binding", binding)
-                initial = generic.call("gent_register", {"provider": "generic"})[0]
+                generic.call("gent_register", {"provider": "generic", "icon": "⚛️"}, error=True)
+                generic.call("gent_identity", error=True)
+                initial = generic.call("gent_register", {"provider": "generic", "icon": "bot", "color": "cyan"})[0]
+                assert initial["agent"]["icon"] == "bot" and initial["agent"]["color"] == "cyan"
                 assert initial["agent"]["name"].startswith("agent-")
                 generic.close()
                 stop(daemon)
@@ -87,9 +90,25 @@ def main():
                 resumed = generic.call("gent_register", {"provider": "generic"})[0]
                 assert resumed["agent"]["id"] == initial["agent"]["id"]
                 assert resumed["agent"]["name"] == initial["agent"]["name"]
-                generic.call(
-                    "gent_rename", {"name": "chosen alias", "expected_generation": 1}
-                )
+                assert resumed["agent"]["icon"] == "bot" and resumed["agent"]["color"] == "cyan"
+                patch = "gent_update_profile"
+                for bad in [{}, {"icon": "⚡"}, {"icon": "<svg/>"}, {"color": "#ffffff"},
+                            {"icon": "atom", "chat_id": initial["agent"]["id"]}, {"name": "no"}]:
+                    generic.call(patch, bad, error=True)
+                updated = generic.call(patch, {"color": "violet"})[0]
+                assert updated["agent"]["color"] == "violet" and updated["agent"]["icon"] == "bot"
+                assert updated["registration_generation"] == 1
+                assert updated["access_route"]["mode"] == "native_stdio"
+                renamed = generic.call(
+                    "gent_rename", {"name": "chosen alias", "expected_generation": 1, "icon": "atom"}
+                )[0]
+                assert renamed["agent"]["color"] == "violet" and renamed["agent"]["icon"] == "atom"
+                resumed = generic.call("gent_register", {"provider": "generic", "icon": "gauge"})[0]
+                assert resumed["agent"]["color"] == "violet" and resumed["agent"]["icon"] == "gauge"
+                assert "color" not in generic.call(patch, {"color": "auto"})[0]["agent"]
+                assert generic.call("gent_identity")[0]["agent"]["icon"] == "gauge"
+                assert "icon" not in generic.call(patch, {"icon": "auto"})[0]["agent"]
+                checks.append("built-in icon, color, partial edits, reset, reconnect and atomic rename")
                 assert (
                     generic.call("gent_register", {"provider": "generic"})[0]["agent"][
                         "name"

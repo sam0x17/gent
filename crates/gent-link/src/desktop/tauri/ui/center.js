@@ -181,7 +181,7 @@ window.gentCenter = (() => {
       b.append(avatar(item.id), label, age);
     } else {
       b.setAttribute("aria-current", String(item.id === chat?.id));
-      b.append(item.updated_at ? avatar(item.id) : icon("message-square"), el("span", item.name));
+      b.append(avatar(item.id), el("span", item.name));
     }
     b.append(badge(tally.chats?.[item.id]));
     return b;

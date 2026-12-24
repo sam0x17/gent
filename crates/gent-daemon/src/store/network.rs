@@ -504,7 +504,8 @@ impl StoreSession<'_> {
                 agent,
                 timestamp,
                 message_dates,
-            } => self.import_activity(peer, &agent, timestamp, message_dates),
+                profile,
+            } => self.import_activity(peer, &agent, timestamp, message_dates, profile),
             Event::Receipt {
                 message_id,
                 delivered,

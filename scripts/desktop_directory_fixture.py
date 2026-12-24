@@ -8,8 +8,14 @@ from desktop_webkit_fixture import click, find, wait_for
 from mcp_client import Client
 
 
-def directory(cli, env, command):
-    rows = json.loads(subprocess.check_output([*cli, "--json", command], env=env))
+def directory(cli, env, command, *, during_rename=False):
+    result = subprocess.run([*cli, "--json", command], env=env, capture_output=True)
+    # A node rename atomically replaces config.toml. Retry the documented
+    # concurrent read within wait_for's deadline, never the rename itself.
+    if during_rename and result.returncode and result.stderr.startswith(b"gent: configuration changed; retry: "):
+        return None
+    result.check_returncode()
+    rows = json.loads(result.stdout)
     return {row["id"]: (row["name"], row.get("revoked", False)) for row in rows}
 
 
@@ -71,7 +77,7 @@ def rename(process, cli, env, kind, target, name):
     dialog = open_dialog(process, kind, target, old)
     submit_name(process, dialog, kind, old, name)
     expected = {**before, target: (name, False)}
-    wait_for(process, lambda: directory(cli, env, command) == expected, "confirmed rename to " + name)
+    wait_for(process, lambda: directory(cli, env, command, during_rename=True) == expected, "confirmed rename to " + name)
 
 
 def keyboard_menu(process, remote):

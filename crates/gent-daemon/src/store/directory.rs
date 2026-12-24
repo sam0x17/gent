@@ -49,6 +49,7 @@ impl StoreSession<'_> {
                 .optional()?,
         };
         Ok(Entry {
+            appearance: self.appearance(&agent.id)?,
             last_activity_at: self.activity(&agent.id)?,
             message_dates: if owner_view {
                 self.message_dates(&agent.id)?

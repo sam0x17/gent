@@ -764,3 +764,144 @@ async fn upgrading_only_the_reader_fetches_message_dates_from_an_idle_publisher(
     );
     Ok(())
 }
+
+fn profile(icon: Option<&str>, color: Option<&str>) -> AgentOp {
+    AgentOp::UpdateProfile {
+        name: None,
+        expected_generation: None,
+        icon: icon.map(str::to_owned),
+        color: color.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn chat_profile_changes_sync_without_activity_or_identity_changes() -> Result<()> {
+    let mut pair = Pair::new().await;
+    let id = pair.agents[0].clone();
+    let resolve = || AgentOp::Resolve {
+        name: id.clone(),
+        node: None,
+        provider: None,
+    };
+    let before = pair.agent(1, resolve())?;
+    let first = pair.agent(
+        0,
+        AgentOp::RegisterProfile {
+            name: "ignored".into(),
+            provider: "other".into(),
+            icon: Some("brain-circuit".into()),
+            color: Some("violet".into()),
+        },
+    )?;
+    assert_eq!(first["agent"]["name"], "agent-0");
+    assert_eq!(first["agent"]["provider"], "test");
+    assert_eq!(first["registration_generation"], 1);
+    super::directory_push_tests::negotiate(&mut pair);
+    let after = pair.agent(1, resolve())?;
+    assert_eq!(after["selected"]["icon"], "brain-circuit");
+    assert_eq!(after["selected"]["color"], "violet");
+    assert_eq!(
+        before["selected"]["last_activity_at"],
+        after["selected"]["last_activity_at"]
+    );
+    let saved = |pair: &Pair, i: usize| -> Result<_> {
+        let store = &pair.stores[i];
+        let session = store.network_session(&store.db, store.identity.state(&store.db)?);
+        Ok(session.profile(&id)?.unwrap())
+    };
+    let first = saved(&pair, 0)?;
+    pair.agent(0, profile(Some("brain-circuit"), None))?;
+    assert_eq!(saved(&pair, 0)?.revision, first.revision);
+    pair.agent(0, profile(None, Some("amber")))?;
+    pair.pump();
+    pair.reopen(1);
+    let updated = pair.agent(1, resolve())?;
+    assert_eq!(updated["selected"]["icon"], "brain-circuit");
+    assert_eq!(updated["selected"]["color"], "amber");
+    let cleared = pair.agent(0, profile(Some("auto"), Some("auto")))?;
+    assert_eq!(cleared["registration_generation"], 1);
+    assert!(cleared["agent"].get("icon").is_none());
+    pair.pump();
+    let store = &pair.stores[1];
+    store
+        .network_session(&store.db, store.identity.state(&store.db)?)
+        .import_profile(&id, &first)?;
+    let updated = pair.agent(1, resolve())?;
+    assert!(updated["selected"].get("icon").is_none());
+    assert!(updated["selected"].get("color").is_none());
+    assert!(saved(&pair, 1)?.revision > first.revision);
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_profile_rename_is_atomic_and_retries_cannot_revert_later_edits() -> Result<()> {
+    let mut pair = Pair::new().await;
+    let rename = |icon: &str| AgentOp::UpdateProfile {
+        name: Some("new".into()),
+        expected_generation: Some(1),
+        icon: Some(icon.into()),
+        color: Some("cyan".into()),
+    };
+    for icon in [
+        "",
+        "rocket ",
+        "⚡",
+        "😀\u{202e}",
+        "<img>",
+        "https://example.com",
+    ] {
+        assert!(pair.agent(0, rename(icon)).is_err());
+    }
+    assert!(pair.agent(0, profile(None, Some("bad"))).is_err());
+    assert!(pair.agent(0, profile(None, None)).is_err());
+    let original = pair.agent(0, AgentOp::Identity)?;
+    assert_eq!(original["agent"]["name"], "agent-0");
+    assert_eq!(original["registration_generation"], 1);
+    for _ in 0..2 {
+        let updated = pair.agent(0, rename("terminal"))?;
+        assert_eq!(updated["agent"]["name"], "new");
+        assert_eq!(updated["agent"]["icon"], "terminal");
+        assert_eq!(updated["registration_generation"], 2);
+    }
+    pair.agent(0, profile(Some("rocket"), None))?;
+    assert!(pair.agent(0, rename("terminal")).is_err());
+    pair.reopen(0);
+    let existing = pair.agent(
+        0,
+        AgentOp::Register {
+            name: "ignored".into(),
+            provider: "other".into(),
+        },
+    )?;
+    assert_eq!(existing["agent"]["icon"], "rocket");
+    assert_eq!(existing["agent"]["color"], "cyan");
+    assert_eq!(existing["agent"]["id"], pair.agents[0]);
+    assert_eq!(existing["agent"]["name"], "new");
+    Ok(())
+}
+
+#[tokio::test]
+async fn chat_profile_is_withheld_from_old_peer_and_replayed_after_upgrade() -> Result<()> {
+    let mut pair = Pair::new().await;
+    super::directory_push_tests::negotiate(&mut pair);
+    let peer = pair.stores[1].identity.node.id().to_owned();
+    pair.stores[0]
+        .db
+        .execute("UPDATE wire_peers SET version=19 WHERE peer=?1", [&peer])?;
+    pair.agent(0, profile(Some("cloud"), None))?;
+    let id = pair.agents[0].clone();
+    let resolve = || AgentOp::Resolve {
+        name: id.clone(),
+        node: None,
+        provider: None,
+    };
+    pair.pump();
+    assert!(pair.agent(1, resolve())?["selected"].get("icon").is_none());
+    let store = &pair.stores[0];
+    store
+        .network_session(&store.db, store.identity.state(&store.db)?)
+        .confirm_wire_version(&peer, crate::messages::wire::CHAT_PROFILE_CAPABILITY)?;
+    pair.pump();
+    assert_eq!(pair.agent(1, resolve())?["selected"]["icon"], "cloud");
+    Ok(())
+}

@@ -23,6 +23,7 @@ mod agents;
 mod babysitter;
 pub(crate) mod chat_rename;
 mod configuration;
+mod profile;
 pub(crate) use configuration::suspension::invalidate_requests as invalidate_suspended_requests;
 mod message_dates;
 mod notifications;
@@ -204,6 +205,7 @@ impl Store {
         presence::schema(&db)?;
         chat_rename::schema(&db)?;
         directory::schema(&db)?;
+        profile::schema(&db)?;
         activity::schema(&db)?;
         wire::schema(&db)?;
         dashboards::schema(&db)?;
@@ -1433,7 +1435,9 @@ impl StoreSession<'_> {
             let who = self.registered_agent(node, &digest)?;
             return self.agent_identity(&who.id);
         }
-        if let AgentOp::Register { name, provider } = &action {
+        if let AgentOp::Register { name, provider }
+        | AgentOp::RegisterProfile { name, provider, .. } = &action
+        {
             config::label(name)?;
             config::label(provider)?;
             if !self.db.query_row(
@@ -1475,7 +1479,10 @@ impl StoreSession<'_> {
             )?;
         }
         match action {
-            AgentOp::Register { .. } | AgentOp::Identity => {
+            AgentOp::Register { .. } | AgentOp::RegisterProfile { .. } | AgentOp::Identity => {
+                if let AgentOp::RegisterProfile { icon, color, .. } = action {
+                    self.update_profile(&who, icon, color)?;
+                }
                 let mut value = self.agent_identity(&who.id)?;
                 if self
                     .authorize_registration_admin(self.identity.node.id())
@@ -1490,6 +1497,33 @@ impl StoreSession<'_> {
                     }
                 }
                 Ok(value)
+            }
+            AgentOp::UpdateProfile {
+                icon,
+                color,
+                name,
+                expected_generation,
+            } => {
+                match (name, expected_generation) {
+                    (Some(name), Some(expected)) => {
+                        if self.registration_generation(&who)? != expected {
+                            let saved = self.appearance(&who.id)?;
+                            ensure!(
+                                [(&icon, &saved.icon), (&color, &saved.color)].iter().all(
+                                    |(field, old)| field
+                                        .as_deref()
+                                        .is_none_or(|s| s == old.as_deref().unwrap_or("auto"))
+                                ),
+                                "chat profile changed; inspect identity before retrying the rename"
+                            );
+                        }
+                        self.rename_agent(&who.id, &name, expected)?;
+                    }
+                    (None, None) => (),
+                    _ => anyhow::bail!("rename requires name and expected_generation"),
+                }
+                self.update_profile(&who, icon, color)?;
+                self.agent_identity(&who.id)
             }
             AgentOp::Rename {
                 name,

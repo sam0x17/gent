@@ -718,6 +718,15 @@ async function desktop() {
   );
   await page.goto(base);
   await page.locator(".feed .post").first().waitFor();
+  const customized = '.avatar[data-icon="git-branch"][data-color="amber"]';
+  await page.locator(".feed .post > " + customized + " svg path").first().waitFor();
+  assert.equal(await page.locator(".avatar.own[data-avatar]").count(), 0);
+  const catalog = JSON.parse(process.argv[4]);
+  assert.ok(catalog.includes("auto"));
+  assert.equal(catalog.length, new Set(catalog).size);
+  const missing = await page.evaluate((names) =>
+    names.filter((name) => name !== "auto" && !window.gentIcons.icon(name).childElementCount), catalog);
+  assert.deepEqual(missing, []);
   await resizePanels(page);
   await dashboardViews(page);
   await desktopUpdates(page);
@@ -757,6 +766,8 @@ async function desktop() {
   const active = page.locator("#active-chats strong");
   const directory = page.locator("#chats-directory");
   await active.filter({ hasText: "Builder" }).waitFor();
+  for (const where of ["#active-chats", "#side-list", "#chats-directory tbody"])
+    await page.locator(where + " " + customized + " svg path").first().waitFor();
   assert.deepEqual(await directory.locator("h2").allTextContents(), ["Active chats", "All chats"]);
   assert.deepEqual(await page.locator("#side-list h4").allTextContents(), ["Active chats", "All chats"]);
   assert.deepEqual((await active.allTextContents()).sort(), ["Builder", "QA", "Recent"]);

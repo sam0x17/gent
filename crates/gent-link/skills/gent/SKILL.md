@@ -96,6 +96,8 @@ Preview 1-32 changes with `gent_group_preview`. Each has `grant_id`, `group`, `m
 
 Registration defaults to the bound host's chat title. Codex uses its native server when connected; Claude Code uses title metadata supplied through its hook. If unavailable, Gent returns a stable fallback name. On other hosts, pass the known chat title when available. Never invent a title or use conversation text as one. Supply a different `name` only when the user requests an alias. Registration sets the initial label; subsequent chat-title changes and reconnects preserve that label. Existing chats keep their names until explicitly renamed.
 
+To set this chat’s avatar, pass optional `icon` and `color` to `gent_register` or `gent_rename`. For appearance alone call `gent_update_profile` with just the changed fields, for example `{"icon":"radar","color":"cyan"}` or `{"color":"auto"}`. Use built-in names from the tool schema. Omitted fields stay unchanged. Read back with `gent_identity`. Inbox tag colors are independent.
+
 To rename this chat's Gent label when requested, read `gent_identity` and pass its `registration_generation` as `expected_generation` to `gent_rename` with the new `name`. Keep both arguments for an uncertain retry. A conflict means the registration changed; inspect it before deciding on another edit. Renaming preserves the chat ID, host label, permissions, files and pending messages. It does not change the host's conversation title. Registering again preserves the existing name.
 
 - Call `gent_request_ids` to obtain UUIDv7 request IDs (one by default, up to 32 with `count`). Use a distinct ID for each new send, reply, file import, relay attachment, response, or cancellation. First use must be within 24 hours. Generating IDs does not submit work.

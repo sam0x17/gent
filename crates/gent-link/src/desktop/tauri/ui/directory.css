@@ -32,3 +32,5 @@ button[data-manage][aria-disabled=true] { opacity: .55; cursor: default }
 body:has(#status[hidden]) #nodes-operation:has(#nodes-progress[hidden]) { display: none }
 #move-destination { width: 100%; min-width: 0 }
 #move-chats { margin: 4px 0; padding-inline-start: 1.5em; overflow-wrap: anywhere }
+
+#chats-directory td .avatar {width:24px;height:24px;vertical-align:middle;margin-right:8px}

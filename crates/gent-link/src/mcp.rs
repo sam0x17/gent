@@ -110,6 +110,10 @@ impl GentMcp {
 }
 
 fn tools(native_stdio: bool) -> Vec<Tool> {
+    let icon = json!({"type":"string","enum":gent_protocol::directory::CHAT_ICONS.iter().copied()
+        .chain(["auto"]).collect::<Vec<_>>(),"description":"Built-in chat icon. Omit to keep it or use auto to reset."});
+    let color = json!({"type":"string","enum":gent_protocol::inbox::TAG_COLORS.iter().copied()
+        .chain(["auto"]).collect::<Vec<_>>(),"description":"Chat avatar color. Omit to keep it or use auto to reset."});
     let group_changes = json!({"type":"array","minItems":1,"maxItems":32,"items":{
         "type":"object","additionalProperties":false,"required":["grant_id","group","member","action"],
         "properties":{"grant_id":{"type":"string","format":"uuid"},"group":{"type":"string","maxLength":128},
@@ -364,11 +368,11 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
         (
             "gent_register",
             if native_stdio {
-                "Register this native chat on its local Gent node. Prefer this connection for new desktop work and local files. Omit name for the host title or a stable fallback. Supply only a user-selected alias or a known title if unavailable. Reconnecting preserves the name. Use gent_rename to change it."
+                "Register this native chat on its local Gent node. Prefer this connection for new desktop work and local files. Omit name for the host title or a stable fallback. Supply only a user-selected alias or a known title if unavailable. Reconnecting preserves the name. Use gent_rename to change it and gent_update_profile for icon or color."
             } else {
-                "Register a remote connector identity with its own inbox and file permissions, even in a desktop chat. For new native work, prefer the local Gent server offering gent_file_paths. Keep existing work on its original connection. Omit name for the host title or a stable fallback. Supply only a user-selected alias or known title if unavailable. Use gent_rename to change it."
+                "Register a remote connector identity with its own inbox and file permissions, even in a desktop chat. For new native work, prefer the local Gent server offering gent_file_paths. Keep existing work on its original connection. Omit name for the host title or a stable fallback. Supply only a user-selected alias or known title if unavailable. Use gent_rename to change it and gent_update_profile for icon or color."
             },
-            json!({"name":{"type":"string","maxLength":128},"provider":{"type":"string","maxLength":128}}),
+            json!({"name":{"type":"string","maxLength":128},"provider":{"type":"string","maxLength":128},"icon":icon,"color":color}),
             vec!["provider"],
         ),
         (
@@ -378,9 +382,15 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
             vec![],
         ),
         (
+            "gent_update_profile",
+            "Change just this chat’s avatar icon, color or both. Pass only the fields to change. No name, provider or generation required. Returns your updated identity. Inbox tags are independent.",
+            json!({"icon":icon,"color":color}),
+            vec![],
+        ),
+        (
             "gent_rename",
             "Rename this conversation's Gent display label without changing identity, provider, permissions or messages. Use registration_generation from gent_identity as expected_generation. Retry an uncertain result with the same name and generation; if another rename has intervened, inspect identity before deciding on a new change. This does not rename the host's conversation title.",
-            json!({"name":{"type":"string","maxLength":128},"expected_generation":{"type":"integer","minimum":1,"maximum":gent_protocol::MAX_REGISTRATION_GENERATION-1}}),
+            json!({"name":{"type":"string","maxLength":128},"icon":icon,"color":color,"expected_generation":{"type":"integer","minimum":1,"maximum":gent_protocol::MAX_REGISTRATION_GENERATION-1}}),
             vec!["name", "expected_generation"],
         ),
         (
@@ -1006,10 +1016,22 @@ impl ServerHandler for GentMcp {
                 .await
             }
         } else {
+            if operation == "rename"
+                && (!arguments.contains_key("name")
+                    || !arguments.contains_key("expected_generation"))
+            {
+                return Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "rename requires name and expected_generation",
+                )])
+                .into());
+            }
+            let appearance = arguments.contains_key("icon") || arguments.contains_key("color");
             arguments.insert(
                 "op".into(),
                 Value::String(
                     match operation {
+                        "register" if appearance => "register_profile",
+                        "rename" if appearance => "update_profile",
                         "send_non_blocking" => "send",
                         "relay_send_non_blocking" => "relay_send",
                         _ => operation,
@@ -1045,7 +1067,12 @@ impl ServerHandler for GentMcp {
                 }
                 if matches!(
                     operation,
-                    "register" | "identity" | "rename" | "relay_attach" | "relay_status"
+                    "register"
+                        | "identity"
+                        | "rename"
+                        | "update_profile"
+                        | "relay_attach"
+                        | "relay_status"
                 ) && let Some(object) = value.as_object_mut()
                 {
                     let route = match &self.credentials {
