@@ -227,6 +227,9 @@ async function dashboardViews(page) {
       agent: "station-" + i, revision, chat: name + " team", updated_at: 1788600000,
       board: { title: name + " coast", html: "<p>Live feed</p>" },
     }));
+    // A pending directory read can complete after a synthetic publication.
+    // The simulated supervisor must then return the current boards as well.
+    window.fixtureBoards = rows;
     window.gentDashboards.receive({ rows });
   }, revision);
   await publish(1);
@@ -352,6 +355,68 @@ async function desktopUpdates(page) {
   console.log("About update offer, exact install request, progress, stale release and retry passed");
 }
 
+async function desktopMenus(page) {
+  const menu = page.getByRole("menu");
+  const items = menu.getByRole("menuitem");
+  const mention = page.locator(".feed .ib-inline");
+  const idle = () => page.locator('#refresh[aria-busy="false"]').waitFor();
+  const dismiss = async () => {
+    await page.keyboard.press("Escape");
+    await menu.waitFor({state:"detached"});
+  };
+  await idle();
+  await page.evaluate(() => {
+    window.gent.editMenu = async mode => { window.editMode = mode; };
+    window.addEventListener("contextmenu", e => { window.suppressed = e.defaultPrevented; });
+  });
+  for (const selector of ["#tab-dashboard", ".brand img", "#refresh"]) {
+    await page.locator(selector).click({button:"right"});
+    assert.equal(await page.evaluate(() => window.suppressed && !window.editMode), true);
+    assert.equal(await menu.count(), 0);
+  }
+  await page.locator("#activity-search").click({button:"right"});
+  assert.deepEqual(await page.evaluate(() => [window.suppressed, window.editMode]), [true, "edit"]);
+  await mention.click({button:"right"});
+  assert.deepEqual(await items.allTextContents(), ["Show messages", "Edit tag…"]);
+  await page.keyboard.press("End");
+  assert.equal(await items.last().evaluate(el => el === document.activeElement), true);
+  await dismiss();
+  assert.equal(await mention.evaluate(el => el === document.activeElement), true);
+  await mention.press("Shift+F10");
+  await items.last().click();
+  await idle();
+  assert.equal(await page.getByLabel("Shared tag", {exact:true}).inputValue(), "incidents");
+  const row = page.locator(".ib-tag-row").filter({hasText:"#incidents"});
+  await row.locator(".ib-token").click({button:"right"});
+  await items.first().click();
+  await idle();
+  assert.deepEqual(await page.locator(".feed .post-text").allTextContents(), ["Service restored."]);
+  await page.locator("#side-list .side-option").filter({hasText:"incidents"}).click({button:"right"});
+  assert.deepEqual(await items.allTextContents(), ["Show messages", "Edit tag…"]);
+  await page.locator("#breadcrumb").click();
+  assert.equal(await menu.count(), 0);
+  await page.locator("#side-list .side-option").filter({hasText:"all-messages"}).click();
+  await idle();
+  const message = page.locator(".feed .post-text").filter({hasText:"First build finished."});
+  await message.click({button:"right"});
+  assert.deepEqual(await items.allTextContents(), ["Reply", "Open thread", "Edit message tags…"]);
+  await dismiss();
+  const selected = await message.evaluate(el => {
+    const selection = getSelection();
+    selection.selectAllChildren(el);
+    const rect = selection.getRangeAt(0).getBoundingClientRect();
+    return [rect.x + 5, rect.y + rect.height / 2];
+  });
+  await page.mouse.click(...selected, {button:"right"});
+  assert.equal(await menu.count(), 0);
+  assert.equal(await page.evaluate(() => window.editMode), "selection");
+  await page.evaluate(() => {
+    getSelection().removeAllRanges();
+    delete window.gent.editMenu;
+  });
+  console.log("Desktop menus, tag editor and filtering, selection, keyboard and dismissal passed");
+}
+
 async function inboxNavigation(page) {
   const button = (name) => page.locator("#inbox").getByRole("button", {name, exact:true});
   const side = (name) => page.locator("#side-list").getByRole("button", {name, exact:true});
@@ -434,13 +499,18 @@ async function inboxNavigation(page) {
   });
   await side("Inbox settings").click();
   await page.waitForFunction(() => !!window.releaseDirectory);
-  await button("#quality").click();
+  await button("#quality").click({button:"right"});
+  assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Show messages","Chat settings…"]);
+  await page.getByRole("menuitem", {name:"Chat settings…"}).click();
   assert.equal(await button("#release-notes").isVisible(),true);
   const prompt = page.getByLabel("Instructions for this chat");
   await prompt.fill("Keep this during a refresh");
   await page.evaluate(() => window.releaseDirectory());
   await idle();
   assert.equal(await prompt.inputValue(),"Keep this during a refresh");
+  await button("Remove #quality").click({button:"right"});
+  assert.equal(await page.getByRole("menu").count(), 0);
+  assert.equal(await prompt.inputValue(), "Keep this during a refresh");
   await button("Remove #quality").click();
   await button("#quality").waitFor({state:"detached"});
   await button("Back to inbox").click();
@@ -527,7 +597,7 @@ async function desktop() {
               '<!doctype html><!--gent-compact:{"label":"<b>Tests</b>","value":"12/12","series":[0,5,12]}--><p>Board</p>';
             emit({
               page: "dashboard",
-              rows: [
+              rows: window.fixtureBoards || [
                 {
                   agent,
                   chat: "Builder",
@@ -548,6 +618,7 @@ async function desktop() {
   await resizePanels(page);
   await dashboardViews(page);
   await desktopUpdates(page);
+  await desktopMenus(page);
   await inboxNavigation(page);
   const search = page.locator("#activity-search");
   await search.fill("skipping");
@@ -610,6 +681,11 @@ async function desktop() {
   await filter.fill("");
   await directory.getByRole("button", { name: "Chat", exact: true }).click();
   assert.equal(await active.last().textContent(), "Recent");
+  for (const target of [active, directory.locator("tbody td:first-child"), page.locator("#side-list [data-chat]")]) {
+    await target.filter({hasText:"Builder"}).first().click({button:"right"});
+    assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Open Inbox messages", "Inbox settings…"]);
+    await page.keyboard.press("Escape");
+  }
   await active.filter({ hasText: "Builder" }).click();
   await page.locator(".chat-heading h1").filter({ hasText: "Builder" }).waitFor();
   await page.locator("#side-list button").filter({ hasText: "Builder" }).last().click();

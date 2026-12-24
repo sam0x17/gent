@@ -174,6 +174,7 @@ window.gentActivity = (api) => {
       );
       b.title = who ? [name, who.node, who.id].join(" · ") : name;
       if (tone) b.dataset.color = tone;
+      if (key === "tag" || key === "chat") bindTag(b, name, who?.id);
       b.append(who && !tone ? avatar(who.id) : icon(glyph), el("span", name), badge(n));
       side.append(b);
     };
@@ -295,6 +296,18 @@ window.gentActivity = (api) => {
     if (center().chat() || root.hidden) center().navigate("inbox");
     return channel(chat ? { chat } : { tag: name });
   }
+  function bindTag(node, name, chat, edit) {
+    window.gentMenu.bind(node, () => {
+      const items = [{ title: "Show messages", run: () => byTag(name, chat).catch(fail) }];
+      if (chat || Object.hasOwn(settings?.tags || {}, name)) {
+        items.push({
+          title: chat ? "Chat settings…" : "Edit tag…",
+          run: edit || (() => api.configure(chat, !chat, name)),
+        });
+      }
+      return items;
+    });
+  }
   function article(m, byId, counts) {
     const row = el("article", null, "post");
     row.setAttribute("aria-label", m.user ? "You" : m.name);
@@ -321,7 +334,8 @@ window.gentActivity = (api) => {
     // messages have separate focus targets for hashtags and Reply.
     const linked = body.childElementCount > 0;
     const text = el(linked ? "div" : "button", null, "post-text");
-    if (!linked) text.type = "button";
+    if (linked) text.tabIndex = -1;
+    else text.type = "button";
     text.append(body);
     text.onclick = (e) => {
       if (e.target === text && getSelection()?.isCollapsed !== false) select(m).catch(fail);
@@ -345,10 +359,13 @@ window.gentActivity = (api) => {
       composeReply();
     });
     edit.prepend(icon("tag", 13));
-    foot.append(
-      edit,
-      button(needsForm(m) ? "Answer" : "Reply", () => select(m)),
-    );
+    const reply = button(needsForm(m) ? "Answer" : "Reply", () => select(m));
+    foot.append(edit, reply);
+    window.gentMenu.bind(text, () => [
+      { title: reply.textContent, run: () => reply.click() },
+      { title: "Open thread", run: () => discussion.click() },
+      { title: "Edit message tags…", run: () => edit.click() },
+    ]);
     content.append(foot);
     row.append(avatar(m.chat, m.user), content);
     return row;
@@ -757,6 +774,7 @@ window.gentActivity = (api) => {
     dock.append(button("Open full Inbox", () => center().navigate("inbox"), "open-full"));
   }
   return {
+    bindTag,
     settingsChanged(config, directory) {
       settings = config;
       agents = directory.filter((c) => api.tags.enabled(config.chats[c.id]));

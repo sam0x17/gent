@@ -121,3 +121,7 @@ dialog .actions { justify-content: flex-end; margin-top: 18px }
   .about-identity { gap: 12px }
   .about-identity img { width: 56px; height: 56px }
 }
+
+.directory-menu { position: fixed; z-index: 100; max-width: calc(100vw - 8px); max-height: calc(100vh - 8px); overflow: auto; overflow-wrap: anywhere; min-width: 150px; padding: 4px; background: var(--surface); border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 4px 15px #0003 }
+.directory-menu button { display: block; width: 100%; border: 0; text-align: start }
+.directory-menu button:focus-visible { background: var(--tint); outline-offset: -2px }

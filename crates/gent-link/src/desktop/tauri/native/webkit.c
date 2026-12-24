@@ -61,7 +61,35 @@ static bool disable_speculation(WebKitSettings *settings) {
 }
 #endif
 
+// The signal also covers sandboxed dashboard documents where the shell
+// cannot receive DOM events. Keep WebKit's own edit targets and enabled state.
+static gboolean text_menu(WebKitWebView *view, WebKitContextMenu *menu, GdkEvent *event,
+                          WebKitHitTestResult *hit, gpointer data) {
+    (void)view;
+    (void)event;
+    (void)data;
+    bool editable = webkit_hit_test_result_context_is_editable(hit);
+    if (!editable && !webkit_hit_test_result_context_is_selection(hit))
+        return TRUE;
+    GList *items = g_list_copy(webkit_context_menu_get_items(menu));
+    for (GList *it = items; it; it = it->next) {
+        WebKitContextMenuItem *item = it->data;
+        WebKitContextMenuAction action = webkit_context_menu_item_get_stock_action(item);
+        bool edit = action == WEBKIT_CONTEXT_MENU_ACTION_CUT ||
+                    action == WEBKIT_CONTEXT_MENU_ACTION_PASTE ||
+                    action == WEBKIT_CONTEXT_MENU_ACTION_SELECT_ALL ||
+                    action == WEBKIT_CONTEXT_MENU_ACTION_DELETE;
+        GAction *command = webkit_context_menu_item_get_gaction(item);
+        if (!(action == WEBKIT_CONTEXT_MENU_ACTION_COPY || (editable && edit)) ||
+            !command || !g_action_get_enabled(command))
+            webkit_context_menu_remove(menu, item);
+    }
+    g_list_free(items);
+    return webkit_context_menu_get_n_items(menu) == 0;
+}
+
 void gent_protect_webkit(WebKitWebView *view, const char *board_size, void *context, void (*ready)(void *, bool, bool)) {
+    g_signal_connect(view, "context-menu", G_CALLBACK(text_menu), NULL);
     WebKitSettings *settings = webkit_web_view_get_settings(view);
     WebKitUserContentManager *manager = webkit_web_view_get_user_content_manager(view);
     if (!settings || !manager) {

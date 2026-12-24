@@ -486,6 +486,15 @@ public func protectWebView(_ pointer: UnsafeMutableRawPointer, _ boardSize: Unsa
                            _ ready: @escaping @convention(c) (UnsafeMutableRawPointer, Bool, Bool) -> Void) {
     let view = Unmanaged<WKWebView>.fromOpaque(pointer).takeUnretainedValue()
     let content = view.configuration.userContentController
+    // Opaque dashboard frames have no shell bridge. Suppress WebKit's
+    // page menu there without interfering with a board's own event handlers.
+    let boardMenu = """
+        if (window !== top) {
+            window.addEventListener("contextmenu", event => event.preventDefault(), true);
+        }
+        """
+    content.addUserScript(WKUserScript(source: boardMenu, injectionTime: .atDocumentStart,
+                                       forMainFrameOnly: false, in: .world(name: "gent-board-menu")))
     content.addUserScript(WKUserScript(source: String(cString: boardSize), injectionTime: .atDocumentEnd,
                                        forMainFrameOnly: false, in: .world(name: "gent-board-size")))
     let rules = #"""

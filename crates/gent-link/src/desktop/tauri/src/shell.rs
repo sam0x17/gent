@@ -85,6 +85,7 @@ impl Page {
         include_str!("bridge.js")
             .replace("__GENT_SHELL_KEY__", &self.key)
             .replace("__GENT_SHELL_FILE__", self.file)
+            .replace("__GENT_APPKIT__", &cfg!(target_os = "macos").to_string())
     }
 
     fn deliver(&self, window: &WebviewWindow, value: Value) {
@@ -232,6 +233,30 @@ pub(crate) fn gent_bridge(
         "hour_cycle" => Ok(crate::macos::hour_cycle().map(str::to_owned)),
         #[cfg(target_os = "linux")]
         "hour_cycle" => Ok(hour_cycle().map(str::to_owned)),
+        // Use the responder chain of the focused webview. The shell can
+        // request a menu, never a clipboard read or an edit operation.
+        #[cfg(target_os = "macos")]
+        "edit_menu" => {
+            let builder = tauri::menu::MenuBuilder::new(&window);
+            let menu = match value.as_str() {
+                Some("selection") => builder.copy(),
+                Some("readonly") => builder.copy().select_all(),
+                Some("password") => builder.paste().select_all(),
+                Some("edit") => builder
+                    .undo()
+                    .redo()
+                    .separator()
+                    .cut()
+                    .copy()
+                    .paste()
+                    .select_all(),
+                _ => return Err("Unknown text menu"),
+            };
+            menu.build()
+                .and_then(|menu| window.popup_menu(&menu))
+                .map_err(|_| "Could not show text menu")?;
+            Ok(None)
+        }
         "open_dashboard" if matches!(window.label(), MAIN | TRAY) => {
             let (agent, fullscreen): (String, bool) =
                 serde_json::from_value(value).map_err(|_| "Invalid dashboard window request")?;

@@ -6,6 +6,7 @@ window.gentInbox = (() => {
   const tickets = new Map(),
     drafts = new Map();
   let selectedChat,
+    selectedTag,
     config,
     token,
     view = "list",
@@ -164,6 +165,7 @@ window.gentInbox = (() => {
     call,
     fail,
     state: () => config,
+    bindTag: mobile ? null : (...args) => desktop.bindTag(...args),
   });
   let manageTags = false,
     hostCheck = 0,
@@ -226,7 +228,8 @@ window.gentInbox = (() => {
         true,
       );
     }
-    tags.settings(panel, directory, selectedChat, manageTags, (id, manage) => {
+    tags.settings(panel, directory, selectedChat, manageTags, selectedTag, (id, manage, tag) => {
+      selectedTag = tag;
       selectedChat = id;
       manageTags = manage;
       desktop?.settingsChanged(config, directory);
@@ -705,7 +708,7 @@ window.gentInbox = (() => {
     window.gentUI?.checking("inbox", false);
     drafts.clear();
     desktop?.clearCache();
-    config = directory = active = thread = selectedChat = null;
+    config = directory = active = thread = selectedChat = selectedTag = null;
     filter = "";
     manageTags = pending = false;
     view = "list";
@@ -1039,9 +1042,10 @@ window.gentInbox = (() => {
     if (token) start();
     else login();
   } else start();
-  function configure(chat, manage = false) {
+  function configure(chat, manage = false, tag) {
     window.gentHistory?.record();
     selectedChat = chat;
+    selectedTag = tag;
     manageTags = manage;
     view = "settings";
     selectTab?.();
@@ -1058,10 +1062,11 @@ window.gentInbox = (() => {
     desktop,
     receive,
     configure,
-    snapshot: () => ({ view, selectedChat, manageTags, activity: desktop.snapshot() }),
+    snapshot: () => ({ view, selectedChat, selectedTag, manageTags, activity: desktop.snapshot() }),
     restore(saved) {
       view = saved.view;
       selectedChat = saved.selectedChat;
+      selectedTag = saved.selectedTag;
       manageTags = saved.manageTags;
       desktop.restore(saved.activity);
       void load();

@@ -18,6 +18,10 @@ Drag the inner edge of either side panel to resize it. Gent remembers each width
 - **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
 - **Dashboards** fills the entire window beside the navigation rail. Select **Inbox** in the rail to read or reply to messages. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
 
+Right-click a hashtag to see its messages or edit the tag or chat settings. Right-click an Inbox message to reply, open its thread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
+
+Text fields keep their editing commands. Select message text before right-clicking to copy it. Empty areas and controls without secondary actions have no menu.
+
 A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. A blue dot on Dashboards means a publisher updated a board. Opening Dashboards clears the dot. Dashboard changes never add to the Inbox or Dock count.
 
 On macOS, **Gent** stays in the Dock while Desktop runs, even when you close the window. Its red badge mirrors the Inbox count and clears when there are no open questions or unread messages. Click the icon to bring Desktop back. The menu-bar controls still work. To keep the icon available after quitting, Control-click it and choose **Options → Keep in Dock**.

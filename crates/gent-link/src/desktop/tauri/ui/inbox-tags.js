@@ -1,6 +1,6 @@
 // Shared by Desktop and the paired Inbox. Hashtags are local filters.
 // No message text, tag names or colors are interpreted as markup.
-window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state }) => {
+window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state, bindTag }) => {
   const label = (name) => "#" + name;
   const enabled = (c) => (c?.chat_tag ? !c.chat_tag.disabled : !!c?.tags?.length);
   const color = (name) => state()?.tags[name]?.color || "blue";
@@ -19,11 +19,17 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
     node.dataset.color = tone || "blue";
     return node;
   }
+  function link(name, filter, chat, inline = false) {
+    const tone = chat ? state().chats[chat].chat_tag.color : color(name);
+    const node = token(name, tone, () => filter(name, chat), inline);
+    bindTag?.(node, name, chat);
+    return node;
+  }
   function badges(m, filter) {
     const result = [],
       tag = state().chats[m.chat]?.chat_tag;
-    if (tag) result.push(token(tag.name, tag.color, () => filter(tag.name, m.chat)));
-    for (const name of m.tags) result.push(token(name, color(name), () => filter(name)));
+    if (tag) result.push(link(tag.name, filter, m.chat));
+    for (const name of m.tags) result.push(link(name, filter));
     return result;
   }
   function text(value, filter) {
@@ -36,10 +42,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
         start = match.index + match[1].length;
       const chat = chatFor(name);
       if (name.length > 64 || (!chat && !Object.hasOwn(state()?.tags || {}, name))) continue;
-      result.append(
-        value.slice(pos, start),
-        token(name, chat?.[1].chat_tag.color || color(name), () => filter(name, chat?.[0]), true),
-      );
+      result.append(value.slice(pos, start), link(name, filter, chat?.[0], true));
       pos = start + name.length + 1;
     }
     result.append(value.slice(pos));
@@ -129,6 +132,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
         tag.dataset.color = item.color;
         const main = token(item.tag, item.color, item.edit);
         main.title = item.hint || item.name;
+        bindTag?.(main, item.tag, item.id, item.edit ? () => main.click() : null);
         main.setAttribute("aria-pressed", String(!!item.selected));
         const remove = button("×", () => toggle(item, true));
         remove.setAttribute("aria-label", "Remove #" + item.tag);
@@ -246,7 +250,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
     if (data.replicas.length) node.append(el("span", "Other copies · " + names(data.replicas), "muted"));
   }
 
-  function settings(panel, directory, selected, manage, onSelect) {
+  function settings(panel, directory, selected, manage, selectedTag, onSelect) {
     const cfg = state();
     const connected = el("div", null, "card ib-connected"),
       edit = el("div", null, "ib-settings"),
@@ -321,9 +325,9 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
     hosts(placement, cfg);
     panel.prepend(connected, edit);
     panel.append(placement);
-    function switchMode(tags) {
+    function switchMode(tags, name) {
       manage = tags;
-      onSelect(selected, manage);
+      onSelect(selected, manage, name);
       picker.render();
       picker.close();
       buttonTags.textContent = tags ? "Done editing tags" : "Edit tags";
@@ -374,7 +378,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
       edit.append(identity, details);
     }
     function showTags(name = "") {
-      switchMode(true);
+      switchMode(true, name);
       const menu = el("section", null, "card"),
         details = el("section", null, "card");
       const add = button("+ New tag", () => showTags());
@@ -385,6 +389,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
       for (const key of Object.keys(cfg.tags)) {
         const row = button("", () => showTags(key), "ib-tag-row");
         row.setAttribute("aria-current", String(key === name));
+        bindTag?.(row, key, null, () => row.click());
         const count = active().filter((c) => cfg.chats[c.id].tags.includes(key)).length;
         row.append(token(key, color(key)), el("small", count + (count === 1 ? " chat" : " chats"), "muted"));
         menu.append(row);
@@ -435,7 +440,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
       edit.append(menu, details);
     }
     if (!selected || !chat(selected)) selected = active()[0]?.id;
-    if (manage) showTags();
+    if (manage) showTags(selectedTag && Object.hasOwn(cfg.tags, selectedTag) ? selectedTag : "");
     else showChat(selected);
   }
   return { enabled, token, badges, text, settings, hosts, sharedPicker, color };

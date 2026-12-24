@@ -249,76 +249,7 @@ window.gentUI = (() => {
     });
     return a;
   }
-  let menu = null, opener = null, contextPoint = null;
-  function closeMenu(restore = false) {
-    if (!menu) return;
-    const trigger = opener;
-    menu.remove(); menu = null; opener = null; contextPoint = null;
-    trigger.setAttribute("aria-expanded","false");
-    trigger.removeAttribute("aria-controls");
-    if (restore) trigger.focus({preventScroll:true});
-  }
-  function positionMenu() {
-    if (!menu) return;
-    const anchor = contextPoint?.cell || opener;
-    const rect = anchor.getBoundingClientRect();
-    let left = Math.max(rect.left,0), right = Math.min(rect.right,innerWidth);
-    let top = Math.max(rect.top,0), bottom = Math.min(rect.bottom,innerHeight);
-    for (const frame of [opener.closest(".table-wrap"), opener.closest(".page")]) {
-      const bounds = frame.getBoundingClientRect();
-      left = Math.max(left,bounds.left+frame.clientLeft);
-      right = Math.min(right,bounds.left+frame.clientLeft+frame.clientWidth);
-      top = Math.max(top,bounds.top+frame.clientTop);
-      bottom = Math.min(bottom,bounds.top+frame.clientTop+frame.clientHeight);
-    }
-    if (right <= left || bottom <= top) { closeMenu(!contextPoint); return; }
-    if (contextPoint) {
-      const x = Math.max(left,Math.min(rect.left+contextPoint.x,right));
-      const y = Math.max(top,Math.min(rect.top+contextPoint.y,bottom));
-      menu.style.left = Math.max(4,Math.min(x,innerWidth-menu.offsetWidth-4)) + "px";
-      menu.style.top = Math.max(4,y+menu.offsetHeight+4 <= innerHeight ? y : y-menu.offsetHeight) + "px";
-      return;
-    }
-    menu.style.left = Math.max(4, Math.min(innerWidth-menu.offsetWidth-4,right-menu.offsetWidth)) + "px";
-    menu.style.top = (bottom+menu.offsetHeight+4 <= innerHeight ? bottom+2 : Math.max(4,top-menu.offsetHeight-2)) + "px";
-  }
-  function showMenu(trigger, specs, page, row, last = false, point = null) {
-    if (managing) return;
-    if (trigger === opener && !point) { closeMenu(true); return; }
-    closeMenu();
-    opener = trigger;
-    contextPoint = point;
-    menu = el("div",null,"directory-menu");
-    menu.id = "directory-menu";
-    menu.setAttribute("role","menu"); menu.setAttribute("aria-label",trigger.getAttribute("aria-label"));
-    for (const spec of specs) {
-      const item = button(spec.title, () => { closeMenu(true); openAction(page,spec,row); });
-      item.setAttribute("role","menuitem"); item.tabIndex = -1;
-      menu.append(item);
-    }
-    trigger.setAttribute("aria-expanded","true");
-    trigger.setAttribute("aria-controls",menu.id);
-    trigger.closest(".page").append(menu);
-    if (!point) trigger.scrollIntoView({block:"nearest",inline:"nearest"});
-    positionMenu();
-    if (!menu) return;
-    (last ? menu.lastElementChild : menu.firstElementChild).focus({preventScroll:true});
-    menu.onkeydown = event => {
-      const items = [...menu.children], i = items.indexOf(document.activeElement);
-      const positions = {ArrowDown:(i+1)%items.length,ArrowUp:(i+items.length-1)%items.length,Home:0,End:items.length-1};
-      if (event.key in positions) { event.preventDefault(); items[positions[event.key]].focus(); }
-      else if (event.key === "Escape") { event.preventDefault(); closeMenu(true); }
-      else if (event.key === "Tab") closeMenu(true);
-    };
-  }
-  function outside(event) {
-    if (menu && !menu.contains(event.target) && !opener.contains(event.target)) closeMenu();
-  }
-  document.addEventListener("pointerdown",outside);
-  document.addEventListener("focusin",outside);
-  document.addEventListener("scroll",positionMenu,true);
-  window.addEventListener("resize",positionMenu);
-
+  const menus = window.gentMenu;
   function directory(page, columns) {
     const outer = byId(page + "-directory");
     const tools = el("div",null,"directory-tools"), filter = el("input"), count = el("span",null,"directory-count");
@@ -355,23 +286,19 @@ window.gentUI = (() => {
       const more = eligible.filter(spec => !spec.destructive);
       if (page==="chats" && row.state==="Registered") more.push({kind:"inbox_activity",title:"Open Inbox messages"}, {kind:"inbox_settings",title:"Inbox settings…"});
       if (more.length) {
-        const trigger = manageButton("⋯",() => showMenu(trigger,more,page,row),"row-action");
+        const items = () => managing ? [] : more.map(spec => ({
+          title: spec.title, run: () => openAction(page,spec,row)
+        }));
+        const trigger = manageButton("⋯",() => menus.show(trigger,items()),"row-action");
         trigger.setAttribute("aria-label","More actions for " + label);
         trigger.title = "More actions for " + row.name;
         trigger.dataset.control = "menu"; trigger.setAttribute("aria-haspopup","menu");
         trigger.setAttribute("aria-expanded","false");
         trigger.onkeydown = event => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-          event.preventDefault(); showMenu(trigger,more,page,row,event.key === "ArrowUp");
+          event.preventDefault(); menus.show(trigger,items(),null,event.key === "ArrowUp");
         };
-        if (page === "nodes") tr.oncontextmenu = event => {
-          event.preventDefault();
-          const cell = event.target.closest("td") || tr;
-          const rect = cell.getBoundingClientRect();
-          const point = event.clientX || event.clientY
-            ? {cell,x:event.clientX-rect.left,y:event.clientY-rect.top} : null;
-          showMenu(trigger,more,page,row,false,point);
-        };
+        menus.bind(tr,items,trigger);
         cell.append(trigger);
       }
       const remove = eligible.find(spec => spec.destructive);
@@ -384,9 +311,10 @@ window.gentUI = (() => {
       }
     }
     function draw() {
-      const active = menu && tbody.contains(opener) ? opener : document.activeElement;
+      const opener = menus.opener();
+      const active = tbody.contains(opener) ? opener : document.activeElement;
       const focusId = active.closest("tr")?.dataset.id, focusControl = active.dataset.control;
-      if (menu && tbody.contains(opener)) closeMenu();
+      if (tbody.contains(opener)) menus.close();
       const query = filter.value.trim().toLocaleLowerCase();
       const current = page === "chats" && !includeInactive.checked ? rows.filter(row => row.state === "Registered") : rows;
       shown = current.filter(row => columns.some(([k]) => String(row[k] ?? "").toLocaleLowerCase().includes(query)));

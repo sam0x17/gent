@@ -176,7 +176,7 @@ window.gentDashboards = (() => {
         // click targeting their common ancestor. Only a background press toggles it.
         let backgroundPress = false;
         header.addEventListener("pointerdown", event => {
-          backgroundPress = event.button === 0 && !event.target.closest("button, select");
+          backgroundPress = event.button === 0 && !event.ctrlKey && !event.target.closest("button, select");
         });
         header.addEventListener("click", event => {
           if (backgroundPress && !event.target.closest("button, select")) card.toggle.click();
@@ -187,7 +187,16 @@ window.gentDashboards = (() => {
           card.pin = button("", () => views.pin(row.agent), "board-pin");
           tools.append(card.pin);
         }
-        tools.append(card.width, openButton(card, false), openButton(card, true));
+        const open = openButton(card, false), full = openButton(card, true);
+        tools.append(card.width, open, full);
+        window.gentMenu.bind(heading, () => {
+          const items = [open, full, card.update, card.pin]
+            .filter(control => control && !control.disabled && !control.hidden)
+            .map(control => ({title:control.title, run:() => control.click()}));
+          const title = card.body.hidden ? "Expand dashboard" : "Collapse dashboard";
+          items.push({title, run:() => card.toggle.click()});
+          return items;
+        }, card.toggle);
       }
       card.update = describedButton("Request dashboard update", "", () => ownerRefresh(card));
       addRefreshIcon(card.update);

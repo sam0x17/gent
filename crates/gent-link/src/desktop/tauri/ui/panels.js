@@ -18,7 +18,7 @@ window.gentPanels = (save, wide, narrow) => {
     const p = { id, node, handle, min, limit };
     handle.addEventListener("pointerleave", () => handle.classList.remove("released"));
     handle.addEventListener("pointerdown", (e) => {
-      if (drag || !e.isPrimary || e.button !== 0) return;
+      if (drag || !e.isPrimary || e.ctrlKey || e.button !== 0) return;
       e.preventDefault();
       handle.setPointerCapture(e.pointerId);
       drag = { p, pointer: e.pointerId, start: e.clientX, width: p.width };

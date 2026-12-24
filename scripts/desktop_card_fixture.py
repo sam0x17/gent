@@ -39,7 +39,7 @@ window.gent={
   }
 };
 </script>
-<script src="ui.js"></script><script src="dashboard_order.js"></script><script src="dashboard_grid.js"></script><script src="dashboards.js"></script>
+<script src="ui.js"></script><script src="menu.js"></script><script src="dashboard_order.js"></script><script src="dashboard_grid.js"></script><script src="dashboards.js"></script>
 <script>
 const view=gentDashboards;
 const rows=["A","B","C"].map((agent,i)=>({agent,chat:"Chat "+agent,collapsed:i===0,revision:1,
@@ -217,6 +217,24 @@ def main():
         wait(lambda: f.js('return document.querySelectorAll("iframe").length===2'), "initial frames")
         f.js("clip.scrollTop=76;bay().scrollTop=4")
         assert f.js('return card("A").querySelector(".board-toggle").getAttribute("aria-expanded")') == "false"
+        f.js("""window.addEventListener("contextmenu", e => {
+            window.lastContext = [e.defaultPrevented, e.isTrusted];
+        })""")
+        f.mouse('card("A").querySelector(".board-toggle")')
+        f.input("click", "3")
+        wait(lambda: f.js("return !!document.querySelector('[role=menu]')"), "dashboard context menu")
+        assert f.js("return lastContext") == [True, True]
+        labels = f.js("return [...document.querySelectorAll('[role=menuitem]')].map(n => n.textContent)")
+        assert "Open dashboard in new window" in labels and "Expand dashboard" in labels, labels
+        assert "Hide dashboard" not in labels and f.js("return !calls.length && !panel()")
+        f.input("key", "Return")
+        wait(lambda: f.js("return opened.length"), "dashboard action from context menu")
+        assert f.js("return opened.splice(0)") == [["A", False]]
+        f.js("window.lastContext = null")
+        f.mouse('document.getElementById("dashboard-fullscreen")')
+        f.input("click", "3")
+        wait(lambda: f.js("return lastContext") == [True, True], "no page menu on toolbar")
+        assert f.js("return !document.querySelector('[role=menu]') && !fullscreenClicks && !calls.length")
         frames = f.js("return issued")
         scroll = f.js("return [clip.scrollTop,bay().scrollTop]")
         # Release the cancelled drag over an opaque document, then physically
