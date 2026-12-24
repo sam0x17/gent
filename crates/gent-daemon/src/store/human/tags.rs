@@ -41,7 +41,20 @@ fn slug(name: &str) -> String {
     }
 }
 
+// Original tags use the name as their assignment key. A new tag that reuses
+// a deleted name must never adopt historical assignments or notification rules.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Lifetime {
+    Removed,
+    Fresh(Uuid),
+}
+
+#[derive(Default)]
 pub(super) struct Catalog {
+    pub versions: BTreeMap<String, String>,
+    definitions: BTreeMap<String, (String, Option<Lifetime>)>,
+    removed: BTreeSet<String>,
     pub shared: BTreeMap<String, Tag>,
     pub chats: BTreeMap<String, Enrollment>,
     names: BTreeMap<String, String>,
@@ -50,17 +63,40 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub fn display(&self, key: &str) -> String {
-        self.names.get(key).cloned().unwrap_or_else(|| slug(key))
+    pub fn display(&self, key: &str) -> Option<String> {
+        self.names.get(key).cloned()
     }
 
-    pub fn shared_key(&self, input: &str) -> Result<String> {
+    pub fn save_tag(&self, input: &str, settings: Tag) -> Result<Doc> {
         let name = token(input)?;
         ensure!(
             !self.owners.contains_key(&name),
             "that hashtag belongs to a chat"
         );
-        Ok(self.keys.get(&name).cloned().unwrap_or(name))
+        let (name, lifetime) = if let Some(record) = self.definitions.get(&name) {
+            record.clone()
+        } else {
+            ensure!(self.shared.len() < 128, "too many inbox tags");
+            let lifetime = self
+                .removed
+                .contains(&name)
+                .then(|| Lifetime::Fresh(Uuid::new_v4()));
+            (name, lifetime)
+        };
+        Ok(Doc::Tag {
+            name,
+            settings,
+            lifetime,
+        })
+    }
+
+    fn shared_key(&self, input: &str) -> Result<String> {
+        let name = token(input)?;
+        ensure!(
+            !self.owners.contains_key(&name),
+            "that hashtag belongs to a chat"
+        );
+        Ok(self.keys.get(&name).cloned().unwrap_or_default())
     }
 
     pub fn resolve(&self, names: &[String]) -> Result<Vec<String>> {
@@ -79,14 +115,15 @@ impl Catalog {
         if let Some(id) = self.owners.get(&name) {
             Ok((Some(id.clone()), None))
         } else {
+            // An unknown or deleted hashtag must not match stale assignments.
             Ok((None, Some(self.shared_key(&name)?)))
         }
     }
 
     pub fn public_tags(&self) -> BTreeMap<String, &Tag> {
-        self.shared
+        self.keys
             .iter()
-            .map(|(key, v)| (self.display(key), v))
+            .map(|(name, key)| (name.clone(), &self.shared[key]))
             .collect()
     }
 
@@ -137,32 +174,88 @@ impl Catalog {
 }
 
 impl StoreSession<'_> {
+    // Local sequence changes on every accepted replacement, including a
+    // delete/recreate with identical settings. Unrelated posts do not affect it.
+    pub(super) fn tag_version(&self, seq: i64) -> String {
+        format!("{}:{seq}", self.identity.node.id())
+    }
+
+    pub(super) fn delete_tag(
+        &self,
+        input: &str,
+        chat: Option<String>,
+        expected: &str,
+    ) -> Result<Doc> {
+        let name = token(input)?;
+        let catalog = self.tag_catalog()?;
+        ensure!(
+            name != "general",
+            "The built-in #general tag cannot be deleted."
+        );
+        ensure!(
+            catalog.versions.get(&name).is_some_and(|v| v == expected)
+                && catalog.owners.get(&name) == chat.as_ref(),
+            "This tag changed. Refresh Inbox and review it again."
+        );
+        if let Some(chat) = chat {
+            // The empty, unstyled record also disconnects on earlier versions.
+            // Unlike a paused chat it retains no prompt, tag or name reservation.
+            return Ok(Doc::Chat {
+                chat,
+                enrollment: Enrollment::default(),
+            });
+        }
+        let (name, _) = catalog.definitions.get(&name).context(UNAVAILABLE)?;
+        Ok(Doc::Tag {
+            name: name.clone(),
+            settings: Tag::default(),
+            lifetime: Some(Lifetime::Removed),
+        })
+    }
+
     pub(super) fn tag_catalog(&self) -> Result<Catalog> {
-        let mut c = Catalog {
-            shared: self.tag_settings()?,
-            chats: BTreeMap::new(),
-            names: BTreeMap::new(),
-            keys: BTreeMap::new(),
-            owners: BTreeMap::new(),
-        };
+        let mut c = Catalog::default();
         // General owns #general even when a legacy name normalizes to it.
-        for key in std::iter::once(GENERAL).chain(
-            c.shared
-                .keys()
-                .map(String::as_str)
-                .filter(|k| *k != GENERAL),
-        ) {
-            let name = c.unique(&slug(key), &hash(key)[..8]);
-            c.names.insert(key.into(), name.clone());
-            c.keys.insert(name, key.into());
+        c.shared.insert(GENERAL.into(), Tag::default());
+        c.names.insert(GENERAL.into(), "general".into());
+        c.keys.insert("general".into(), GENERAL.into());
+        c.definitions
+            .insert("general".into(), (GENERAL.into(), None));
+        for (seq, doc) in self.docs("tag/*")? {
+            let Doc::Tag {
+                name: raw,
+                settings,
+                lifetime,
+            } = doc
+            else {
+                continue;
+            };
+            if raw == GENERAL {
+                c.shared.insert(raw, settings);
+                continue;
+            }
+            let key = match lifetime {
+                Some(Lifetime::Removed) => {
+                    c.removed.insert(raw);
+                    continue;
+                }
+                Some(Lifetime::Fresh(id)) => format!("@{id}"),
+                None => raw.clone(),
+            };
+            let name = c.unique(&slug(&raw), &hash(&raw)[..8]);
+            c.versions.insert(name.clone(), self.tag_version(seq));
+            c.definitions.insert(name.clone(), (raw, lifetime));
+            c.names.insert(key.clone(), name.clone());
+            c.keys.insert(name, key.clone());
+            c.shared.insert(key, settings);
         }
         let mut rows = self.docs("chat/*")?;
         // Explicit choices win over generated names. Concurrent collisions
         // are disambiguated in stable chat ID order on every replica.
         rows.sort_by_key(
-            |d| matches!(d, Doc::Chat { enrollment, .. } if enrollment.chat_tag.is_none()),
+            |(_, d)| matches!(d, Doc::Chat { enrollment, .. } if enrollment.chat_tag.is_none()),
         );
-        for doc in rows {
+        for (seq, doc) in rows {
             let Doc::Chat {
                 chat,
                 mut enrollment,
@@ -170,6 +263,9 @@ impl StoreSession<'_> {
             else {
                 continue;
             };
+            if enrollment == Enrollment::default() {
+                continue;
+            }
             let tag = if let Some(mut tag) = enrollment.chat_tag.take() {
                 tag.name = c.unique(&tag.name, &chat[..8]);
                 tag
@@ -179,9 +275,14 @@ impl StoreSession<'_> {
                     .map_or_else(|_| format!("chat-{}", &chat[..8]), |a| a.name);
                 c.inferred(&chat, &name, enrollment.tags.is_empty())
             };
+            c.versions.insert(tag.name.clone(), self.tag_version(seq));
             c.owners.insert(tag.name.clone(), chat.clone());
             enrollment.chat_tag = Some(tag);
-            enrollment.tags = enrollment.tags.iter().map(|k| c.display(k)).collect();
+            enrollment.tags = enrollment
+                .tags
+                .iter()
+                .filter_map(|k| c.display(k))
+                .collect();
             c.chats.insert(chat, enrollment);
         }
         Ok(c)

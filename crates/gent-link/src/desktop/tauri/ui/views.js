@@ -100,6 +100,13 @@ window.gentViews = (() => {
       b.append(el("span", title));
       b.title = title;
       b.setAttribute("aria-pressed", String(id === active));
+      const target = grids.find(g => g.id === id);
+      if (target) window.gentMenu.bind(b, () => [
+        {title: "Edit grid…", run: () => edit(target)},
+        {title: "Delete grid…", destructive: true, run: () =>
+          window.gentUI.present("Delete “" + target.name + "”?", [], "Delete grid",
+            () => deleteGrid(target), ["Only this grid will be removed. Your dashboards stay available."], true)},
+      ]);
       return b;
     }));
     tabs.scrollLeft = position;
@@ -142,6 +149,15 @@ window.gentViews = (() => {
     delete grid.spans[agent];
     persist();
     redraw();
+  }
+
+  function deleteGrid(target) {
+    if (!scope || !grids.includes(target))
+      return notice("bridge-error", "Grids changed. Review the grid again before deleting.", true);
+    grids = grids.filter(g => g !== target);
+    persist();
+    if (active === target.id) select(undefined);
+    else redraw();
   }
 
   function edit(grid) {
@@ -221,10 +237,8 @@ window.gentViews = (() => {
         byId("grid-hint").textContent = "Only this grid will be removed. Your dashboards stay available.";
         return;
       }
-      grids = grids.filter(g => g !== editing);
-      persist();
       dialog.close();
-      select(undefined);
+      deleteGrid(editing);
     };
     for (const full of [false, true]) {
       const b = tool(full ? "monitor" : "arrow-up-right", full ? "Fullscreen grid" : "Open grid in new window", () =>

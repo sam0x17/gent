@@ -9,13 +9,32 @@ menu in **Chats**.
 
 Each connected chat gets its own hashtag. Changing it updates the filter
 for its entire history and leaves the chat's Gent registration and native
-title alone. Use the **×** beside a chat to disconnect it. Removing its
-last automatic shared tag keeps it connected.
+title alone. Use the **×** beside a chat to disconnect it and keep its
+hashtag and instructions. Removing its last automatic shared tag keeps
+it connected.
 
 A question stays under **Needs input** until you answer it or the originating
 chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
+
+## Delete a tag
+
+In Desktop, right-click a hashtag in the Inbox sidebar or focus it and
+press **Shift+F10**. Choose a delete action and confirm the name. On a
+paired phone, open the tag in **Inbox settings** to find the same action.
+
+- **Delete chat tag…** under **Chat tags** disconnects that chat, clears
+  its Inbox settings and frees the name. Its Gent registration, threads
+  and outstanding questions stay intact. **Catch all questions** still
+  applies when enabled. Reconnecting the chat gives its history a tag again.
+- **Delete tag…** removes a shared tag from messages and automatic chat
+  settings across the account. Reusing its name starts with no assignments.
+  The built-in `#general` tag is permanent.
+
+To remove a shared tag from just one chat or message, right-click the tag
+in that editor and choose **Remove from chat** or **Remove from message**.
+Save the edit to apply it. None of these actions deletes messages.
 
 ## Read and reply in Desktop
 
@@ -196,8 +215,10 @@ All hashtags share the same placement.
 An enrolled administrator can manage the replicated inbox without waiting
 for an exclusive host lease. Nodes need a current encrypted link and Inbox
 capability 17 to exchange changes. Capability 18 adds chat tags and
-colors. A version 17 peer sees the older shared tags and treats a chat
-with no automatic shared tags as disconnected. Upgrade the chat's host
+colors. Capability 19 adds shared tag deletion. Older nodes may still
+show deleted tags until they upgrade and sync. A version 17 peer sees
+the older shared tags and treats a chat with no automatic shared tags
+as disconnected. Upgrade the chat's host
 before using that option. Profiles catch up after upgrade without
 reposting messages. Gent's hosted web checkpoints do not
 contain the native Inbox database. Ordinary messages to a web chat still

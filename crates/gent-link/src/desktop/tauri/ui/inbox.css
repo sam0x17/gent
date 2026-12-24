@@ -309,6 +309,12 @@ body[data-mobile] .toolbar {
   background:none;border:0;padding:8px;margin-top:4px }
 #inbox .ib-tag-row:is([aria-current=true],:hover) { background:var(--quiet) }
 .ib-tag-row small { flex:none }
+.ib-delete { overflow-wrap:anywhere }
+.ib-delete p { margin-top:12px;line-height:1.5 }
+.ib-delete .ib-destructive { background:#ba213b;border-color:#ba213b;color:white }
+.ib-delete .ib-destructive:hover { background:#9d1830 }
+#inbox .ib-remove,.directory-menu button.destructive { color:var(--negative,var(--error)) }
+#inbox .ib-settings section>.ib-remove { margin-top:14px }
 .ib-hosts { display:flex;gap:4px 10px;flex-wrap:wrap;align-items:baseline;font-size:12.5px;padding:0 3px }
 .ib-hosts .muted { flex-basis:100% }
 .ib-thread-tile { padding-bottom:8px }

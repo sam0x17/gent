@@ -699,3 +699,178 @@ async fn human_v17_replica_gets_base_then_full_profile_without_duplicate_posts()
     assert_eq!(owner(&mut p, 1, Action::Overview)?["unread"], 0);
     Ok(())
 }
+
+fn delete(name: &str, chat: Option<&str>, settings: &Value) -> Action {
+    Action::DeleteTag {
+        name: name.into(),
+        chat: chat.map(str::to_owned),
+        expected: settings["tag_versions"][name].as_str().unwrap().into(),
+    }
+}
+
+#[tokio::test]
+async fn human_delete_chat_tag_keeps_threads_and_registration_and_releases_name() -> Result<()> {
+    let mut p = cluster().await?;
+    let [a, b] = p.agents.clone();
+    let saved = owner(&mut p, 0, profile(&b, "builder", &["general"]))?;
+    let before = owner(&mut p, 0, Action::Settings)?;
+    assert_eq!(saved["tag_version"], before["tag_versions"]["builder"]);
+    assert!(owner(&mut p, 0, delete("builder", None, &before)).is_err());
+    assert!(owner(&mut p, 0, delete("builder", Some(&a), &before)).is_err());
+    owner(&mut p, 0, profile(&b, "builder", &[]))?;
+    assert!(owner(&mut p, 0, delete("builder", Some(&b), &before)).is_err());
+    p.pump();
+    let cfg = owner(&mut p, 0, Action::Settings)?;
+    let question = p.agent(1, post(true))?;
+    p.pump();
+    owner(&mut p, 0, delete("builder", Some(&b), &cfg))?;
+    p.pump();
+    p.reopen(1);
+    for i in 0..2 {
+        assert!(
+            owner(&mut p, i, Action::Settings)?["chats"]
+                .get(&b)
+                .is_none()
+        );
+        let rows = list(&mut p, i)?;
+        assert_eq!(rows[0]["id"], question["message_id"]);
+        assert_eq!(rows[0]["needs_input"], true);
+        assert!(rows[0].get("chat_tag").is_none());
+    }
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["enrolled"], false);
+    assert!(p.agent(1, post(false)).is_err());
+    owner(&mut p, 0, profile(&a, "builder", &[]))?;
+    assert!(owner(&mut p, 0, delete("builder", Some(&b), &cfg)).is_err());
+    owner(&mut p, 0, profile(&b, "other", &[]))?;
+    p.pump();
+    assert_eq!(list(&mut p, 1)?[0]["chat_tag"], "other");
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_delete_shared_tag_is_replicated_and_recreation_starts_empty() -> Result<()> {
+    let mut p = cluster().await?;
+    let [a, b] = p.agents.clone();
+    let create = || Action::Tag {
+        name: "work".into(),
+        settings: Tag::default(),
+    };
+    let tagged = || {
+        Action::Activity(gent_protocol::inbox::Activity {
+            tag: Some("work".into()),
+            ..Default::default()
+        })
+    };
+    owner(&mut p, 0, create())?;
+    owner(&mut p, 0, profile(&b, "builder", &["work", "general"]))?;
+    owner(&mut p, 0, profile(&a, "qa", &["work"]))?;
+    p.pump();
+    let old = p.agent(1, post(false))?;
+    let mid = p.agent(0, post(false))?["message_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner(
+        &mut p,
+        0,
+        Action::Retag {
+            message_id: mid,
+            tags: vec!["work".into()],
+        },
+    )?;
+    p.pump();
+    let before = owner(&mut p, 1, Action::Settings)?;
+    assert!(
+        owner(
+            &mut p,
+            1,
+            Action::DeleteTag {
+                name: "General".into(),
+                chat: None,
+                expected: String::new()
+            }
+        )
+        .is_err()
+    );
+    assert!(owner(&mut p, 1, delete("work", Some(&b), &before)).is_err());
+    let remove = delete("work", None, &before);
+    owner(&mut p, 1, remove.clone())?;
+    p.pump();
+    p.reopen(0);
+    for i in 0..2 {
+        let cfg = owner(&mut p, i, Action::Settings)?;
+        assert!(cfg["tags"].get("work").is_none());
+        assert_eq!(cfg["chats"][&b]["tags"], json!(["general"]));
+        assert_eq!(cfg["chats"][&a]["tags"], json!([]));
+        assert_eq!(p.agent(i, AgentOp::UserContext)?["enrolled"], true);
+        assert!(
+            p.agent(i, AgentOp::UserContext)?["available_tags"]
+                .get("work")
+                .is_none()
+        );
+        assert!(
+            owner(&mut p, i, Action::Overview)?["tags"]
+                .get("work")
+                .is_none()
+        );
+        assert_eq!(owner(&mut p, i, tagged())?["messages"], json!([]));
+        assert_eq!(list(&mut p, i)?.as_array().unwrap().len(), 2);
+    }
+    owner(&mut p, 1, create())?;
+    assert!(owner(&mut p, 1, remove).is_err());
+    p.pump();
+    p.agent(0, post(false))?;
+    owner(&mut p, 0, profile(&a, "qa", &["work"]))?;
+    let fresh = p.agent(0, post(false))?;
+    p.pump();
+    for i in 0..2 {
+        let filtered = owner(&mut p, i, tagged())?;
+        assert_eq!(filtered["messages"].as_array().unwrap().len(), 1);
+        assert_eq!(filtered["messages"][0]["id"], fresh["message_id"]);
+        let rows = list(&mut p, i)?;
+        let original = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == old["message_id"])
+            .unwrap();
+        assert_eq!(original["tags"], json!(["general"]));
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_v18_upgrade_replays_deletion_without_losing_an_adjacent_post() -> Result<()> {
+    let mut p = cluster().await?;
+    let chat = p.agents[0].clone();
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=18", [])?;
+    }
+    owner(
+        &mut p,
+        0,
+        Action::Tag {
+            name: "news".into(),
+            settings: Tag::default(),
+        },
+    )?;
+    owner(&mut p, 0, profile(&chat, "bot", &["general"]))?;
+    let cfg = owner(&mut p, 0, Action::Settings)?;
+    owner(&mut p, 0, delete("news", None, &cfg))?;
+    let post = p.agent(0, post(false))?;
+    p.pump();
+    assert!(
+        owner(&mut p, 1, Action::Settings)?["tags"]
+            .get("news")
+            .is_some()
+    );
+    assert_eq!(list(&mut p, 1)?[0]["id"], post["message_id"]);
+    renew(&mut p)?;
+    assert!(
+        owner(&mut p, 1, Action::Settings)?["tags"]
+            .get("news")
+            .is_none()
+    );
+    assert_eq!(list(&mut p, 1)?.as_array().unwrap().len(), 1);
+    Ok(())
+}

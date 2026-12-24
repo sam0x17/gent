@@ -79,6 +79,16 @@ window.gentHistory = (() => {
   });
   return {
     record,
+    forgetTag(name, chat) {
+      for (const { inbox, chat: opened } of [...back, ...forward]) {
+        if (!inbox) continue;
+        if (chat && inbox.selectedChat === chat) inbox.selectedChat = null;
+        if (!chat && inbox.selectedTag === name) inbox.selectedTag = null;
+        const query = inbox.activity.query;
+        if (chat && !opened && query.chat === chat) delete query.chat;
+        if (!chat && query.tag === name) delete query.tag;
+      }
+    },
     clear() {
       back.length = forward.length = 0;
       paint();

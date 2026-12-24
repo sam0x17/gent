@@ -195,6 +195,10 @@ window.gentDashboards = (() => {
             .map(control => ({title:control.title, run:() => control.click()}));
           const title = card.body.hidden ? "Expand dashboard" : "Collapse dashboard";
           items.push({title, run:() => card.toggle.click()});
+          const gridId = card.gridId;
+          if (gridId) items.push({title:"Remove from grid", run:() => {
+            if (views.custom()?.id === gridId) views.remove(row.agent);
+          }});
           return items;
         }, card.toggle);
       }

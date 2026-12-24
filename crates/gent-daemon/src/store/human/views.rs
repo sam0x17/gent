@@ -1,22 +1,16 @@
 use super::*;
 
 impl StoreSession<'_> {
-    pub(super) fn docs(&self, glob: &str) -> Result<Vec<Doc>> {
+    pub(super) fn docs(&self, glob: &str) -> Result<Vec<(i64, Doc)>> {
         let mut q = self
             .db
-            .prepare("SELECT doc FROM human_records WHERE k GLOB ?1 ORDER BY k")?;
-        q.query_map([glob], |r| r.get::<_, String>(0))?
-            .map(|s| Ok(serde_json::from_str(&s?)?))
+            .prepare("SELECT seq,doc FROM human_current WHERE k GLOB ?1 ORDER BY k")?;
+        q.query_map([glob], |r| Ok((r.get(0)?, r.get::<_, String>(1)?)))?
+            .map(|row| {
+                let (seq, s) = row?;
+                Ok((seq, serde_json::from_str(&s)?))
+            })
             .collect()
-    }
-    pub(super) fn tag_settings(&self) -> Result<BTreeMap<String, Tag>> {
-        let mut tags = BTreeMap::from([(GENERAL.into(), Tag::default())]);
-        for d in self.docs("tag/*")? {
-            if let Doc::Tag { name, settings } = d {
-                tags.insert(name, settings);
-            }
-        }
-        Ok(tags)
     }
     pub(super) fn human_settings(&self) -> Result<Value> {
         let catalog = self.tag_catalog()?;
@@ -32,7 +26,7 @@ impl StoreSession<'_> {
         let (hosts, replicas) = self.human_hosts()?;
         Ok(
             json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"catch_all":self.catch_all()?,
-            "default_prompt":DEFAULT_PROMPT,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
+            "default_prompt":DEFAULT_PROMPT,"tag_versions":catalog.versions,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
         )
     }
     pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
@@ -112,7 +106,9 @@ impl StoreSession<'_> {
                     *chats.entry(chat).or_default() += 1;
                 }
                 for name in serde_json::from_str::<Vec<String>>(&row.get::<_, String>(1)?)? {
-                    *tags.entry(catalog.display(&name)).or_default() += 1;
+                    if let Some(name) = catalog.display(&name) {
+                        *tags.entry(name).or_default() += 1;
+                    }
                 }
             }
         }
@@ -242,7 +238,7 @@ impl StoreSession<'_> {
             } else {
                 None
             };
-            e.tags = e.tags.iter().map(|t| catalog.display(t)).collect();
+            e.tags = e.tags.iter().filter_map(|t| catalog.display(t)).collect();
             let mut view = serde_json::to_value(&e)?;
             if let Some(tag) = catalog.chats.get(&e.chat).and_then(|c| c.chat_tag.as_ref()) {
                 view["chat_tag"] = json!(tag.name);

@@ -18,7 +18,7 @@ Drag the inner edge of either side panel to resize it. Gent remembers each width
 - **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
 - **Dashboards** fills the entire window beside the navigation rail. Select **Inbox** in the rail to read or reply to messages. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
 
-Right-click a hashtag to see its messages or edit the tag or chat settings. Right-click an Inbox message to reply, open its thread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
+Right-click a hashtag to see its messages, edit its settings or [delete the tag](inbox.md#delete-a-tag) with confirmation. Right-click an Inbox message to reply, open its thread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
 
 Text fields keep their editing commands. Select message text before right-clicking to copy it. Empty areas and controls without secondary actions have no menu.
 
@@ -64,8 +64,8 @@ Use **All** to browse and search by dashboard or publishing chat. Choose a sugge
 
 1. Click **+** and name your grid. Starting from a filtered list saves the current selection. Starting from the unfiltered **All** view creates an empty grid.
 2. Use the search box to add dashboards. Click a suggestion or use the arrow keys and **Enter**. A checkmark means the dashboard is already in the grid. Select it again to remove it.
-3. Drag a card header into position. In fullscreen, use **Grid** to choose columns and rows and the width selector on a card to span columns. The grid saves changes automatically. Inside a saved grid, **×** removes a card from just that grid.
-4. Switch grids with the buttons across the top. The **···** button lets you rename a grid, remove unavailable entries, or delete the grid. Deleting a grid keeps the dashboards.
+3. Drag a card header into position. In fullscreen, use **Grid** to choose columns and rows and the width selector on a card to span columns. The grid saves changes automatically. Inside a saved grid, click **×** or right-click a dashboard title and choose **Remove from grid** to remove just that card.
+4. Switch grids with the buttons across the top. Right-click a saved grid to edit or delete it. The **···** button also lets you rename the current grid, remove unavailable entries or delete the grid. Confirming deletion keeps the dashboards.
 
 Each grid remembers the exact publishers you added and their order on this Desktop profile. Live revisions replace the contents in place. A renamed dashboard stays in the grid. New dashboards with similar names stay outside it. The profile supports 64 grids of up to 128 dashboards each.
 

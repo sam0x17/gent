@@ -144,6 +144,12 @@ pub enum Action {
         name: String,
         settings: Tag,
     },
+    /// Delete only the tag reviewed by the owner, even if its name is reused.
+    DeleteTag {
+        name: String,
+        chat: Option<String>,
+        expected: String,
+    },
     CatchAll {
         enabled: bool,
     },

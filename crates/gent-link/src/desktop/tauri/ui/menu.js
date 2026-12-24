@@ -68,13 +68,14 @@ window.gentMenu = (() => {
       ? "Message actions"
       : trigger.getAttribute("aria-label") || trigger.title || trigger.textContent;
     menu.setAttribute("aria-label", label);
-    for (const { title, run } of items) {
+    for (const { title, run, destructive } of items) {
       const item = button(title, () => {
         const valid = trigger.isConnected && trigger.getClientRects().length && !trigger.disabled;
         close(true);
         if (valid) run();
       });
       item.setAttribute("role", "menuitem");
+      if (destructive) item.classList.add("destructive");
       item.tabIndex = -1;
       menu.append(item);
     }

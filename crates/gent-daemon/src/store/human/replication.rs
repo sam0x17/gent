@@ -3,7 +3,10 @@
 //! Durable per-link cursors advance in the transaction queuing the encrypted
 //! stream. Rotating the link (including recovery) replays the current records.
 use super::{placement::rank, *};
-use crate::messages::{Event, wire::INBOX_CAPABILITY};
+use crate::messages::{
+    Event,
+    wire::{INBOX_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY},
+};
 
 const MAX_BATCH: usize = 256 * 1024;
 #[derive(Serialize, Deserialize)]
@@ -39,8 +42,13 @@ impl StoreSession<'_> {
             return Ok(());
         }
         let availability = self.config.availability()?.effective();
-        let styled = self.wire_version(peer)? >= crate::messages::wire::INBOX_TAGS_CAPABILITY;
-        let (link, mut cursor, advertised, previous): (Vec<u8>, i64, Option<u8>, Option<bool>) = self.db.query_row(
+        // Keep the existing 0/1 projections readable by V17 and V18.
+        let projection = match self.wire_version(peer)? {
+            INBOX_TAG_LIFETIME_CAPABILITY.. => 2u8,
+            INBOX_TAGS_CAPABILITY.. => 1,
+            _ => 0,
+        };
+        let (link, mut cursor, advertised, previous): (Vec<u8>, i64, Option<u8>, Option<u8>) = self.db.query_row(
             "SELECT l.outgoing,coalesce(h.cursor,0),a.availability,a.styled FROM network_links l
              LEFT JOIN human_peers h ON h.peer=l.peer AND l.outgoing=h.link
              LEFT JOIN human_advertised a ON a.peer=l.peer AND l.outgoing=a.link
@@ -48,14 +56,16 @@ impl StoreSession<'_> {
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        // Replay once across a V17 -> V18 upgrade. The same-clock merge
+        // Replay once when a peer gains richer tag metadata. The same-clock merge
         // enriches old settings without duplicating messages or alerts.
-        if styled && previous == Some(false) {
+        if previous.is_some_and(|level| level < projection) {
             cursor = 0;
         }
         let mut records = Vec::new();
         let mut bytes = 0;
-        let mut q = self.db.prepare(if styled {
+        let mut q = self.db.prepare(if projection == 2 {
+            "SELECT seq,clock,origin,doc FROM human_current WHERE seq>?1 ORDER BY seq LIMIT 65"
+        } else if projection == 1 {
             "SELECT seq,clock,origin,doc FROM human_records WHERE seq>?1 ORDER BY seq LIMIT 65"
         } else {
             "SELECT seq,clock,origin,doc FROM human_items WHERE seq>?1 ORDER BY seq LIMIT 65"
@@ -75,7 +85,9 @@ impl StoreSession<'_> {
         // An empty batch is understood by every Inbox-capable peer. Send
         // it once per link or preference change, even before the first tag
         // edit or post. It never creates an Inbox item or a notification.
-        if records.is_empty() && advertised == Some(rank(availability)) && previous == Some(styled)
+        if records.is_empty()
+            && advertised == Some(rank(availability))
+            && previous == Some(projection)
         {
             return Ok(());
         }
@@ -108,7 +120,7 @@ impl StoreSession<'_> {
         self.db.execute(
             "INSERT INTO human_advertised(peer,link,availability,styled) VALUES(?1,?2,?3,?4)
              ON CONFLICT(peer) DO UPDATE SET link=excluded.link,availability=excluded.availability,styled=excluded.styled",
-            params![peer, link, rank(availability), styled],
+            params![peer, link, rank(availability), projection],
         )?;
         self.db.execute_batch("RELEASE inbox_batch")?;
         Ok(())

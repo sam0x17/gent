@@ -1,6 +1,6 @@
 // Shared by Desktop and the paired Inbox. Hashtags are local filters.
 // No message text, tag names or colors are interpreted as markup.
-window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state, bindTag }) => {
+window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state, directory, bindTag, deleted }) => {
   const label = (name) => "#" + name;
   const enabled = (c) => (c?.chat_tag ? !c.chat_tag.disabled : !!c?.tags?.length);
   const color = (name) => state()?.tags[name]?.color || "blue";
@@ -29,7 +29,8 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
     const result = [],
       tag = state().chats[m.chat]?.chat_tag;
     if (tag) result.push(link(tag.name, filter, m.chat));
-    for (const name of m.tags) result.push(link(name, filter));
+    for (const name of m.tags)
+      if (Object.hasOwn(state().tags, name)) result.push(link(name, filter));
     return result;
   }
   function text(value, filter) {
@@ -47,6 +48,51 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
     }
     result.append(value.slice(pos));
     return result;
+  }
+
+  function deletion(name, chat) {
+    const cfg = state();
+    const expected = cfg?.tag_versions?.[name];
+    if (!expected || name === "general") return;
+    if (chat ? cfg.chats[chat]?.chat_tag?.name !== name : !Object.hasOwn(cfg.tags, name)) return;
+    const title = chat ? "Delete chat tag" : "Delete tag";
+    return {
+      title: title + "…",
+      destructive: true,
+      run() {
+        const dialog = el("dialog", null, "ib-delete");
+        dialog.setAttribute("aria-labelledby", "ib-delete-title");
+        dialog.setAttribute("aria-describedby", "ib-delete-detail");
+        const heading = el("h2", "Delete " + label(name) + "?");
+        heading.id = "ib-delete-title";
+        const source = chat && directory()?.find((c) => c.id === chat);
+        const detail = el("p", chat
+          ? "This disconnects the chat from Inbox and clears its Inbox settings. The chat stays registered in Gent. You can still reply to existing threads."
+          : "This removes the shared tag from all messages and automatic chat settings across your account. Messages and chats are kept.");
+        detail.id = "ib-delete-detail";
+        dialog.append(heading);
+        if (chat) dialog.append(hint([source?.name, source?.node, chat.slice(0, 8)].filter(Boolean).join(" · ")));
+        dialog.append(detail);
+        if (chat && cfg.catch_all) dialog.append(hint("Catch all questions will still include this chat."));
+        const cancel = button("Cancel", () => dialog.close());
+        const remove = button(title, async () => {
+          cancel.disabled = true;
+          dialog.oncancel = (event) => event.preventDefault();
+          try {
+            await call("delete_tag", { name, chat: chat || null, expected });
+            if (state()?.inbox === cfg.inbox) await deleted(name, chat, expected);
+          } finally {
+            dialog.close();
+          }
+        }, "ib-destructive");
+        cancel.autofocus = true;
+        dialog.append(group(cancel, remove));
+        dialog.onclose = () => dialog.remove();
+        document.body.append(dialog);
+        dialog.showModal();
+        cancel.focus();
+      },
+    };
   }
 
   let nextId = 0;
@@ -132,8 +178,10 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
         tag.dataset.color = item.color;
         const main = token(item.tag, item.color, item.edit);
         main.title = item.hint || item.name;
-        bindTag?.(main, item.tag, item.id, item.edit ? () => main.click() : null);
-        main.setAttribute("aria-pressed", String(!!item.selected));
+        bindTag?.(main, item.tag, item.id, item.edit ? () => main.click() : null,
+          item.id ? null : { title: item.edit ? "Remove from chat" : "Remove from message", run: () => toggle(item, true) });
+        if (item.id) main.setAttribute("aria-pressed", String(!!item.selected));
+        if (!item.edit && bindTag) main.tabIndex = 0;
         const remove = button("×", () => toggle(item, true));
         remove.setAttribute("aria-label", "Remove #" + item.tag);
         tag.append(main, remove);
@@ -267,7 +315,10 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
         : base;
     };
     async function save(c, enrollment) {
-      await call("chat", { chat: c.id, enrollment });
+      const result = await call("chat", { chat: c.id, enrollment });
+      const prev = cfg.chats[c.id]?.chat_tag?.name;
+      if (prev) delete cfg.tag_versions?.[prev];
+      if (result.tag_version) cfg.tag_versions[enrollment.chat_tag.name] = result.tag_version;
       cfg.chats[c.id] = enrollment;
       drafts.delete(c.id);
       feedback.textContent = enrollment.chat_tag.disabled
@@ -327,6 +378,7 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
     panel.append(placement);
     function switchMode(tags, name) {
       manage = tags;
+      selectedTag = name;
       onSelect(selected, manage, name);
       picker.render();
       picker.close();
@@ -361,6 +413,8 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
         hint([c.provider, c.node, c.id.slice(0, 8)].join(" · ")),
         hint("This tag follows the chat’s history. Its name in Gent stays the same."),
       );
+      const remove = deletion(current.name, id);
+      if (remove) identity.append(button(remove.title, remove.run, "ib-remove"));
       details.append(
         el("h2", "Automatic tags"),
         shared.root,
@@ -377,10 +431,8 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
       );
       edit.append(identity, details);
     }
-    function showTags(name = "") {
-      switchMode(true, name);
-      const menu = el("section", null, "card"),
-        details = el("section", null, "card");
+    function tagMenu() {
+      const menu = el("section", null, "card");
       const add = button("+ New tag", () => showTags());
       menu.append(
         line(el("h2", "Shared tags"), add),
@@ -388,12 +440,17 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
       );
       for (const key of Object.keys(cfg.tags)) {
         const row = button("", () => showTags(key), "ib-tag-row");
-        row.setAttribute("aria-current", String(key === name));
+        row.setAttribute("aria-current", String(key === selectedTag));
         bindTag?.(row, key, null, () => row.click());
         const count = active().filter((c) => cfg.chats[c.id].tags.includes(key)).length;
         row.append(token(key, color(key)), el("small", count + (count === 1 ? " chat" : " chats"), "muted"));
         menu.append(row);
       }
+      return menu;
+    }
+    function showTags(name = "") {
+      switchMode(true, name);
+      const details = el("section", null, "card");
       const current = cfg.tags[name] || {};
       const fields = tagFields(name ? "Shared tag" : "New shared tag", name, current.color || "blue", !!name);
       const desc = el("textarea"),
@@ -429,7 +486,8 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
               throw Error("This tag already exists. Select it to edit.");
             const settings = { description: desc.value, color: tone };
             for (const [k, control] of Object.entries(alerts)) settings[k] = control.value;
-            await call("tag", { name: key, settings });
+            const result = await call("tag", { name: key, settings });
+            if (result.tag_version) cfg.tag_versions[key] = result.tag_version;
             cfg.tags[key] = settings;
             feedback.textContent = label(key) + " saved.";
             showTags(key);
@@ -437,11 +495,31 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
           "primary",
         ),
       );
-      edit.append(menu, details);
+      const remove = deletion(name);
+      if (remove) {
+        const save = details.lastElementChild;
+        details.append(line(button(remove.title, remove.run, "ib-remove"), save));
+      }
+      edit.append(tagMenu(), details);
     }
     if (!selected || !chat(selected)) selected = active()[0]?.id;
     if (manage) showTags(selectedTag && Object.hasOwn(cfg.tags, selectedTag) ? selectedTag : "");
     else showChat(selected);
+    return (name, id) => {
+      if (!panel.isConnected) return;
+      if (id) drafts.delete(id);
+      else for (const draft of drafts.values()) draft.tags.delete(name);
+      if (id && selected === id) selected = active()[0]?.id;
+      if (manage) {
+        if (selectedTag === name) showTags();
+        else {
+          edit.firstElementChild.replaceWith(tagMenu());
+          picker.render();
+          onSelect(selected, manage, selectedTag);
+        }
+      } else showChat(selected);
+      feedback.textContent = label(name) + " deleted.";
+    };
   }
-  return { enabled, token, badges, text, settings, hosts, sharedPicker, color };
+  return { enabled, token, badges, text, settings, hosts, sharedPicker, color, deletion };
 };

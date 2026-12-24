@@ -296,7 +296,7 @@ window.gentActivity = (api) => {
     if (center().chat() || root.hidden) center().navigate("inbox");
     return channel(chat ? { chat } : { tag: name });
   }
-  function bindTag(node, name, chat, edit) {
+  function bindTag(node, name, chat, edit, unassign) {
     window.gentMenu.bind(node, () => {
       const items = [{ title: "Show messages", run: () => byTag(name, chat).catch(fail) }];
       if (chat || Object.hasOwn(settings?.tags || {}, name)) {
@@ -304,6 +304,8 @@ window.gentActivity = (api) => {
           title: chat ? "Chat settings…" : "Edit tag…",
           run: edit || (() => api.configure(chat, !chat, name)),
         });
+        const remove = unassign || api.tags.deletion(name, chat);
+        if (remove) items.push(remove);
       }
       return items;
     });
@@ -483,6 +485,14 @@ window.gentActivity = (api) => {
     ]);
   }
   function load(config, [next, opened], directory) {
+    // A peer may have deleted this filter while its messages were loading.
+    // The separate Chats view can always show history by chat ID.
+    if ((query.tag && !Object.hasOwn(config.tags, query.tag)) ||
+        (query.chat && !center().chat() && !config.chats[query.chat]?.chat_tag)) {
+      reset();
+      pages.clear();
+      return reload();
+    }
     // Keep the existing controls, selection and focus if the cached result
     // was current. A partial preview must still acquire its reply target.
     const unchanged =
@@ -504,7 +514,8 @@ window.gentActivity = (api) => {
     settings = config;
     renderedKey = key();
     for (const m of next.messages)
-      if (!agents.some((a) => a.id === m.chat)) agents.push({ id: m.chat, name: m.name });
+      if (settings.chats[m.chat]?.chat_tag && !agents.some((a) => a.id === m.chat))
+        agents.push({ id: m.chat, name: m.name });
     const prev = feed.scrollHeight - feed.scrollTop;
     const oldY = feed.scrollTop;
     const tail = page?.messages.at(-1)?.id;
@@ -775,6 +786,12 @@ window.gentActivity = (api) => {
   }
   return {
     bindTag,
+    tagDeleted(name, chat) {
+      generation++;
+      pages.clear();
+      lastRevision = renderedKey = undefined;
+      if (chat ? query.chat === chat && !center().chat() : query.tag === name) reset();
+    },
     settingsChanged(config, directory) {
       settings = config;
       agents = directory.filter((c) => api.tags.enabled(config.chats[c.id]));

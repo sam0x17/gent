@@ -165,7 +165,9 @@ window.gentInbox = (() => {
     call,
     fail,
     state: () => config,
+    directory: () => directory,
     bindTag: mobile ? null : (...args) => desktop.bindTag(...args),
+    deleted: tagDeleted,
   });
   let manageTags = false,
     hostCheck = 0,
@@ -189,8 +191,29 @@ window.gentInbox = (() => {
     listDepth = 1;
     return back();
   }
-  let directory,
+  let directory, updateEditor,
     editingSettings = false;
+  async function tagDeleted(name, chat, expected) {
+    if (config?.tag_versions?.[name] !== expected) return load();
+    delete config.tag_versions[name];
+    if (chat) delete config.chats[chat];
+    else {
+      delete config.tags[name];
+      for (const entry of Object.values(config.chats))
+        entry.tags = entry.tags.filter((tag) => tag !== name);
+    }
+    if (filter === name) filter = "";
+    if (chat && selectedChat === chat) selectedChat = null;
+    if (!chat && selectedTag === name) selectedTag = null;
+    window.gentHistory?.forgetTag(name, chat);
+    desktop?.tagDeleted(name, chat);
+    if (view === "settings") {
+      editingSettings = true;
+      updateEditor?.(name, chat);
+    }
+    desktop?.settingsChanged(config, directory);
+    if (view !== "settings" && !root.hidden) await load();
+  }
   function settings(panel) {
     const routing = el("div", null, "card");
     const away = el("input");
@@ -228,7 +251,7 @@ window.gentInbox = (() => {
         true,
       );
     }
-    tags.settings(panel, directory, selectedChat, manageTags, selectedTag, (id, manage, tag) => {
+    updateEditor = tags.settings(panel, directory, selectedChat, manageTags, selectedTag, (id, manage, tag) => {
       selectedTag = tag;
       selectedChat = id;
       manageTags = manage;
@@ -708,7 +731,7 @@ window.gentInbox = (() => {
     window.gentUI?.checking("inbox", false);
     drafts.clear();
     desktop?.clearCache();
-    config = directory = active = thread = selectedChat = selectedTag = null;
+    updateEditor = config = directory = active = thread = selectedChat = selectedTag = null;
     filter = "";
     manageTags = pending = false;
     view = "list";
@@ -719,6 +742,7 @@ window.gentInbox = (() => {
     return true;
   }
   async function load() {
+    if (view !== "settings") updateEditor = null;
     if (error.dataset.refresh) {
       delete error.dataset.refresh;
       error.textContent = "";
@@ -769,8 +793,8 @@ window.gentInbox = (() => {
         (editingSettings ||
           (next.catch_all === config.catch_all &&
             next.incomplete === config.incomplete &&
-            JSON.stringify([next.tags, next.chats, rows]) ===
-              JSON.stringify([config.tags, config.chats, directory])))
+            JSON.stringify([next.tags, next.tag_versions, next.chats, rows]) ===
+              JSON.stringify([config.tags, config.tag_versions, config.chats, directory])))
       ) {
         // Keep the mounted controls and their focus on an unchanged response.
         if (!editingSettings) config.revision = next.revision;
@@ -783,6 +807,8 @@ window.gentInbox = (() => {
       if (!valid()) return;
       if (updated) directory = updated;
       config = next;
+      if (filter && !Object.hasOwn(config.tags, filter) &&
+          !Object.values(config.chats).some((c) => c.chat_tag?.name === filter)) filter = "";
       if (config.incomplete)
         panel.append(
           el(

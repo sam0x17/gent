@@ -25,7 +25,9 @@ pub const CURRENT: u8 = PUBLICATION_VERSION;
 pub const INBOX_CAPABILITY: u8 = 17;
 // V18 adds chat tags and colors to the replicated Inbox settings.
 pub const INBOX_TAGS_CAPABILITY: u8 = 18;
-pub const CURRENT_CAPABILITY: u8 = INBOX_TAGS_CAPABILITY;
+// V19 adds shared tag deletion and distinct identities for reused names.
+pub const INBOX_TAG_LIFETIME_CAPABILITY: u8 = 19;
+pub const CURRENT_CAPABILITY: u8 = INBOX_TAG_LIFETIME_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -44,6 +46,7 @@ pub const NEGOTIATED: &[u8] = &[
     WEB_SUSPENSION_REVIEW_CAPABILITY,
     INBOX_CAPABILITY,
     INBOX_TAGS_CAPABILITY,
+    INBOX_TAG_LIFETIME_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

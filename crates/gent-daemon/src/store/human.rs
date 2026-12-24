@@ -52,6 +52,8 @@ enum Doc {
     Tag {
         name: String,
         settings: Tag,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lifetime: Option<tags::Lifetime>,
     },
     Chat {
         chat: String,
@@ -132,8 +134,15 @@ impl Doc {
                 );
                 format!("m/{}", e.id)
             }
-            Self::Tag { name, settings } => {
+            Self::Tag {
+                name,
+                settings,
+                lifetime,
+            } => {
                 valid_tags(std::slice::from_ref(name))?;
+                if lifetime.is_some() {
+                    ensure!(name != GENERAL, "the built-in tag is permanent");
+                }
                 if let Some(color) = &settings.color {
                     tags::validate_color(color)?;
                 }
@@ -210,6 +219,14 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     {
         db.execute_batch("ALTER TABLE human_items ADD COLUMN style TEXT;")?;
     }
+    // A rollback can still read the V17 base and V18 style. Retain deletion
+    // metadata independently so it never enters an older peer's batch.
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='lifetime'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE human_items ADD COLUMN lifetime TEXT;")?;
+    }
     db.execute_batch("CREATE VIEW IF NOT EXISTS human_records AS
         SELECT seq,k,clock,origin,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
         FROM human_items;
@@ -217,6 +234,14 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
             BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.style); END;
         CREATE TRIGGER IF NOT EXISTS human_style_drop AFTER DELETE ON human_items WHEN OLD.style IS NOT NULL
             BEGIN UPDATE human_usage SET bytes=bytes-length(OLD.style); END;")?;
+    db.execute_batch("CREATE VIEW IF NOT EXISTS human_current AS
+        SELECT seq,k,clock,origin,CASE WHEN lifetime IS NULL THEN doc ELSE json_patch(doc,lifetime) END AS doc
+        FROM (SELECT seq,k,clock,origin,lifetime,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
+              FROM human_items);
+        CREATE TRIGGER IF NOT EXISTS human_lifetime_add AFTER INSERT ON human_items WHEN NEW.lifetime IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.lifetime); END;
+        CREATE TRIGGER IF NOT EXISTS human_lifetime_drop AFTER DELETE ON human_items WHEN OLD.lifetime IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes-length(OLD.lifetime); END;")?;
     Ok(())
 }
 
@@ -224,7 +249,7 @@ impl StoreSession<'_> {
     fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
         let body: Option<String> = self
             .db
-            .query_row("SELECT doc FROM human_records WHERE k=?1", [key], |r| {
+            .query_row("SELECT doc FROM human_current WHERE k=?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -267,12 +292,13 @@ impl StoreSession<'_> {
         self.merge_item(doc, clock, self.identity.node.id())?;
         Ok(())
     }
-    fn merge_item(&self, doc: Doc, clock: i64, origin: &str) -> Result<bool> {
+    fn merge_item(&self, mut doc: Doc, clock: i64, origin: &str) -> Result<bool> {
         let k = doc.key()?;
-        let current: Option<(i64, String, i64, bool)> = self
+        let current: Option<(i64, String, i64, u8)> = self
             .db
             .query_row(
-                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0),style IS NOT NULL FROM human_items WHERE k=?1",
+                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0),
+                 2*(lifetime IS NOT NULL)+(style IS NOT NULL) FROM human_items WHERE k=?1",
                 [&k],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
@@ -290,11 +316,16 @@ impl StoreSession<'_> {
                 ..
             })
         );
-        // A V17 relay may have delivered just the base at this exact clock.
+        // A relay may have delivered an older projection at this exact clock.
+        let lifetime = match &mut doc {
+            Doc::Tag { lifetime, .. } => lifetime.take().map(|v| json!({"lifetime":v}).to_string()),
+            _ => None,
+        };
         let (doc, style) = tags::split_style(doc);
+        let detail = 2 * u8::from(lifetime.is_some()) + u8::from(style.is_some());
         if !answer_wins
             && current.as_ref().is_some_and(|(c, o, _, styled)| {
-                (*c, o.as_str(), *styled) >= (clock, origin, style.is_some())
+                (*c, o.as_str(), *styled) >= (clock, origin, detail)
             })
         {
             return Ok(false);
@@ -324,7 +355,9 @@ impl StoreSession<'_> {
             MAX_STORAGE
         };
         if used - current.as_ref().map_or(0, |r| r.2)
-            + (body.len() + style.as_ref().map_or(0, String::len)) as i64
+            + (body.len()
+                + style.as_ref().map_or(0, String::len)
+                + lifetime.as_ref().map_or(0, String::len)) as i64
             > limit
         {
             return Err(Full.into());
@@ -340,8 +373,8 @@ impl StoreSession<'_> {
                 .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
         }
         self.db.execute(
-            "INSERT INTO human_items(k,clock,origin,doc,style) VALUES(?1,?2,?3,?4,?5)",
-            params![k, clock, origin, body, style],
+            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime) VALUES(?1,?2,?3,?4,?5,?6)",
+            params![k, clock, origin, body, style, lifetime],
         )?;
         Ok(true)
     }
@@ -498,10 +531,11 @@ impl StoreSession<'_> {
                 } else {
                     None
                 };
-                tags = self.tag_catalog()?.resolve(&tags)?;
+                let catalog = self.tag_catalog()?;
+                tags = catalog.resolve(&tags)?;
                 let enrolled = enroll.active();
                 for name in enroll.tags {
-                    if !tags.contains(&name) {
+                    if catalog.shared.contains_key(&name) && !tags.contains(&name) {
                         tags.push(name);
                     }
                 }
@@ -597,15 +631,12 @@ impl StoreSession<'_> {
                 catalog.prepare_chat(&chat, &target.name, &mut enrollment)?;
                 Doc::Chat { chat, enrollment }
             }
-            Action::Tag { name, settings } => {
-                let catalog = self.tag_catalog()?;
-                let name = catalog.shared_key(&name)?;
-                ensure!(
-                    catalog.shared.contains_key(&name) || catalog.shared.len() < 128,
-                    "too many inbox tags"
-                );
-                Doc::Tag { name, settings }
-            }
+            Action::Tag { name, settings } => self.tag_catalog()?.save_tag(&name, settings)?,
+            Action::DeleteTag {
+                name,
+                chat,
+                expected,
+            } => self.delete_tag(&name, chat, &expected)?,
             Action::CatchAll { enabled } => Doc::CatchAll { enabled },
             Action::Read { message_id } => {
                 ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);
@@ -646,9 +677,14 @@ impl StoreSession<'_> {
             }
             action @ Action::Reply { .. } => return self.human_reply(action),
         };
+        let tag = matches!(change, Doc::Chat { .. } | Doc::Tag { .. });
         self.human_put(change)?;
+        let mut result = json!({"saved":true});
+        if tag {
+            result["tag_version"] = json!(self.tag_version(self.db.last_insert_rowid()));
+        }
         self.publish_held()?;
         self.sync_human()?;
-        Ok(json!({"saved":true}))
+        Ok(result)
     }
 }
