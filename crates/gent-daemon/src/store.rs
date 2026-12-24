@@ -30,6 +30,7 @@ mod notifications;
 mod ordinary_babysitter;
 mod stats_sync;
 mod usage;
+mod volume;
 mod wire;
 pub(crate) use configuration::pending::schema as pending_configuration_schema;
 pub(crate) use configuration::routing::schema as configuration_routing_schema;
@@ -252,6 +253,7 @@ impl Store {
         directory::backfill_names(&tx, &identity.state(&tx)?)?;
         message_dates::migrate(&tx, identity.node.id())?;
         usage::migrate(&tx, identity.node.id(), now())?;
+        volume::migrate(&tx, now())?;
         stats_sync::schema(&tx)?;
         configuration::pending::recover(&tx, identity.node.id())?;
         if let Some(record) = replacement {
@@ -2212,6 +2214,12 @@ impl StoreSession<'_> {
         self.web_state_changed(&recipient.node_id)?;
         if !self.gate_web_message(&message)? {
             usage::record_send(tx, &sender.name, &message)?;
+            if volume::conversation(&sender.provider, &recipient.provider) {
+                self.count_message(&sender.id, message.created_at)?;
+                if !remote {
+                    self.count_message(&recipient.id, message.created_at)?;
+                }
+            }
         }
         self.save_activity(&sender.id, message.created_at)?;
         self.record_gent_message(&sender.id, message.created_at)?;

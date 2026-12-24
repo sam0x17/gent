@@ -50,6 +50,11 @@ impl StoreSession<'_> {
         };
         Ok(Entry {
             appearance: self.appearance(&agent.id)?,
+            gent_volume: if owner_view {
+                self.chat_volume(&agent)?
+            } else {
+                None
+            },
             last_activity_at: self.activity(&agent.id)?,
             message_dates: if owner_view {
                 self.message_dates(&agent.id)?
@@ -73,6 +78,11 @@ impl StoreSession<'_> {
         } else {
             BTreeSet::new()
         };
+        let mut inbox = if who.is_none() {
+            self.inbox_volumes()?
+        } else {
+            BTreeMap::new()
+        };
         for mut agent in self.all_agents()? {
             let mut published_generation = None;
             if self.db.query_row(
@@ -89,7 +99,10 @@ impl StoreSession<'_> {
                 agent.provider = registration.provider;
                 agent.revoked = registration.revoked;
             }
-            if who.is_some_and(|who| !self.config.policy.visible(who, &agent)) {
+            if who.is_some_and(|who| {
+                gent_protocol::directory::service_provider(&agent.provider)
+                    || !self.config.policy.visible(who, &agent)
+            }) {
                 continue;
             }
             let cleared: bool = self.db.query_row(
@@ -99,6 +112,14 @@ impl StoreSession<'_> {
             )?;
             if !cleared {
                 let mut entry = self.directory_entry(agent, who.is_none())?;
+                if let Some(posts) = inbox.remove(&entry.agent.id) {
+                    let v = entry.gent_volume.get_or_insert_default();
+                    v.latest = v.latest.max(posts.latest);
+                    v.day += posts.day;
+                    v.week += posts.week;
+                    v.month += posts.month;
+                    v.total += posts.total;
+                }
                 if who.is_none() {
                     entry.rename_request = self.latest_rename(&entry.agent.id)?;
                 }

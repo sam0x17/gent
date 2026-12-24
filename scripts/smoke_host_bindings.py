@@ -198,6 +198,11 @@ def main():
             assert {'gent_wake_schedule', 'gent_wake_schedules', 'gent_wake_unschedule'} <= names
             job = {'name': 'dashboard-refresh', 'prompt': 'Refresh this test dashboard.'}
             receipt = codex.call('gent_wake_schedule', job, meta=a)[0]
+            rows = json.loads(cli('--json', 'chats', check=True).stdout)
+            assert {row['id'] for row in rows} == {aid, bid, old, new, child}
+            before = {r['id']: r.get('gent_volume', {}).get('total', 0) for r in rows if r['id'] in (aid, old)}
+            assert {r['chat_id'] for r in codex.call('gent_chats', meta=a)[0]} == {aid, bid, old, new, child}
+            assert {r['id'] for r in call('chat-old', 'gent_agents')} == {aid, bid, old, new, child}
             assert receipt['schedule'] == {'kind': 'interval', 'seconds': 1800}
             assert receipt['action'] == {'kind': 'wake_chat'} and receipt['last_run'] is None
             assert isinstance(receipt['next_run_at'], int) and receipt['last_message_id'] is None
@@ -238,6 +243,9 @@ def main():
             inbox, raw = codex.call('gent_inbox', meta=a)
             assert inbox[0]['id'] == reply['message_id']
             assert_reply_hint(raw, f"To reply, call gent_reply with message_id {reply['message_id']}.", optional=True)
+            rows = json.loads(cli('--json', 'chats', check=True).stdout)
+            after = {r['id']: r['gent_volume']['total'] for r in rows if r['id'] in before}
+            assert after == {chat: count + 2 for chat, count in before.items()}
 
             def codex_call(name, args):
                 return codex.call(name, args, meta=a)

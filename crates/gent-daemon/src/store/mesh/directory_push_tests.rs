@@ -154,7 +154,9 @@ async fn third_node_learns_send_receive_and_native_dates_without_receiving_a_mes
             .execute("UPDATE node_presence SET next_probe_at=0", [])?;
         store.presence_tick()?;
     }
-    for _ in 0..24 {
+    // One packet per stream per round. A first presence exchange includes
+    // a reply for every supported capability ahead of the activity records.
+    for _ in 0..crate::messages::wire::NEGOTIATED.len() + 8 {
         mesh.round(false);
     }
     mesh.reopen(2);
@@ -179,7 +181,11 @@ async fn third_node_learns_send_receive_and_native_dates_without_receiving_a_mes
     for (id, expected) in [(&ids[0], date), (&ids[1], arrival)] {
         assert_eq!(row(id)["last_gent_message_at"], expected);
         assert_eq!(row(id)["has_gent_messages"], true);
+        assert_eq!(row(id)["gent_volume"]["latest"], expected);
+        assert_eq!(row(id)["gent_volume"]["day"], 1);
+        assert_eq!(row(id)["gent_volume"]["total"], 1);
     }
+    assert!(row(&ids[2])["gent_volume"].is_null());
     assert!(row(&ids[2])["last_gent_message_at"].is_null());
     assert_eq!(row(&ids[2])["last_native_message_at"], date - 10);
     assert_eq!(mesh.count(2, "messages"), 0);

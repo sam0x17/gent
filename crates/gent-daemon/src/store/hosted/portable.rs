@@ -359,6 +359,7 @@ impl StoreSession<'_> {
             params![node, revision],
         )?;
         crate::store::usage::record_web_commit(self.db, node, revision)?;
+        self.commit_web_volume(node, revision)?;
         self.db.execute(
             "DELETE FROM hosted_message_gates WHERE node=?1 AND revision<=?2",
             params![node, revision],

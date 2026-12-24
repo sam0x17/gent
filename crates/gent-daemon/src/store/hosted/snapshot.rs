@@ -43,6 +43,7 @@ const TABLES: &[(&str, &str)] = &[
     ("agent_activity", "agent IN wp"),
     ("chat_message_dates", "agent IN wa"),
     ("chat_profiles", "agent IN wa"),
+    ("chat_volume", "agent IN wa"),
     ("recovered_sources", "target IN wa"),
     (
         "recovered_messages",
@@ -213,6 +214,8 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
     for &(table, predicate) in TABLES {
         if (table == "chat_message_dates"
             && min_capability < crate::messages::wire::MESSAGE_DATES_VERSION)
+            || (table == "chat_volume"
+                && min_capability < crate::messages::wire::CHAT_VOLUME_CAPABILITY)
             || (table == "chat_profiles"
                 && min_capability < crate::messages::wire::CHAT_PROFILE_CAPABILITY)
             || (table == "dashboard_times"
@@ -232,12 +235,18 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                 | "message_admissions"
                 | "chat_message_dates"
                 | "chat_profiles"
+                | "chat_volume"
         ) && names.is_empty()
         {
             continue;
         }
+        let query = if table == "chat_volume" {
+            crate::store::volume::checkpoint_query()
+        } else {
+            format!("{SCOPE} SELECT * FROM {table} WHERE {predicate}")
+        };
         let mut rows = tx
-            .prepare(&format!("{SCOPE} SELECT * FROM {table} WHERE {predicate}"))?
+            .prepare(&query)?
             .query_map([node], |r| {
                 (0..r.as_ref().column_count())
                     .map(|i| r.get(i).map(Cell::read))
@@ -255,6 +264,7 @@ fn export_scoped(home: &Path, node: &str, epoch: Option<u64>) -> Result<Snapshot
                 | "message_admissions"
                 | "chat_message_dates"
                 | "chat_profiles"
+                | "chat_volume"
         ) && rows.is_empty()
         {
             continue;
@@ -386,6 +396,7 @@ pub(in crate::store) fn restore(
                 | "message_admissions"
                 | "chat_message_dates"
                 | "chat_profiles"
+                | "chat_volume"
         ) && !snapshot.tables.contains_key(table)
         {
             continue;
@@ -473,7 +484,14 @@ pub(in crate::store) fn restore(
             // Boards and messages merge their dependent records with each primary row.
             continue;
         }
-        if table == "chat_profiles" {
+        if table == "chat_volume" {
+            crate::store::volume::import_hosted(
+                parent,
+                &source,
+                node,
+                snapshot.tables.contains_key(table),
+            )?;
+        } else if table == "chat_profiles" {
             if snapshot.tables.contains_key(table) {
                 parent.execute("DELETE FROM chat_profiles WHERE agent IN (SELECT id FROM agents WHERE node_id=?1)", [node])?;
                 crate::store::profile::import_hosted(parent, &source, node)?;
@@ -484,6 +502,8 @@ pub(in crate::store) fn restore(
             import::copy(parent, &source, table, node)?;
         }
     }
+    crate::store::volume::restore_arrivals(parent, node)?;
+    parent.execute_batch("DROP TABLE web_restore_messages;")?;
     if !snapshot.tables.contains_key("chat_message_dates") {
         crate::store::message_dates::backfill(parent, &source, node)?;
     }
@@ -650,6 +670,5 @@ fn rollback_speculative(parent: &Connection, source: &Connection, node: &str) ->
         }
         parent.execute("DELETE FROM agents WHERE id=?1", [&id])?;
     }
-    parent.execute_batch("DROP TABLE web_restore_messages;")?;
     Ok(())
 }

@@ -273,7 +273,7 @@ window.gentUI = (() => {
       const active = el("section"), heading = el("div", null, "chat-group-heading");
       const list = el("div");
       list.id = "active-chats";
-      heading.append(el("h2", "Active chats"), el("span", "Past 24 hours", "muted"));
+      heading.append(el("h2", "Gent-active chats"), el("span", "By messages sent and received", "muted"));
       active.append(heading, list);
       outer.append(active, el("h2", "All chats", "chat-group-heading"));
     }

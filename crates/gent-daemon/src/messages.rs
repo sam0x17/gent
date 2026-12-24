@@ -116,6 +116,8 @@ pub enum Event {
         message_dates: Option<gent_protocol::directory::MessageDates>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         profile: Option<Profile>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume: Option<gent_protocol::directory::MessageVolume>,
     },
     Message {
         sender: Box<Registration>,

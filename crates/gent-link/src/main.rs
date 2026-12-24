@@ -1180,7 +1180,14 @@ async fn execute(mut cli: Cli) -> Result<()> {
             command: Some(AgentsCommand::Clear { dry_run }),
         }) => owner(&home, OwnerOp::ClearRetiredAgents { dry_run }).await?,
         Some(Command::Agents { command: None }) => {
-            let agents = owner(&home, OwnerOp::Agents).await?;
+            let mut agents = owner(&home, OwnerOp::Agents).await?;
+            if let Some(rows) = agents.as_array_mut() {
+                rows.retain(|row| {
+                    !row["provider"]
+                        .as_str()
+                        .is_some_and(gent_protocol::directory::service_provider)
+                });
+            }
             if output_format.raw() {
                 agents
             } else {

@@ -151,17 +151,35 @@ window.gentCenter = (() => {
     );
     if (chat) title.append(button("Directory", () => navigate("chats")));
   }
+  const windows = [
+    ["Past 24 hours", "day", 1],
+    ["Past 7 days", "week", 7],
+    ["Past 30 days", "month", 30],
+    ["All time", "total", Infinity],
+  ];
   function activeChats(rows) {
-    const now = Date.now() / 1000;
-    const recent = (timestamp) => (timestamp > now - 86400 && timestamp <= now + 60 ? timestamp : 0);
-    return rows
-      .filter((row) => row.state === "Registered")
-      .map((row) => ({
-        ...row,
-        updated_at: Math.max(recent(row.last_activity_at), recent(tally.recent?.[row.id])),
-      }))
-      .filter((row) => row.updated_at)
-      .sort((a, b) => b.updated_at - a.updated_at || a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const now = Math.floor(Date.now() / 1000);
+    const groups = windows.map(([title]) => ({ title, rows: [] }));
+    for (const row of rows) {
+      if (row.state !== "Registered") continue;
+      // Native transcript dates and discovery check-ins are not Gent messages.
+      // An older peer can still provide a date without a volume snapshot.
+      const counts = row.gent_volume;
+      if (counts?.total === 0) continue;
+      const latest = counts?.latest ?? row.last_gent_message_at ?? 0;
+      if (latest > now + 60 || (!latest && !counts?.total && !row.has_gent_messages)) continue;
+      const index = latest ? windows.findIndex(([, , days]) => latest > now - days * 86400) : 3;
+      const volume = counts?.[windows[index][1]];
+      groups[index].rows.push({ ...row, updated_at: latest, volume });
+    }
+    for (const group of groups) group.rows.sort((a, b) =>
+      (b.volume ?? 0) - (a.volume ?? 0) || b.updated_at - a.updated_at ||
+      a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    return groups.filter((group) => group.rows.length);
+  }
+  function messageCount(item) {
+    return item.volume == null ? "Volume unavailable" :
+      item.volume.toLocaleString() + (item.volume === 1 ? " message" : " messages");
   }
   function chatButton(item, shortcut = false) {
     const b = button("", () => openChat(item), shortcut ? "chat-shortcut" : "side-option");
@@ -171,14 +189,20 @@ window.gentCenter = (() => {
       { title: "Inbox settings…", run: () => window.gentInbox.configure(item.id) },
     ]);
     b.title = [item.name, item.node, item.provider, item.id].join(" · ");
+    if (item.volume != null) b.title += " · " + messageCount(item);
     if (shortcut) {
       const label = el("span");
       label.append(el("strong", item.name), el("small", [item.node, item.provider].filter(Boolean).join(" · ")));
-      const age = el("time", compact.age(item));
-      const date = new Date(item.updated_at * 1000);
-      age.dateTime = date.toISOString();
-      age.title = date.toLocaleString();
-      b.append(avatar(item.id), label, age);
+      const stats = el("span", null, "chat-count");
+      stats.append(el("span", messageCount(item)));
+      if (item.updated_at) {
+        const age = el("time", compact.age(item));
+        const date = new Date(item.updated_at * 1000);
+        age.dateTime = date.toISOString();
+        age.title = date.toLocaleString();
+        stats.append(age);
+      }
+      b.append(avatar(item.id), label, stats);
     } else {
       b.setAttribute("aria-current", String(item.id === chat?.id));
       b.append(avatar(item.id), el("span", item.name));
@@ -190,8 +214,13 @@ window.gentCenter = (() => {
     const list = byId("active-chats");
     const shortcuts = activeChats(filteredChats);
     const focus = list.contains(document.activeElement) && document.activeElement.dataset.chat;
-    list.replaceChildren(...shortcuts.map((item) => chatButton(item, true)));
-    if (!shortcuts.length) list.append(el("p", "No active chats in this view.", "muted"));
+    const content = document.createDocumentFragment();
+    for (const group of shortcuts) {
+      content.append(el("h3", group.title));
+      for (const item of group.rows) content.append(chatButton(item, true));
+    }
+    list.replaceChildren(content);
+    if (!shortcuts.length) list.append(el("p", "No Gent messages in this view.", "muted"));
     if (focus) [...list.children].find((b) => b.dataset.chat === focus)?.focus({ preventScroll: true });
   }
   function chatGroup(name, rows) {
@@ -202,12 +231,15 @@ window.gentCenter = (() => {
       else foldedChatGroups.delete(name);
       toggle.setAttribute("aria-expanded", String(!list.hidden));
     });
-    if (name === "Active chats") toggle.title = "Conversation activity in the past 24 hours";
+    if (name === "Gent-active chats") toggle.title = "By last Gent message and volume sent and received";
     list.hidden = foldedChatGroups.has(name);
     toggle.setAttribute("aria-expanded", String(!list.hidden));
     toggle.append(icon("chevron-right", 13), name);
     heading.append(toggle);
-    for (const item of rows) list.append(chatButton(item));
+    for (const group of rows) {
+      if (group.title) list.append(el("h5", group.title, "chat-window"));
+      for (const item of group.rows) list.append(chatButton(item));
+    }
     side.append(heading, list);
   }
   let chatList;
@@ -230,8 +262,8 @@ window.gentCenter = (() => {
     else if (current === "chats") {
       side.append(button("Directory", () => navigate("chats"), "side-option"));
       const active = activeChats(chats);
-      if (active.length) chatGroup("Active chats", active);
-      chatGroup("All chats", chats);
+      if (active.length) chatGroup("Gent-active chats", active);
+      chatGroup("All chats", [{ rows: chats }]);
     } else if (current !== "dashboard") {
       for (const key of Object.keys(icons)) {
         const b = button(byId("tab-" + key).getAttribute("aria-label"), () => navigate(key), "side-option");

@@ -85,7 +85,11 @@ In the compact panel header, the gear opens the full Gent Desktop window, and **
 
 When the gallery is empty or every board is hidden, Desktop shows an example dashboard with a graph and prompts you can copy into a chat. Free users can explore the same example. [Publishing a dashboard](dashboards.md)
 
-**Active chats** appears first in Chats and its sidebar. It shows registered chats with known conversation activity in the past 24 hours, newest first. Gent uses the latest known native activity, Gent message or Inbox exchange across nodes. Background check-ins and reading a message do not count. Select a shortcut to open the chat’s Inbox messages.
+**Gent-active chats** appears first in Chats and its sidebar. Each registered chat appears in the first group that covers its last Gent message, in order from **Past 24 hours** to **Past 7 days**, **Past 30 days** and **All time**. Each group puts the busiest chats first by messages sent and received in that period. Ties go to the most recent message, then the chat name and ID. Select a shortcut to open the chat’s Inbox messages.
+
+Inbox posts and human replies count once each. Native conversations, scheduled wakes, file check-ins and reads do not raise a chat’s rank. Gent hides internal senders such as Gent Scheduler from chat lists and pickers.
+
+Gent starts with retained messages and adds earlier sends where lifetime totals are available. Incoming messages that expired before the upgrade cannot be counted. Remote counts reflect the last update from the chat’s host. An older host may supply only a date. Those chats show **Volume unavailable** after chats with counts in their group.
 
 **All chats** includes every registered chat, even on offline nodes. The sidebar lists them alphabetically. Collapse either sidebar group by clicking its heading. The directory table lists chats with Gent messages first, newest Gent message first. Other chats follow by their latest known user or assistant message. Within each group, undated chats come last. Ties sort by name and then chat ID.
 

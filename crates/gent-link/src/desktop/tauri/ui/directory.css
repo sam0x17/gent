@@ -11,8 +11,13 @@
   display: grid; grid-template-columns: repeat(auto-fill,minmax(min(100%,266px),1fr));
   gap: 7px; max-height: 38vh; overflow: auto; padding: 4px; margin: -4px; scrollbar-width: thin;
 }
+#active-chats h3,.chat-window {color:var(--muted);font-size:12px;font-weight:580}
+#active-chats h3 {grid-column:1/-1;margin:9px 0 0}
+#active-chats h3:first-child {margin-top:0}
+#side-list .chat-window {margin:12px 0 5px 12px}
+.chat-count {display:grid;text-align:right;font-size:12px;font-variant-numeric:tabular-nums}
 .chat-shortcut { display: flex; align-items: center; gap: 9px; min-width: 0; padding: 9px 11px; text-align: start }
-.chat-shortcut > span:not(.avatar,.badge) { flex: 1; min-width: 0 }
+.chat-shortcut > span:not(.avatar,.badge,.chat-count) { flex: 1; min-width: 0 }
 .chat-shortcut :is(strong,small) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
 .chat-shortcut strong { font-weight: 600 }
 .chat-shortcut :is(small,time) { font-weight: 450; font-size: 12px; color: var(--muted) }

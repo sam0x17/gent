@@ -2,6 +2,15 @@
 use crate::Agent;
 use serde::{Deserialize, Serialize};
 
+/// Service credentials have their own provider identifiers. Display names,
+/// including user-selected aliases such as "Gent Scheduler", can change.
+pub fn service_provider(provider: &str) -> bool {
+    matches!(
+        provider,
+        "scheduler" | "desktop" | "gent-files" | "gent-inbox" | "gent-secrets"
+    )
+}
+
 /// Chat appearance is independent of the registration label and Inbox tags.
 pub const CHAT_ICONS: &[&str] = &[
     "activity",
@@ -110,6 +119,18 @@ pub struct Appearance {
     pub color: Option<String>,
 }
 
+/// Counts of accepted Gent messages from either direction, with rolling
+/// windows. No native transcript data, file sizes or message IDs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageVolume {
+    pub latest: i64,
+    pub day: u64,
+    pub week: u64,
+    pub month: u64,
+    pub total: u64,
+}
+
 /// Most recent messages with known dates, independent of directory presence.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageDates {
@@ -162,6 +183,8 @@ pub struct Entry {
     pub rename_request: Option<RenameRequest>,
     #[serde(flatten)]
     pub message_dates: MessageDates,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gent_volume: Option<MessageVolume>,
 }
 
 #[derive(Serialize)]
@@ -184,6 +207,7 @@ pub fn resolve(
         .into_iter()
         .filter(|entry| {
             !entry.agent.revoked
+                && !service_provider(&entry.agent.provider)
                 && !entry.retired
                 && (entry.agent.id == name || (!explicit_id && equal(&entry.agent.name, name)))
                 && node.is_none_or(|node| {
@@ -248,6 +272,7 @@ mod tests {
             registration_generation: None,
             can_rename: false,
             rename_request: None,
+            gent_volume: None,
             appearance: Default::default(),
             message_dates: MessageDates::default(),
         }

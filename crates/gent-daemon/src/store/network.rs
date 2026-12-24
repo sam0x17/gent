@@ -505,7 +505,8 @@ impl StoreSession<'_> {
                 timestamp,
                 message_dates,
                 profile,
-            } => self.import_activity(peer, &agent, timestamp, message_dates, profile),
+                volume,
+            } => self.import_activity(peer, &agent, timestamp, message_dates, profile, volume),
             Event::Receipt {
                 message_id,
                 delivered,
@@ -687,6 +688,9 @@ impl StoreSession<'_> {
                 // This is the first admitted copy. A message sent to an offline
                 // recipient becomes recent when it actually reaches this inbox.
                 self.record_gent_message(&recipient.id, self.timestamp)?;
+                if volume::conversation(&sender.provider, &recipient.provider) {
+                    self.count_message(&recipient.id, self.timestamp)?;
+                }
                 self.record_relay_message(&message)?;
                 self.inbox_follow_up(&message)?;
                 self.web_state_changed(&recipient.node_id)?;

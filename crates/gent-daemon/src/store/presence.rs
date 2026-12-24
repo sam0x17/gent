@@ -295,6 +295,7 @@ impl StoreSession<'_> {
     }
 
     fn queue_presence(&self) -> Result<bool> {
+        self.advance_volume()?;
         // Membership and key replacement invalidate cached evidence. The row
         // count stays bounded by the signed membership limit, including across
         // repeated enrollment/removal cycles.

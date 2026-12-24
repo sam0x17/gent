@@ -161,6 +161,19 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
     }
     assert!(owner(&mut p, 0, reply).is_err());
     p.pump();
+    // Two Inbox posts and one user reply. Its Gent delivery must not
+    // count as a fourth message, even after a retry or on the other node.
+    for index in 0..2 {
+        let rows = p.owner(index, OwnerOp::Agents)?;
+        let chat = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == p.agents[1])
+            .unwrap();
+        assert_eq!(chat["gent_volume"]["day"], 3);
+        assert_eq!(chat["gent_volume"]["total"], 3);
+    }
     let inbound = p.agent(1, AgentOp::Inbox)?;
     assert_eq!(inbound.as_array().unwrap().len(), 1);
     assert!(inbound[0]["text"].as_str().unwrap().ends_with("No"));
@@ -313,6 +326,14 @@ async fn human_late_follow_up_keeps_thread_and_an_ordinary_reply_returns_once() 
         assert_eq!(messages[0]["text"], "Build ready");
         assert_eq!(messages[0]["notify"], true);
         assert_eq!(messages.as_array().unwrap().len(), 3);
+        let rows = p.owner(i, OwnerOp::Agents)?;
+        let chat = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == p.agents[1])
+            .unwrap();
+        assert_eq!(chat["gent_volume"]["total"], 3);
     }
     assert_eq!(p.retire_history(0)["messages_removed"], 2);
     // The ordinary exchange is gone and the node authorization has expired.

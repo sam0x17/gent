@@ -115,6 +115,7 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
         .collect();
     let admin = super::model::can_manage_nodes(members);
     let mut entries: Vec<Entry> = serde_json::from_value(value)?;
+    entries.retain(|entry| !gent_protocol::directory::service_provider(&entry.agent.provider));
     entries.sort_by_cached_key(|entry| {
         let dates = entry.message_dates;
         (
@@ -158,6 +159,9 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
                 "actions":actions, "generation":entry.registration_generation,
                 "rename_request":entry.rename_request,
                 "last_activity_at":activity,
+                "gent_volume":entry.gent_volume,
+                "last_gent_message_at":entry.message_dates.last_gent_message_at,
+                "has_gent_messages":entry.message_dates.has_gent_messages,
                 "name": chat.name,
                 "icon": entry.appearance.icon, "color": entry.appearance.color,
                 "node": entry.node_name.unwrap_or(chat.node_id),
@@ -537,6 +541,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn chat_inventory_filters_service_providers_not_user_aliases() {
+        let row = |provider| {
+            json!({"id":provider,"provider":provider,"name":"Gent Scheduler",
+            "node_id":"remote","last_seen":1,"revoked":false})
+        };
+        let rows = chats(json!([row("scheduler"), row("codex")]), &[]).unwrap();
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        assert_eq!(rows[0]["id"], "codex");
     }
 
     #[test]

@@ -3,7 +3,7 @@ use crate::{integration::Host, owner};
 use anyhow::{Context, Result, ensure};
 use gent_protocol::{
     OwnerOp,
-    directory::Entry,
+    directory::{Entry, service_provider},
     wake_schedule::{Action, Schedule},
 };
 use serde::Deserialize;
@@ -35,10 +35,6 @@ pub(super) enum Request {
 struct Listing {
     jobs: Vec<Value>,
     next: Option<String>,
-}
-
-fn service_provider(provider: &str) -> bool {
-    matches!(provider, "desktop" | "scheduler")
 }
 
 fn fresh_provider(provider: &str) -> bool {

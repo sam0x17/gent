@@ -67,6 +67,7 @@ impl StoreSession<'_> {
         let learned_activity = [
             crate::messages::wire::MESSAGE_DATES_VERSION,
             crate::messages::wire::CHAT_PROFILE_CAPABILITY,
+            crate::messages::wire::CHAT_VOLUME_CAPABILITY,
         ]
         .iter()
         .any(|&threshold| previous < threshold && version >= threshold);

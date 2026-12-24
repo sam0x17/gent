@@ -143,6 +143,12 @@ pub(super) fn import(
             }
         }
         crate::store::profile::import_hosted(parent_tx, &snapshot, child_id)?;
+        crate::store::volume::import_hosted(
+            parent_tx,
+            &snapshot,
+            child_id,
+            snapshot.table_exists(None, "chat_volume")?,
+        )?;
         if snapshot.table_exists(None, "chat_message_dates")? {
             copy(parent_tx, &snapshot, "chat_message_dates", child_id)?;
         } else {

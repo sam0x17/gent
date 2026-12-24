@@ -688,8 +688,19 @@ async function desktop() {
                 page: "chats",
                 rows: [
                   ...chats.map((m) => ({ ...m, state: "Registered" })),
-                  { id: "idle", name: "Idle", state: "Registered", last_activity_at: now - 86400 },
-                  { id: "recent", name: "Recent", state: "Registered", last_activity_at: now - 86340 },
+                  { id: "native", name: "Native only", state: "Registered", last_activity_at: now },
+                  { id: "wake", name: "Wake only", state: "Registered", last_gent_message_at: now,
+                    has_gent_messages: true, gent_volume: {latest: 0, day: 0, week: 0, month: 0, total: 0} },
+                  ...[
+                    ["Busy", 86340, 300, 400, 500, 600],
+                    ["Recent", 1, 2, 9, 999, 1024],
+                    ["Weekly", 86400, 0, 40, 60, 80],
+                    ["Weekly busy", 6*86400, 0, 50, 55, 70],
+                    ["Monthly", 7*86400, 0, 0, 4, 100],
+                    ["Archive", 30*86400, 0, 0, 0, 10000],
+                  ].map(([name, age, day, week, month, total]) => ({
+                    id: name, name, state: "Registered", gent_volume: {latest: now-age, day, week, month, total},
+                  })),
                   { id: "unknown", name: "Unknown", state: "Registered" },
                   { id: "revoked", name: "Former", state: "Revoked", last_activity_at: now },
                 ],
@@ -768,10 +779,20 @@ async function desktop() {
   await active.filter({ hasText: "Builder" }).waitFor();
   for (const where of ["#active-chats", "#side-list", "#chats-directory tbody"])
     await page.locator(where + " " + customized + " svg path").first().waitFor();
-  assert.deepEqual(await directory.locator("h2").allTextContents(), ["Active chats", "All chats"]);
-  assert.deepEqual(await page.locator("#side-list h4").allTextContents(), ["Active chats", "All chats"]);
-  assert.deepEqual((await active.allTextContents()).sort(), ["Builder", "QA", "Recent"]);
-  assert.equal(await active.last().textContent(), "Recent");
+  assert.deepEqual(await directory.locator("h2").allTextContents(), ["Gent-active chats", "All chats"]);
+  assert.deepEqual(await page.locator("#side-list h4").allTextContents(), ["Gent-active chats", "All chats"]);
+  const periods = ["Past 24 hours", "Past 7 days", "Past 30 days", "All time"];
+  assert.deepEqual(await page.locator("#active-chats h3").allTextContents(), periods);
+  assert.deepEqual(await page.locator("#side-list .chat-window").allTextContents(), periods);
+  const order = await active.allTextContents();
+  assert.equal(order[0], "Busy");
+  assert.deepEqual(order.slice(-4), ["Weekly busy", "Weekly", "Monthly", "Archive"]);
+  assert.deepEqual(order.slice(1, 4).sort(), ["Builder", "QA", "Recent"]);
+  assert.deepEqual(await page.locator("#side-list [data-chat] > span:nth-child(2)").allTextContents()
+      .then(labels => labels.slice(0, order.length)), order);
+  assert.equal(await page.locator("#active-chats .chat-count span").first().textContent(), "300 messages");
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({path: path.join(process.env.INBOX_SCREENSHOTS,"groups.png")});
   const group = page.locator("#side-list h4 button").first();
   await group.click();
   assert.equal(await group.getAttribute("aria-expanded"), "false");
@@ -783,18 +804,18 @@ async function desktop() {
     document.querySelector("#chats-directory input[type=search]").dispatchEvent(new Event("input"));
     Date.now = now;
   });
-  assert.equal(await active.filter({ hasText: "Recent" }).count(), 0);
-  assert.equal(await directory.locator("tbody tr").count(), 5);
+  assert.equal(await page.locator("#active-chats h3").nth(1).evaluate(h => h.nextElementSibling.dataset.chat), "Busy");
+  assert.equal(await directory.locator("tbody tr").count(), 11);
   await directory.getByRole("checkbox").check();
-  assert.equal(await directory.locator("tbody tr").count(), 6);
-  assert.equal(await active.count(), 3);
+  assert.equal(await directory.locator("tbody tr").count(), 12);
+  assert.equal(await active.count(), 8);
   const filter = directory.getByRole("searchbox");
-  await filter.fill("Idle");
+  await filter.fill("Native only");
   assert.equal(await active.count(), 0);
   assert.equal(await directory.locator("tbody tr").count(), 1);
   await filter.fill("");
   await directory.getByRole("button", { name: "Chat", exact: true }).click();
-  assert.equal(await active.last().textContent(), "Recent");
+  assert.deepEqual(await active.allTextContents(), order);
   for (const target of [active, directory.locator("tbody td:first-child"), page.locator("#side-list [data-chat]")]) {
     await target.filter({hasText:"Builder"}).first().click({button:"right"});
     assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Open Inbox messages", "Inbox settings…"]);

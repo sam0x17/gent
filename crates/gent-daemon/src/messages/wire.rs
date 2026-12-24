@@ -29,7 +29,9 @@ pub const INBOX_TAGS_CAPABILITY: u8 = 18;
 pub const INBOX_TAG_LIFETIME_CAPABILITY: u8 = 19;
 // V20 carries optional avatar metadata on authenticated activity records.
 pub const CHAT_PROFILE_CAPABILITY: u8 = 20;
-pub const CURRENT_CAPABILITY: u8 = CHAT_PROFILE_CAPABILITY;
+// V21 adds per-chat, bidirectional Gent counts on activity records.
+pub const CHAT_VOLUME_CAPABILITY: u8 = 21;
+pub const CURRENT_CAPABILITY: u8 = CHAT_VOLUME_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -50,6 +52,7 @@ pub const NEGOTIATED: &[u8] = &[
     INBOX_TAGS_CAPABILITY,
     INBOX_TAG_LIFETIME_CAPABILITY,
     CHAT_PROFILE_CAPABILITY,
+    CHAT_VOLUME_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.
@@ -66,10 +69,11 @@ fn check_activity_version(event: &Event, version: u8) -> Result<(), &'static str
         timestamp,
         message_dates,
         profile,
+        volume,
         ..
     } = event
         && version < MESSAGE_DATES_VERSION
-        && (message_dates.is_some() || profile.is_some() || timestamp.is_none())
+        && (message_dates.is_some() || profile.is_some() || volume.is_some() || timestamp.is_none())
     {
         return Err("message dates require protocol 11");
     }

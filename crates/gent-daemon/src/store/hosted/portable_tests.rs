@@ -243,6 +243,7 @@ fn secret_handoff_from_hosted_sender_waits_for_checkpoint() -> Result<()> {
 fn native_message_after_idle_marks_web_checkpoint_once() {
     let mut pair = fixture();
     let node = pair.child.identity.node.id().to_owned();
+    let saved = snapshot::export(pair.homes[0].path(), &node).unwrap();
     let checkpoint = OwnerOp::WebCheckpoint {
         node_id: node.clone(),
     };
@@ -272,6 +273,16 @@ fn native_message_after_idle_marks_web_checkpoint_once() {
     assert_eq!(state["revision"], before + 1);
     assert_eq!(state["lease_until"], 0);
     assert!(call(&mut pair, 1, AgentOp::Inbox).is_err());
+    // A native arrival newer than the checkpoint survives repeated restore.
+    for _ in 0..2 {
+        let tx = pair.parent.db.transaction().unwrap();
+        snapshot::restore(&tx, &saved, &pair.state, &node).unwrap();
+        tx.commit().unwrap();
+        let s = pair
+            .parent
+            .network_session(&pair.parent.db, pair.state.clone());
+        assert_eq!(s.local_volume(&pair.agents[1]).unwrap().unwrap().total, 1);
+    }
 }
 
 #[test]
@@ -315,6 +326,15 @@ fn takeover_restores_committed_request_and_discards_unpublished_send() {
     let mut pair = fixture();
     let node = pair.child.identity.node.id().to_owned();
     let committed = sent(&mut pair);
+    let counts = |pair: &Pair| {
+        let s = pair
+            .parent
+            .network_session(&pair.parent.db, pair.state.clone());
+        pair.agents
+            .each_ref()
+            .map(|id| s.local_volume(id).unwrap().unwrap_or_default().total)
+    };
+    assert_eq!(counts(&pair), [0, 0, 0]);
     let usage = |pair: &Pair| {
         pair.parent
             .network_session(&pair.parent.db, pair.state.clone())
@@ -333,6 +353,7 @@ fn takeover_restores_committed_request_and_discards_unpublished_send() {
     );
     assert_eq!(usage(&pair).outbound.messages, 1);
     assert_eq!(usage(&pair).senders[0].chat_id, pair.agents[1]);
+    assert_eq!(counts(&pair), [1, 1, 0]);
     owner(
         &mut pair,
         OwnerOp::WebCommit {
@@ -343,9 +364,11 @@ fn takeover_restores_committed_request_and_discards_unpublished_send() {
     );
     assert_eq!(usage(&pair).outbound.messages, 1);
     let unpublished = sent(&mut pair);
+    assert_eq!(counts(&pair), [1, 1, 0]);
     let tx = pair.parent.db.transaction().unwrap();
     snapshot::restore(&tx, &snapshot, &pair.state, &snapshot.node).unwrap();
     tx.commit().unwrap();
+    assert_eq!(counts(&pair), [1, 1, 0]);
     assert_eq!(
         pair.parent
             .db

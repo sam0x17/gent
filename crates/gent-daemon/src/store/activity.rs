@@ -94,7 +94,21 @@ impl StoreSession<'_> {
         } else {
             None
         };
-        let event = if let Some(profile) = &profile {
+        let volume = if capability >= wire::CHAT_VOLUME_CAPABILITY {
+            self.local_volume(id)?
+        } else {
+            None
+        };
+        let event = if let Some(counts) = volume {
+            gent_crypto::scoped_id(
+                b"gent/activity/v4\0",
+                &[
+                    peer.as_bytes(),
+                    id.as_bytes(),
+                    &serde_json::to_vec(&(timestamp, message_dates, &profile, counts))?,
+                ],
+            )
+        } else if let Some(profile) = &profile {
             gent_crypto::scoped_id(
                 b"gent/activity/v3\0",
                 &[
@@ -134,6 +148,7 @@ impl StoreSession<'_> {
                 timestamp,
                 message_dates,
                 profile,
+                volume,
             },
             None,
         );
@@ -158,17 +173,20 @@ impl StoreSession<'_> {
         timestamp: Option<i64>,
         message_dates: Option<MessageDates>,
         profile: Option<Profile>,
+        volume: Option<gent_protocol::directory::MessageVolume>,
     ) -> Result<()> {
         self.import_registration(peer, agent)?;
+        let active = !self.get_agent(&agent.id)?.revoked;
+        if active && let Some(counts) = volume {
+            self.accept_volume(&agent.id, counts)?;
+        }
         if let Some(profile) = profile
-            && !self.get_agent(&agent.id)?.revoked
+            && active
         {
             self.import_profile(&agent.id, &profile)?;
         }
         let valid = |t: &i64| *t > 0 && *t <= self.timestamp.saturating_add(60);
-        if !self.get_agent(&agent.id)?.revoked
-            && let Some(timestamp) = timestamp.filter(valid)
-        {
+        if active && let Some(timestamp) = timestamp.filter(valid) {
             self.save_activity(&agent.id, timestamp)?;
         }
         if let Some(dates) = message_dates {

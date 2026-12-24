@@ -52,6 +52,8 @@ mod rpc_fixture;
 mod secret_handoff_tests;
 #[path = "suspension_tests.rs"]
 mod suspension_tests;
+#[path = "volume_tests.rs"]
+mod volume_tests;
 #[path = "wire_tests.rs"]
 mod wire_tests;
 
