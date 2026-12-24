@@ -1,6 +1,67 @@
 use super::*;
 
 #[tokio::test]
+async fn inbox_tag_creation_follows_the_enrolled_http_conversation() {
+    use gent_protocol::inbox::{Action, Enrollment};
+    let f = Fixture::new();
+    let daemon = Daemon::start(&f.home).await;
+    let server = f.start().await;
+    let client = client();
+    let mut ids = Vec::new();
+    for chat in ["enrolled", "other"] {
+        let result = server
+            .call(
+                &client,
+                &f.token,
+                chat,
+                "gent_register",
+                json!({"name":chat,"provider":"synthetic-host"}),
+            )
+            .await;
+        ids.push(result["agent"]["id"].as_str().unwrap().to_owned());
+    }
+    let inbox = |action| OwnerOp::HumanInbox {
+        action: Box::new(action),
+    };
+    owner(
+        &f.home,
+        inbox(Action::Chat {
+            chat: ids[0].clone(),
+            enrollment: Enrollment {
+                tags: vec!["general".into()],
+                ..Default::default()
+            },
+        }),
+    )
+    .await;
+    let tool = "gent_user_tag_create";
+    let tools = server.rpc(&client, &f.token, "tools/list", json!({})).await;
+    let names = tools["result"]["tools"].as_array().unwrap();
+    assert!(names.iter().any(|t| t["name"] == tool));
+    assert!(!names.iter().any(|t| t["name"] == "gent_user_tag_delete"));
+    let args = json!({"name":"releases"});
+    let denied = server
+        .rpc(
+            &client,
+            &f.token,
+            "tools/call",
+            json!({
+                "name":tool,"arguments":args,"_meta":{"test/conversation":"other"}
+            }),
+        )
+        .await;
+    assert_eq!(denied["result"]["isError"], true);
+    let created = server.call(&client, &f.token, "enrolled", tool, args).await;
+    assert_eq!(created, json!({"name":"releases","created":true}));
+    let cfg = owner(&f.home, inbox(Action::Settings)).await;
+    assert_eq!(cfg["tags"]["releases"]["questions"], "default");
+    assert_eq!(cfg["chats"][&ids[0]]["tags"], json!(["general"]));
+    assert!(cfg["chats"].get(&ids[1]).is_none());
+    server.close().await;
+    daemon.close(&f.home).await;
+}
+
+#[tokio::test]
 async fn group_edits_bind_each_http_call_and_keep_members_and_results_scoped() {
     use gent_protocol::{ConfigurationEdit, administration::GroupAction};
     let f = Fixture::new();

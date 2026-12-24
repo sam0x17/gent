@@ -51,6 +51,10 @@ def quip_bindings(base, folder, clients, codex, codex_meta):
     assert "pending" not in other.call("gent_user_context")[0]
     first.call("gent_user_resolve", {"message_id": question["message_id"]})
     assert len(first.call("gent_request_ids")[1]["content"]) == 1
+    subprocess.run([*base, "inbox", "chat", identity["id"], "--tag", "general"], check=True, capture_output=True)
+    other.call("gent_user_tag_create", {"name": "host-quip"}, error=True)
+    assert first.call("gent_user_tag_create", {"name": "host-quip"})[0]["created"]
+    subprocess.run([*base, "inbox", "chat", identity["id"], "--clear"], check=True, capture_output=True)
     first.close()
     first = connect(session)
     assert first.call('gent_identity')[0]['agent']['id'] == identity['id']
@@ -178,6 +182,12 @@ def main():
                 assert "catch-all is on" in context(host, identity, "PostToolUse")
                 subprocess.run([*base,"inbox","catch-all","off"], check=True, capture_output=True)
                 assert not context(host, identity, "PostToolUse")
+                chat = aid if host == "codex" else old
+                cli("inbox", "chat", chat, "--tag", "general", check=True)
+                name = "host-" + host
+                assert invoke("gent_user_tag_create", {"name": name}) == {"name": name, "created": True}
+                assert name in invoke("gent_user_context", {})["available_tags"]
+                cli("inbox", "chat", chat, "--clear", check=True)
             print("PASS: per-chat Inbox reminders at prompt and post-tool boundaries")
             names = {t['name'] for t in codex.rpc('tools/list', {})['result']['tools']}
             assert {'gent_wake_schedule', 'gent_wake_schedules', 'gent_wake_unschedule'} <= names

@@ -1544,10 +1544,10 @@ impl StoreSession<'_> {
             AgentOp::BabysitterChatSubmitted { attempt } => {
                 self.babysitter_chat_submitted(&who, attempt)
             }
-            op
-            @ (AgentOp::UserPost { .. } | AgentOp::UserContext | AgentOp::UserResolve { .. }) => {
-                self.human_agent(&who, op)
-            }
+            op @ (AgentOp::UserPost { .. }
+            | AgentOp::UserTagCreate { .. }
+            | AgentOp::UserContext
+            | AgentOp::UserResolve { .. }) => self.human_agent(&who, op),
             AgentOp::DashboardGet => self.dashboard_get(&who),
             op @ (AgentOp::DashboardPublish { .. }
             | AgentOp::DashboardDefine { .. }

@@ -3,6 +3,10 @@
 use super::*;
 use gent_protocol::inbox::{ChatTag, TAG_COLORS, tag_token};
 
+// The lowest clock accepted by Inbox replication. Concurrent chat creations
+// converge by node ID, while owner edits and deletions always sort later.
+pub(super) const CREATE_CLOCK: i64 = 1;
+
 pub(super) fn validate_color(color: &str) -> Result<()> {
     ensure!(TAG_COLORS.contains(&color), "unknown Inbox tag color");
     Ok(())
@@ -174,6 +178,49 @@ impl Catalog {
 }
 
 impl StoreSession<'_> {
+    pub(super) fn create_shared_tag(
+        &self,
+        chat: &str,
+        input: &str,
+        description: String,
+        color: Option<String>,
+    ) -> Result<Value> {
+        ensure!(
+            self.enrollment(chat)?.active(),
+            "only chats enrolled in Gent Inbox can create shared tags"
+        );
+        let name = token(input)?;
+        ensure!(
+            description.len() <= 512 && !description.chars().any(char::is_control),
+            "use a single-line tag description of at most 512 UTF-8 bytes"
+        );
+        if let Some(color) = &color {
+            validate_color(color)?;
+        }
+        let catalog = self.tag_catalog()?;
+        if catalog.keys.contains_key(&name) {
+            return Ok(json!({"name":name,"created":false}));
+        }
+        // A retry after owner deletion cannot recreate the tag.
+        ensure!(
+            !catalog.removed.contains(&name),
+            "only the Inbox owner can recreate a deleted tag"
+        );
+        let doc = catalog.save_tag(
+            &name,
+            Tag {
+                description,
+                color,
+                ..Tag::default()
+            },
+        )?;
+        let created = self.merge_item(doc, CREATE_CLOCK, self.identity.node.id())?;
+        if created {
+            self.sync_human()?;
+        }
+        Ok(json!({"name":name,"created":created}))
+    }
+
     // Local sequence changes on every accepted replacement, including a
     // delete/recreate with identical settings. Unrelated posts do not affect it.
     pub(super) fn tag_version(&self, seq: i64) -> String {

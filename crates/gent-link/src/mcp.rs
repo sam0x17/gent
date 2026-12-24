@@ -171,6 +171,16 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
             vec![],
         ),
         (
+            "gent_user_tag_create",
+            "Create one account-wide shared Inbox tag from an enrolled chat. Check gent_user_context.available_tags first. Catch-all alone does not grant access. Returns the lowercase name and created=false if already present, preserving existing settings. Use the returned name in gent_user_post.tags. This sends no message and changes no automatic tags. Only the owner can edit, delete or recreate a deleted tag.",
+            json!({
+                "name":{"type":"string","minLength":1,"maxLength":65,"pattern":"^#?[A-Za-z0-9]+(-[A-Za-z0-9]+)*$","description":"Up to 64 letters or digits separated by single dashes, for example build-alerts. Optional leading #."},
+                "description":{"type":"string","maxLength":512,"description":"Short, single-line usage hint visible to other chats. At most 512 UTF-8 bytes."},
+                "color":{"type":"string","enum":gent_protocol::inbox::TAG_COLORS}
+            }),
+            vec!["name"],
+        ),
+        (
             "gent_user_post",
             "Post a substantive update or ask the human a question without waiting. Follow gent_user_context. Gent adds the chat tag and automatic shared tags. Use a fresh UUIDv7 from gent_request_ids. Set question=true to request input. Use reply_to with the message ID to continue a thread. Outside enrollment and catch-all, new questions stay local until catch-all is enabled. Fields form a single reply. No fields allows free text.",
             json!({"request_id":{"type":"string","format":"uuid"},"text":{"type":"string","minLength":1,"maxLength":32768},"question":{"type":"boolean"},"reply_to":{"type":"string","format":"uuid"},"tags":{"type":"array","description":"Optional extra shared hashtags from available_tags, even if not automatic. Use lowercase names such as incidents. A hashtag in text only links to the filter. At most 16 shared tags total.","items":{"type":"string"},"maxItems":16,"uniqueItems":true},

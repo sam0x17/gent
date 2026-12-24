@@ -271,6 +271,12 @@ pub struct Message {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AgentOp {
     UserContext,
+    UserTagCreate {
+        name: String,
+        #[serde(default)]
+        description: String,
+        color: Option<String>,
+    },
     UserPost {
         request_id: String,
         text: String,

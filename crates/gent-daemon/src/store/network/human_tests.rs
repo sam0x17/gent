@@ -708,6 +708,146 @@ fn delete(name: &str, chat: Option<&str>, settings: &Value) -> Action {
     }
 }
 
+fn create_tag(name: &str) -> AgentOp {
+    AgentOp::UserTagCreate {
+        name: name.into(),
+        description: "Build failures".into(),
+        color: Some("orange".into()),
+    }
+}
+
+#[tokio::test]
+async fn human_chat_creates_shared_tag_only_while_enrolled() -> Result<()> {
+    let mut p = cluster().await?;
+    let [a, b] = p.agents.clone();
+    let create = create_tag("#Build-Alerts");
+    assert!(p.agent(1, create.clone()).is_err());
+    owner(&mut p, 0, Action::CatchAll { enabled: true })?;
+    owner(&mut p, 0, profile(&a, "review", &["general"]))?;
+    p.pump();
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["catch_all"], true);
+    assert!(p.agent(1, create.clone()).is_err());
+    owner(&mut p, 0, profile(&b, "builder", &[]))?;
+    p.pump();
+    for invalid in [
+        "review",
+        "#builder",
+        "-bad",
+        "bad--tag",
+        "two words",
+        &"x".repeat(65),
+    ] {
+        assert!(p.agent(1, create_tag(invalid)).is_err());
+    }
+    for (color, description) in [
+        ("unknown", String::new()),
+        ("red", "é".repeat(257)),
+        ("red", "multi\nline".into()),
+    ] {
+        assert!(
+            p.agent(
+                1,
+                AgentOp::UserTagCreate {
+                    name: "build-alerts".into(),
+                    description,
+                    color: Some(color.into()),
+                }
+            )
+            .is_err()
+        );
+    }
+    assert_eq!(p.agent(1, create_tag("#General"))?["created"], false);
+    assert_eq!(
+        p.agent(1, create.clone())?,
+        json!({"name":"build-alerts","created":true})
+    );
+    let before = owner(&mut p, 1, Action::Settings)?;
+    assert_eq!(p.agent(1, create.clone())?["created"], false);
+    assert_eq!(
+        owner(&mut p, 1, Action::Settings)?["revision"],
+        before["revision"]
+    );
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["tags"], json!([]));
+    assert!(list(&mut p, 1)?.as_array().unwrap().is_empty());
+    let mut tagged = post(false);
+    if let AgentOp::UserPost { tags, .. } = &mut tagged {
+        tags.push("build-alerts".into());
+    }
+    p.agent(1, tagged)?;
+    p.pump();
+    p.reopen(0);
+    let ctx = p.agent(0, AgentOp::UserContext)?;
+    assert_eq!(ctx["available_tags"]["build-alerts"], "Build failures");
+    assert_eq!(ctx["tags"], json!(["general"]));
+    assert_eq!(list(&mut p, 0)?[0]["tags"], json!(["build-alerts"]));
+    let cfg = owner(&mut p, 0, Action::Settings)?;
+    assert_eq!(cfg["tags"]["build-alerts"]["color"], "orange");
+    assert_eq!(cfg["tags"]["build-alerts"]["updates"], "default");
+    owner(&mut p, 0, delete("build-alerts", None, &cfg))?;
+    p.pump();
+    assert!(p.agent(1, create).is_err());
+    assert!(
+        p.agent(1, AgentOp::UserContext)?["available_tags"]
+            .get("build-alerts")
+            .is_none()
+    );
+    enroll(&mut p, 1, &[])?;
+    p.pump();
+    assert!(p.agent(1, create_tag("other")).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_offline_chat_creation_cannot_replace_owner_settings_or_revive_deleted_tags()
+-> Result<()> {
+    let mut p = cluster().await?;
+    let [a, b] = p.agents.clone();
+    owner(&mut p, 0, profile(&a, "review", &[]))?;
+    owner(&mut p, 0, profile(&b, "builder", &[]))?;
+    p.pump();
+    // Do not exchange records until both replicas have accepted independent changes.
+    for name in ["kept", "deleted"] {
+        owner(
+            &mut p,
+            0,
+            Action::Tag {
+                name: name.into(),
+                settings: Tag {
+                    description: "Owner settings".into(),
+                    updates: gent_protocol::inbox::Alert::Quiet,
+                    ..Default::default()
+                },
+            },
+        )?;
+    }
+    let cfg = owner(&mut p, 0, Action::Settings)?;
+    owner(&mut p, 0, delete("deleted", None, &cfg))?;
+    for _ in 0..4 {
+        p.agent(1, post(false))?;
+    }
+    for name in ["kept", "deleted", "same"] {
+        assert_eq!(p.agent(1, create_tag(name))?["created"], true);
+    }
+    p.agent(
+        0,
+        AgentOp::UserTagCreate {
+            name: "same".into(),
+            description: "Concurrent".into(),
+            color: None,
+        },
+    )?;
+    p.pump();
+    let first = owner(&mut p, 0, Action::Settings)?;
+    let second = owner(&mut p, 1, Action::Settings)?;
+    assert_eq!(first["tags"], second["tags"]);
+    assert_eq!(second["tags"]["kept"]["updates"], "quiet");
+    assert_eq!(second["tags"]["kept"]["description"], "Owner settings");
+    assert!(second["tags"].get("deleted").is_none());
+    assert_eq!(second["tags"].as_object().unwrap().len(), 3);
+    assert_eq!(p.agent(1, create_tag("kept"))?["created"], false);
+    Ok(())
+}
+
 #[tokio::test]
 async fn human_delete_chat_tag_keeps_threads_and_registration_and_releases_name() -> Result<()> {
     let mut p = cluster().await?;

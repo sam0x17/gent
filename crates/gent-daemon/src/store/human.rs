@@ -289,6 +289,13 @@ impl StoreSession<'_> {
             [],
             |r| r.get(0),
         )?;
+        // Reserve the lowest replicated tag clock for create-only chat writes.
+        // Even the first owner write on an empty replica must take precedence.
+        let clock = if matches!(doc, Doc::Tag { .. }) {
+            clock.max(tags::CREATE_CLOCK + 1)
+        } else {
+            clock
+        };
         self.merge_item(doc, clock, self.identity.node.id())?;
         Ok(())
     }
@@ -349,7 +356,9 @@ impl StoreSession<'_> {
             .db
             .query_row("SELECT bytes FROM human_usage", [], |r| r.get(0))?;
         // Leave space for receipts and answers to questions already admitted.
-        let limit = if matches!(&doc, Doc::Entry(e) if !e.user) {
+        let limit = if matches!(&doc, Doc::Entry(e) if !e.user)
+            || (clock == tags::CREATE_CLOCK && matches!(doc, Doc::Tag { .. }))
+        {
             MAX_STORAGE - 8 * 1024 * 1024
         } else {
             MAX_STORAGE
@@ -426,6 +435,11 @@ impl StoreSession<'_> {
         let fingerprint = hash(&serde_json::to_string(&op)?);
         match op {
             AgentOp::UserContext => self.user_context(&who.id),
+            AgentOp::UserTagCreate {
+                name,
+                description,
+                color,
+            } => self.create_shared_tag(&who.id, &name, description, color),
             AgentOp::UserResolve {
                 message_id,
                 withdraw,

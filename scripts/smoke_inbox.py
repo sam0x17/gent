@@ -52,10 +52,18 @@ def run(binary, browser=None):
                 return client.call("gent_user_post", args)[0]
 
             assert not a.call("gent_user_context")[0]["enrolled"]
+            create_tag = "gent_user_tag_create"
+            tools = {t["name"]: t for t in a.rpc("tools/list", {})["result"]["tools"]}
+            schema = tools[create_tag]["inputSchema"]
+            assert schema["required"] == ["name"]
+            assert set(schema["properties"]) == {"name", "description", "color"}
+            assert not schema["additionalProperties"] and "gent_user_tag_delete" not in tools
+            a.call(create_tag, {"name": "not-enrolled"}, error=True)
             question = [dict(id="go", label="Run tests?", kind="yes_no")]
             hidden = post(b, "Run tests?", question)
             assert hidden["held"] and not cli("inbox")["messages"]
             cli("inbox", "catch-all", "on")
+            b.call(create_tag, {"name": "catch-all-only"}, error=True)
             assert cli("inbox", "list", "--pending")["messages"][0]["id"] == hidden["message_id"]
             cli("inbox", "catch-all", "off")
             b.call("gent_user_resolve", {"message_id": hidden["message_id"]})
@@ -64,8 +72,23 @@ def run(binary, browser=None):
             cli("inbox", "chat", aid, "--tag", "Work", "--prompt", "Report progress")
             ctx = a.call("gent_user_context")[0]
             assert ctx["prompt"] == "Report progress" and ctx["tags"] == ["work"]
-            cli("inbox", "tag", "#incidents", "--description", "Outages", "--color", "orange")
+            b.call(create_tag, {"name": "not-my-chat", "chat": aid}, error=True)
+            a.call(create_tag, {"name": "alerts", "updates": "notify"}, error=True)
+            a.call(create_tag, {"name": "builder"}, error=True)
+            a.call(create_tag, {"name": "bad--slug"}, error=True)
+            assert a.call(create_tag, {"name": "#Incidents", "description": "Outages", "color": "orange"})[0] == {
+                "name": "incidents", "created": True,
+            }
+            assert a.call(create_tag, {"name": "incidents", "color": "red"})[0] == {
+                "name": "incidents", "created": False,
+            }
+            assert a.call(create_tag, {"name": "work"})[0]["created"] is False
+            settings = cli("inbox", "settings")
+            assert set(settings["tags"]) == {"general", "incidents", "work"}
+            assert settings["tags"]["incidents"]["color"] == "orange"
+            assert settings["tags"]["work"]["questions"] == "quiet"
             ctx = a.call("gent_user_context")[0]
+            assert ctx["tags"] == ["work"]
             assert ctx["chat_tag"] == "builder" and ctx["available_tags"]["incidents"] == "Outages"
             incident = post(a, "Service restored.", tags=["#incidents"])
             update = post(a, "First build finished. See #incidents and /docs#incidents.")
@@ -143,6 +166,7 @@ def run(binary, browser=None):
             cli("inbox", "chat", aid, "--clear")
             cli("inbox", "reply", update["message_id"], "Tell me more")
             assert not a.call("gent_user_context")[0]["enrolled"]
+            a.call(create_tag, {"name": "disconnected"}, error=True)
             if browser:
                 cli("inbox", "chat", aid, "--tag", "General")
                 post(
