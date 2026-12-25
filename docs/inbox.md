@@ -38,6 +38,10 @@ outgoing message leaves its delivery to the chat intact. For a shared send,
 delete all displayed copies together or expand **Recipients and replies**
 and right-click one recipient to remove just that copy.
 
+As soon as you confirm, Desktop hides the selected messages and closes
+the dialog. You can keep working while **Deleting…** is visible. If Gent
+rejects the deletion, Desktop restores the messages and shows the error.
+
 ## Delete a tag
 
 In Desktop, right-click a hashtag in the Inbox sidebar or focus it and
@@ -96,7 +100,19 @@ to send or **Shift+Enter** for a new line. **+** adds files to a new message or
 reply, even if the chat didn't request a file. To fill a form, use its own
 file fields and **Send answers**. Drafts and pending file selections stay
 with their target message while switching views in this window. Quitting
-Desktop discards unsent drafts.
+Desktop discards unsent drafts and work still waiting in the window.
+
+Desktop clears the composer immediately so you can keep typing. The
+outgoing row shows the destination and any wait or upload progress.
+**Accepted** means the daemon has taken the message. Check its delivery
+status in the conversation. Sends in one conversation stay in order,
+and a large file upload leaves other chats free to send text.
+
+If a send is unconfirmed, check **Inbox → all-messages** or the original
+conversation. **Retry** repeats the same request with the same recipients.
+**Edit** returns the draft and its files to the original composer when
+that composer is empty. Changing the message creates a new request.
+**Dismiss** removes the local reminder. It cannot undo an accepted send.
 
 ## Choose what reaches you
 

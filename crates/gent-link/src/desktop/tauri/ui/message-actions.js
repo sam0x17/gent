@@ -35,7 +35,7 @@ window.gentMessageSelection = (container) => {
 
 // Only the trusted presenter handles clipboard writes. Copy the original
 // Markdown, never an article's rendered tags, delivery metadata or controls.
-window.gentMessageActions = (api, { scope, refresh }) => {
+window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
   async function copy(text) {
     // WebKit permits synchronous Copy during a user gesture even when the
     // async clipboard API is unavailable on the local application scheme.
@@ -78,10 +78,7 @@ window.gentMessageActions = (api, { scope, refresh }) => {
           : m.user ? "Deleting from Inbox does not recall a sent message." : null,
         async remove() {
           if (scope() !== inbox) throw Error("Inbox changed. Review the message again.");
-          await api.call("delete_messages", { inbox, message_ids: ids });
-          if (scope() !== inbox) return;
-          api.forgetMessages(new Set(ids));
-          await refresh();
+          await removeMessages(inbox, ids);
         },
       }),
     };
@@ -93,7 +90,7 @@ window.gentMessageActions = (api, { scope, refresh }) => {
       const items = actions();
       if (!m.read && !m.user) items.push({
         title: "Mark as read",
-        run: () => api.call("read", { message_id: m.id }).then(refresh).catch(api.fail),
+        run: () => mark(m).catch(api.fail),
       });
       items.push({ title: "Copy as Markdown", run: () => copy(m.text).catch(api.fail) });
       if (copies.length === 1)

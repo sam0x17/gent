@@ -190,13 +190,8 @@ window.gentInbox = (() => {
     if (note) dialog.append(el("p", note, "muted"));
     const cancel = button("Cancel", () => dialog.close());
     const confirm = button(title, async () => {
-      cancel.disabled = true;
-      dialog.oncancel = (event) => event.preventDefault();
-      try {
-        await remove();
-      } finally {
-        dialog.close();
-      }
+      dialog.close();
+      await remove();
     }, "ib-destructive");
     cancel.autofocus = true;
     dialog.append(group(cancel, confirm));
@@ -264,7 +259,7 @@ window.gentInbox = (() => {
       updateEditor?.(name, chat);
     }
     desktop?.settingsChanged(config, directory);
-    if (view !== "settings" && !root.hidden) await load();
+    if (view !== "settings" && !root.hidden) await refreshActivity();
   }
   const previewKey = "gent-inbox-previews";
   async function previews(enabled) {
@@ -343,7 +338,7 @@ window.gentInbox = (() => {
     hostCheck = hostRead = 0;
   }
 
-  async function upload(item) {
+  async function upload(item, progress) {
     if (item.id) return item.id;
     const f = item.file,
       step = 192 * 1024;
@@ -351,6 +346,7 @@ window.gentInbox = (() => {
       const bytes = new Uint8Array(await f.slice(offset, offset + step).arrayBuffer());
       let raw = "";
       for (let j = 0; j < bytes.length; j += 8192) raw += String.fromCharCode(...bytes.subarray(j, j + 8192));
+      progress?.("Uploading " + f.name + " · " + Math.floor(100 * offset / Math.max(1, f.size)) + "%");
       const r = await send({
         chunk: { upload: item.upload, name: f.name, mime: f.type, size: f.size, offset, data: btoa(raw) },
       });
@@ -479,43 +475,43 @@ window.gentInbox = (() => {
       box.append(labeled("Time zone", zone));
     }
   }
-  async function submit(m, mode, choice) {
-    if (sending) return;
-    const d = draftFor(m.id);
-    const answers = Object.create(null),
-      files = Object.create(null);
-    sending = true;
-    root.inert = true;
-    try {
-      if (mode === "choice") answers[m.fields[0].id] = choice;
-      if (mode === "form") {
-        for (const f of m.fields) {
-          const val = d.values[f.id];
-          if (f.kind === "file") {
-            if (!d.files.get(f.id)?.length) throw Error("Choose a file for " + f.label + ".");
-          } else {
-            if (val == null || !String(val).trim()) throw Error("Answer " + f.label + " before sending.");
-            if (f.kind === "date_time") {
-              const zone = d.zones.get(f.id).trim();
-              try {
-                new Intl.DateTimeFormat("en", { timeZone: zone });
-              } catch {
-                throw Error("Check the time zone for " + f.label + ".");
-              }
-              answers[f.id] = val + " " + zone;
-            } else if (f.kind === "number") {
-              const n = Number(val);
-              if (!Number.isFinite(n) || n < f.min || n > f.max)
-                throw Error("Check the range for " + f.label + ".");
-              answers[f.id] = n;
-            } else answers[f.id] = val;
-          }
+  // Validate synchronously before taking the draft out of the composer.
+  // The returned operation owns its fields, attachments and exact retry ID.
+  function submission(m, mode, choice, d) {
+    const answers = Object.create(null);
+    if (mode === "choice") answers[m.fields[0].id] = choice;
+    if (mode === "form") {
+      for (const f of m.fields) {
+        const val = d.values[f.id];
+        if (f.kind === "file") {
+          if (!d.files.get(f.id)?.length) throw Error("Choose a file for " + f.label + ".");
+        } else {
+          if (val == null || !String(val).trim()) throw Error("Answer " + f.label + " before sending.");
+          if (f.kind === "date_time") {
+            const zone = d.zones.get(f.id).trim();
+            try {
+              new Intl.DateTimeFormat("en", { timeZone: zone });
+            } catch {
+              throw Error("Check the time zone for " + f.label + ".");
+            }
+            answers[f.id] = val + " " + zone;
+          } else if (f.kind === "number") {
+            const n = Number(val);
+            if (!Number.isFinite(n) || n < f.min || n > f.max)
+              throw Error("Check the range for " + f.label + ".");
+            answers[f.id] = n;
+          } else answers[f.id] = val;
         }
+      }
+    }
+    return async (progress) => {
+      const files = Object.create(null);
+      if (mode === "form") {
         for (const [key, items] of d.files) {
           files[key] = [];
           for (const item of items) {
             try {
-              files[key].push(await upload(item));
+              files[key].push(await upload(item, progress));
             } catch (e) {
               throw Error(item.file.name + " · " + e.message);
             }
@@ -527,7 +523,7 @@ window.gentInbox = (() => {
         : { message_id: m.id, answers, files, text: mode === "choice" ? "" : d.text };
       if ((mode === "text" || mode === "room") && d.extra?.length) {
         request.attachments = [];
-        for (const item of d.extra) request.attachments.push(await upload(item));
+        for (const item of d.extra) request.attachments.push(await upload(item, progress));
       }
       const signature = JSON.stringify(request);
       if (d.signature !== signature) {
@@ -535,9 +531,28 @@ window.gentInbox = (() => {
         d.id = uuid();
       }
       const action = mode === "room" ? (m.direct ? "direct" : "send") : "reply";
+      progress?.("Sending…");
       await call(action, { ...request, request_id: d.id });
+    };
+  }
+  async function submit(m, mode, choice) {
+    if (sending || (mode !== "text" && desktop?.answering(m.id))) return;
+    const d = mode === "choice" && desktop ? {} : draftFor(m.id);
+    const deliver = submission(m, mode, choice, d);
+    if (desktop) {
+      const files = mode === "form" ? count(d) : d.extra?.length;
+      const preview = mode === "choice" ? (typeof choice === "boolean" ? choice ? "Yes" : "No" : choice)
+        : d.text || (mode === "form" ? "Form answers" : d.extra?.map(item => item.file.name).join(", "));
+      if (mode !== "choice") drafts.delete(m.id);
+      desktop.enqueue({m, mode, draft:d, preview, files, deliver});
+      if (banner?.dataset.messageId === m.id) dismiss();
+      return;
+    }
+    sending = true;
+    root.inert = true;
+    try {
+      await deliver();
       if (mode !== "choice" || !(d.text || d.extra?.length)) drafts.delete(m.id);
-      desktop?.sent(m);
       if (banner?.dataset.messageId === m.id) dismiss();
       active = null;
       thread = m.thread;
@@ -550,6 +565,8 @@ window.gentInbox = (() => {
     }
   }
   function quick(m, box, sendChoice) {
+    box.dataset.answerFor = m.id;
+    box.inert = !!desktop?.answering(m.id);
     const f = m.fields[0];
     for (const v of f.kind === "yes_no" ? [true, false] : f.options) {
       box.append(button(typeof v === "boolean" ? (v ? "Yes" : "No") : v, () => sendChoice(v), "ib-choice"));
@@ -567,6 +584,8 @@ window.gentInbox = (() => {
       quick(m, choices, (v) => submit(m, "choice", v));
       card.append(choices);
     } else if (m.needs_input && m.fields.length) {
+      card.dataset.answerFor = m.id;
+      card.inert = !!desktop?.answering(m.id);
       for (const f of m.fields) {
         const box = el("fieldset");
         box.append(el("legend", f.label));
@@ -605,18 +624,23 @@ window.gentInbox = (() => {
     const editTags = () => {
       const chosen = new Set(m.tags),
         box = tags.sharedPicker(chosen).root;
-      chips.replaceChildren(
-        box,
-        button("Save", async () => {
+      const save = button("Save", async () => {
+        save.textContent = "Saving…";
+        box.inert = cancel.disabled = true;
+        try {
           await call("retag", { message_id: m.id, tags: [...chosen] });
-          desktop?.endTagEdit();
-          await load();
-        }),
-        button("Cancel", () => {
-          desktop?.endTagEdit();
-          return load();
-        }),
-      );
+          desktop?.endTagEdit(card);
+          await (desktop ? refreshActivity() : load());
+        } finally {
+          box.inert = cancel.disabled = false;
+          save.textContent = "Save";
+        }
+      });
+      const cancel = button("Cancel", () => {
+        if (desktop) return desktop.endTagEdit(card);
+        return load();
+      });
+      chips.replaceChildren(box, save, cancel);
     };
     if (desktop) editTags();
     else chips.append(button("Edit tags", editTags));
@@ -829,6 +853,19 @@ window.gentInbox = (() => {
     window.gentCenter?.overview({ inbox });
     return true;
   }
+  // Combine receipts that arrive in a burst. Only refresh the current
+  // activity view. A late write must never navigate back over another page.
+  let nextRefresh;
+  function refreshActivity() {
+    nextRefresh ??= new Promise(resolve => setTimeout(resolve, 24)).then(() => {
+      nextRefresh = null;
+      if (!root.hidden && view === "list") return load();
+      if (desktopVisible) return call("revision").then(info => {
+        if (info.inbox === scope) return desktop.sync(info);
+      }).catch(fail);
+    });
+    return nextRefresh;
+  }
   async function load() {
     if (view !== "settings") updateEditor = null;
     if (error.dataset.refresh) {
@@ -1012,7 +1049,9 @@ window.gentInbox = (() => {
     if (m.needs_input && m.fields.length === 1 && f.kind === "yes_no" && visible()) {
       quick(m, buttons, async (v) => {
         if (!visible()) return review();
-        const latest = await call("list", { thread: m.thread });
+        const check = () => call("list", { thread: m.thread });
+        const latest = await (desktop ? desktop.checkQuestion(m, check) : check());
+        if (!latest || card !== banner) return;
         if (!latest.messages.some((a) => a.id === m.id && a.needs_input) || !visible()) return review();
         try {
           await submit(m, "choice", v);
@@ -1201,7 +1240,14 @@ window.gentInbox = (() => {
         },
         configure,
         editor: () => (view === "settings" ? (manageTags ? "Tags" : "Inbox settings") : null),
-        busy: () => sending,
+        scope: () => scope,
+        refresh: refreshActivity,
+        restoreDraft(id, d) {
+          const current = drafts.get(id);
+          if (current && (current.text || current.extra?.length || count(current) || Object.values(current.values).some(v => String(v).length)))
+            throw Error("Finish or clear your current draft before editing the previous message.");
+          drafts.set(id, d);
+        },
       });
   if (mobile) {
     token = sessionStorage.getItem("gent-inbox");

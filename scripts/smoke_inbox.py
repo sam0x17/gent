@@ -249,6 +249,24 @@ def check_browser(base, home, sender, qa):
         answer, = [m for m in rows if m["text"] == "QA answer"]
         assert answer["thread"] == direct["id"] and answer["notify"] and answer["chat_tag"] == "qa"
         assert not qa.call("gent_user_context")[0]["enrolled"]
+        # Only the next unanswered request is visible to a native chat.
+        # Advance the fixture queue to verify each send, including the one
+        # deleted from the owner view after its successful retry.
+        assert sum(m["text"].endswith("Different chat") for m in items) == 1
+        assert not any(m["text"].endswith("Different chat") for m in second)
+        for text in (
+            "Slow first", "Fast second", "Rejected once", "Attachment for QA",
+            "Accepted before receipt", "After lost receipt",
+        ):
+            assert not any(m["text"] == text for m in items)
+            request, = [m for m in qa.call("gent_inbox")[0] if m.get("relay")]
+            assert request["text"] == text
+            if text == "Attachment for QA":
+                assert request["attachments"][0]["name"] == "waiting.txt"
+            qa.call("gent_reply", {
+                "message_id": request["id"], "request_id": qa.request_id(), "text": "Received",
+            })
+        assert not any(m.get("relay") for m in qa.call("gent_inbox")[0])
         print("Native gent_reply appeared once in the unenrolled chat’s tag")
     finally:
         server.terminate()

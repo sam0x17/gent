@@ -124,3 +124,16 @@
 .delivery[data-active=true] {background:var(--wash)}
 .delivery .post-tools {margin:0}
 #inbox .delivery .post-tools button {opacity:1;margin:0}
+
+/* The composer stays usable while the daemon accepts previous messages. */
+.outgoing {flex:none;max-height:25%;overflow:auto;padding:0 clamp(14px,2vw,32px)}
+.outgoing:empty {display:none}
+.outgoing-row {display:flex;align-items:center;gap:8px;padding:8px 0;border-top:var(--line)}
+.outgoing-body {flex:1;min-width:0;overflow-wrap:anywhere}
+.outgoing-meta {display:flex;flex-wrap:wrap;gap:8px;color:var(--muted);font-size:12px}
+.outgoing-meta strong {color:var(--text)}
+.outgoing-preview {white-space:pre-wrap;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.outgoing-error,.outgoing-row.failed .outgoing-meta span {color:var(--negative);font-size:12px}
+.outgoing-row button {font-size:12px;padding:3px 7px;min-height:26px}
+[data-answer-for][aria-busy=true] {opacity:.55}
+.ib-saving:not(:empty) {color:var(--muted);padding:4px clamp(14px,2vw,32px);font-size:12px}

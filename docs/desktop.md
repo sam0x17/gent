@@ -10,6 +10,8 @@ Use **Back** and **Forward** to revisit pages, chat activity, Inbox filters, thr
 
 Desktop shows the last available view while the refresh icon spins and the toolbar says **Checking for updates…**. Inbox keeps recent results in memory for this window. Refreshing a view never resends a reply.
 
+Keep typing or switch conversations while a message sends, a file uploads or a deletion finishes. [Inbox → all-messages](inbox.md#read-and-reply-in-desktop) also shows sends that need your attention. Keep Desktop running until Gent accepts your messages.
+
 On pages with side panels, use the header buttons to open and close them. Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. In smaller windows the panels slide over the current view. Press **Escape** to dismiss an overlay.
 
 Drag the inner edge of either side panel to resize it. Gent remembers each width on this Desktop profile and fits the panels to smaller windows. Double-click a divider to reset that panel, or press **Escape** during a drag to cancel. With a divider focused, use **←** or **→** to adjust it, hold **Shift** for single pixels, or press **Enter** to reset. Slide-over panels keep their compact size.

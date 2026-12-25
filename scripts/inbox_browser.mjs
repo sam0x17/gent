@@ -904,6 +904,149 @@ async function directMessages(page) {
   console.log("Directory direct send, draft isolation and chat-tag navigation passed");
 }
 
+async function delayedActions(page) {
+  // Hold the supervisor response until we have typed, navigated and
+  // confirmed the local presentation. No wall-clock threshold or sleeps.
+  const draft = page.locator(".compose-bar textarea");
+  const side = name => page.locator("#side-list .side-option").filter({hasText:name});
+  const idle = () => page.locator('#refresh[aria-busy="false"]').waitFor();
+  const posts = text => page.locator(".feed .post-text").filter({hasText:text});
+  const outgoing = page.locator(".outgoing-row");
+  const hold = async kind => page.evaluate(kind => {
+    const send = window.gent.send;
+    window.gent.send = async m => {
+      if ((m.request?.chunk ? "chunk" : m.request?.action?.kind) !== kind) return send(m);
+      window.gent.send = send;
+      window.heldRequestId = m.request.action?.request_id;
+      const ok = await new Promise(resolve => { window.finishAction = resolve; });
+      delete window.finishAction;
+      if (ok) return send(m);
+      dispatchEvent(new CustomEvent("gent-message", {
+        detail:{page:"inbox", ticket:m.ticket, error:"Fixture refused " + kind},
+      }));
+    };
+  }, kind);
+  const finish = async (ok = true) => {
+    await page.waitForFunction(() => !!window.finishAction);
+    await page.evaluate(ok => window.finishAction(ok), ok);
+  };
+  await idle();
+  await page.evaluate(() => {
+    const send = window.gent.send;
+    window.directRequests = [];
+    window.gent.send = async m => {
+      const a = m.request?.action;
+      if (a?.kind === "direct") window.directRequests.push(a.request_id);
+      return send(m);
+    };
+  });
+  await hold("direct");
+  await draft.fill("Slow first");
+  await draft.press("Enter");
+  await outgoing.filter({hasText:"Slow first"}).waitFor();
+  assert.equal(await draft.inputValue(), "");
+  assert.equal(await draft.evaluate(n => n === document.activeElement && !n.closest("[inert]")),true);
+  await draft.fill("Fast second");
+  await draft.press("Enter");
+  await outgoing.filter({hasText:"Fast second"}).waitFor();
+  await draft.fill("Third draft");
+  await side("builder").click();
+  await idle();
+  assert.equal(await outgoing.count(),0);
+  await draft.fill("Different chat");
+  await finish();
+  await page.waitForFunction(() => window.directRequests.length === 2);
+  assert.equal(await draft.inputValue(),"Different chat");
+  await side("qa").click();
+  await posts("Fast second").waitFor();
+  assert.equal(await draft.inputValue(),"Third draft");
+  assert.deepEqual((await page.locator(".post-text").allTextContents()).slice(-2), ["Slow first","Fast second"]);
+  await hold("direct");
+  await draft.fill("Rejected once");
+  await draft.press("Enter");
+  await draft.fill("Keep while retrying");
+  await finish(false);
+  await outgoing.getByText("Fixture refused direct").waitFor();
+  const firstId = await page.evaluate(() => window.heldRequestId);
+  await outgoing.getByRole("button",{name:"Retry"}).click();
+  await posts("Rejected once").waitFor();
+  assert.equal(await draft.inputValue(),"Keep while retrying");
+  assert.equal(await page.evaluate(() => window.directRequests.at(-1)), firstId);
+
+  for (const success of [false, true]) {
+    await idle();
+    await hold("delete_messages");
+    await posts("Rejected once").click({button:"right"});
+    await page.getByRole("menuitem",{name:"Delete message…"}).click();
+    await page.getByRole("dialog").getByText("Delete message",{exact:true}).click();
+    await page.getByText("Deleting…",{exact:true}).waitFor();
+    assert.equal(await page.getByRole("dialog").count(),0);
+    assert.equal(await posts("Rejected once").count(),0);
+    await draft.fill("Still typing");
+    await page.evaluate(() => window.gentInbox.load());
+    assert.equal(await posts("Rejected once").count(),0);
+    await finish(success);
+    await page.getByText("Deleting…",{exact:true}).waitFor({state:"hidden"});
+    if (!success) await posts("Rejected once").waitFor();
+    assert.equal(await draft.inputValue(),"Still typing");
+  }
+  await page.evaluate(() => window.gentInbox.load());
+  assert.equal(await posts("Rejected once").count(),0);
+  // While QA's upload is waiting, send text in Builder's room. Reopening
+  // the failed submission must preserve both the file and any newer draft.
+  await hold("chunk");
+  await draft.fill("Attachment for QA");
+  await page.locator(".compose-bar input[type=file]").setInputFiles({
+    name:"waiting.txt", mimeType:"text/plain", buffer:Buffer.alloc(196609, 97),
+  });
+  await draft.press("Enter");
+  await outgoing.filter({hasText:"Uploading waiting.txt"}).waitFor();
+  await draft.fill("Later draft");
+  await side("builder").click();
+  await idle();
+  assert.equal(await draft.inputValue(), "Different chat");
+  await draft.press("Enter");
+  await posts("Different chat").waitFor();
+  await finish(false);
+  await side("qa").click();
+  await outgoing.filter({hasText:"Fixture refused chunk"}).waitFor();
+  await outgoing.getByRole("button",{name:"Edit"}).click();
+  assert.equal(await draft.inputValue(),"Later draft");
+  await draft.fill("");
+  await outgoing.getByRole("button",{name:"Edit"}).click();
+  assert.equal(await draft.inputValue(),"Attachment for QA");
+  await page.getByRole("button",{name:"Remove waiting.txt"}).waitFor();
+  await draft.press("Enter");
+  await posts("Attachment for QA").waitFor();
+
+  // Simulate a lost bridge response after the daemon has accepted the
+  // request. A poll must clear the local copy even before the timeout.
+  await hold("direct");
+  await draft.fill("Accepted before receipt");
+  await draft.press("Enter");
+  await page.waitForFunction(() => !!window.finishAction);
+  await draft.fill("Do not replace this");
+  await page.evaluate(async () => {
+    const {result} = await window.fixtureInbox({action:{kind:"settings"}});
+    const chat = Object.keys(result.chats).find(id => result.chats[id].chat_tag?.name === "qa");
+    const sent = await window.fixtureInbox({action:{
+      kind:"direct",chat,inbox:result.inbox,request_id:window.heldRequestId,text:"Accepted before receipt",
+    }});
+    if (sent.error) throw Error(sent.error);
+    await window.gentInbox.load();
+  });
+  assert.equal(await outgoing.count(), 0);
+  assert.equal(await posts("Accepted before receipt").count(), 1);
+  assert.equal(await draft.inputValue(), "Do not replace this");
+  await draft.fill("After lost receipt");
+  await draft.press("Enter");
+  await posts("After lost receipt").waitFor();
+  await finish(false);
+  await outgoing.waitFor({state:"detached"});
+  assert.equal(await posts("Accepted before receipt").count(), 1);
+  console.log("Delayed sends, separate drafts, retries, attachment recovery, lost receipts and deletion rollback passed");
+}
+
 async function desktop() {
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
   const base = "http://127.0.0.1:" + process.argv[2];
@@ -1133,6 +1276,7 @@ async function desktop() {
   await deleteTags(page);
   await roomMessages(page);
   await directMessages(page);
+  await delayedActions(page);
   await startup(page);
   assert.deepEqual(errors, []);
   await page.close();

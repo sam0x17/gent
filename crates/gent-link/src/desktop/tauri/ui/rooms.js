@@ -115,7 +115,18 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage }) => {
     }
     return caption;
   }
-  function append(rows, page, feed, counts, selected, article) {
+  // Keep live controls attached when unrelated receipts arrive. Bound the
+  // cache to the current feed, and rebuild links if any tag changes.
+  let rendered = new Map(), tagState;
+  function clear() {
+    rendered.clear();
+    tagState = null;
+  }
+  function append(rows, page, feed, counts, selected, article, config, ids) {
+    const tags = JSON.stringify([config.inbox, config.tag_versions]);
+    if (tags !== tagState) clear();
+    tagState = tags;
+    const next = new Map();
     // Group only copies of the same owner submission, never matching text.
     // Each receipt keeps its own parent ID for replies and thread navigation.
     const groups = new Map();
@@ -130,9 +141,27 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage }) => {
         timeline.push(copies);
       }
     }
-    for (const copies of timeline)
-      rows.append(copies.length === 1 ? article(copies[0]) : broadcast(copies, counts, expanded, selected));
+    for (const copies of timeline) {
+      const first = copies[0];
+      const parent = ids.get(first.reply_to);
+      const signature = JSON.stringify([
+        copies, copies.map(m => counts.get(m.thread)), parent?.name, parent?.text.slice(0, 100),
+      ]);
+      let entry = rendered.get(first.id);
+      if (entry?.signature !== signature) {
+        const row = copies.length === 1 ? article(first) : broadcast(copies, counts, expanded, selected);
+        entry = { signature, row };
+      } else if (copies.length === 1) {
+        entry.row.dataset.active = String(first.id === selected);
+      } else {
+        for (const item of entry.row.querySelectorAll(".delivery"))
+          item.dataset.active = String(item.dataset.id === selected);
+      }
+      next.set(first.id, entry);
+      rows.push(entry.row);
+    }
+    rendered = next;
   }
 
-  return { describe, audience, append };
+  return { describe, audience, append, clear };
 };
