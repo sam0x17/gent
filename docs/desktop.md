@@ -28,6 +28,17 @@ A red Inbox badge counts outstanding questions, or unread messages when no quest
 
 On macOS, **Gent** stays in the Dock while Desktop runs, even when you close the window. Its red badge mirrors the Inbox count and clears when there are no open questions or unread messages. Click the icon to bring Desktop back. The menu-bar controls still work. To keep the icon available after quitting, Control-click it and choose **Options → Keep in Dock**.
 
+If banners arrive but the Dock count is missing, open **Gent → Settings → macOS
+notifications**. Gent checks banner and badge permissions separately. Choose
+**Request permission** if macOS has yet to ask. If a setting is off, choose
+**Open Notification Settings…**, select **Gent** and enable **Allow Notifications**
+and **Badge application icon**. Only macOS can change a previous denial. Return
+to Gent to refresh the count, or choose **Check again**.
+
+The Dock count uses the native notification badge on macOS 13 and newer and the
+AppKit Dock tile on macOS 11 and 12. It refreshes while the main window is hidden.
+Gent periodically reapplies the count after a permission change or wake.
+
 Desktop follows system appearance by default. The sun or moon switches appearance. Return to **Settings → Appearance → System** to follow the device again. The appearance, pins and column preference are saved in this local profile. Each dashboard controls the colors inside its own document.
 
 ## Nodes

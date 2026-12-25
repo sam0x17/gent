@@ -130,6 +130,7 @@ window.gentSettings = (() => {
     requestFocus = null;
   }
   function load() {
+    window.gentMacNotifications.load();
     if (!draft) { perform("settings"); channelRequest("release_channel"); }
   }
   sync();syncChannel();

@@ -8,7 +8,7 @@ use std::{
     sync::OnceLock,
 };
 use tauri::{
-    AppHandle, WebviewWindow,
+    AppHandle, Manager, WebviewWindow,
     tray::{TrayIcon, TrayIconId},
 };
 
@@ -32,6 +32,8 @@ unsafe extern "C" {
     fn gent_mac_start_resize(window: *mut c_void, edge: i32) -> bool;
     fn gent_mac_resize_by(window: *mut c_void, dx: i32, dy: i32) -> bool;
     fn gent_mac_initialize(diagnose: bool, reply: extern "C" fn(*const u8, usize));
+    fn gent_mac_badge(count: i32);
+    fn gent_mac_notification_access(action: i32);
     fn gent_mac_notify(bytes: *const u8, count: usize);
     fn gent_mac_protect_webview(
         view: *mut c_void,
@@ -206,8 +208,16 @@ extern "C" fn reply(bytes: *const u8, count: usize) {
     if !bytes.is_null() {
         // Swift keeps its Data buffer alive for the entire callback.
         let data = unsafe { slice::from_raw_parts(bytes, count) };
-        if let Ok(message) = serde_json::from_slice(data) {
-            let _ = crate::protocol::write(&message);
+        if let Ok(message) = serde_json::from_slice::<Value>(data) {
+            if message["page"] == "notification_access" {
+                if let Some((app, _)) = TRAY.get()
+                    && let Some(window) = app.get_webview_window(crate::shell::MAIN)
+                {
+                    app.state::<crate::shell::Shell>().deliver(&window, message);
+                }
+            } else {
+                let _ = crate::protocol::write(&message);
+            }
         }
     }
 }
@@ -222,4 +232,29 @@ pub(super) fn notify(fields: &Value) {
         // Swift decodes and copies the fields before returning.
         unsafe { gent_mac_notify(data.as_ptr(), data.len()) };
     }
+}
+
+// The supervisor reader always dispatches frames to the AppKit thread.
+pub(super) fn badge(count: u64) {
+    unsafe { gent_mac_badge(i32::try_from(count).unwrap_or(i32::MAX)) };
+}
+
+pub(super) fn notification_access(
+    window: &WebviewWindow,
+    action: &str,
+) -> Result<(), &'static str> {
+    let command = match action {
+        "check" => 0,
+        "request" => 1,
+        "open" => 2,
+        _ => return Err("Unknown notification control"),
+    };
+    if command != 0
+        && !(window.is_visible().unwrap_or(false) && window.is_focused().unwrap_or(false))
+    {
+        return Err("Use the active Settings window");
+    }
+    window
+        .run_on_main_thread(move || unsafe { gent_mac_notification_access(command) })
+        .map_err(|_| "Notification settings unavailable")
 }

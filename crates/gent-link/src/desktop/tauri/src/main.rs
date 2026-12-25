@@ -151,6 +151,11 @@ fn menu_action(app: &AppHandle, id: &str) {
 }
 
 fn receive(app: &AppHandle, mut value: Value) {
+    #[cfg(target_os = "macos")]
+    if let Some(count) = value["dock_badge"].as_u64() {
+        macos::badge(count);
+        return;
+    }
     if value["page"] == "center"
         && let Some(appearance) = value["appearance"].as_str()
     {
@@ -192,16 +197,6 @@ fn receive(app: &AppHandle, mut value: Value) {
     } else if value["page"] == "tray_dashboard" {
         popup::receive(app, value);
     } else if let Some(window) = app.get_webview_window(shell::MAIN) {
-        #[cfg(target_os = "macos")]
-        if let Some(count) = value["dock_badge"].as_u64() {
-            let label = match count {
-                0 => None,
-                1..=99 => Some(count.to_string()),
-                _ => Some("99+".into()),
-            };
-            let _ = window.set_badge_label(label);
-            return;
-        }
         if let Some(banner) = value.get("notification") {
             #[cfg(target_os = "macos")]
             macos::notify(banner);

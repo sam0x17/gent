@@ -529,7 +529,7 @@ public func launchUnmanaged() -> Int32 {
 public typealias NativeReply = @convention(c) (UnsafePointer<UInt8>?, Int) -> Void
 
 @_cdecl("gent_mac_initialize")
-public func initializeNotifications(_ diagnose: Bool, _ reply: @escaping NativeReply) {
+@MainActor public func initializeNotifications(_ diagnose: Bool, _ reply: @escaping NativeReply) {
     let send: NativeNotifications.Send = { fields in
         guard let data = try? JSONSerialization.data(withJSONObject: fields) else { return }
         data.withUnsafeBytes { raw in reply(raw.bindMemory(to: UInt8.self).baseAddress, raw.count) }
@@ -552,13 +552,35 @@ public func initializeNotifications(_ diagnose: Bool, _ reply: @escaping NativeR
             center?.delegate = presentation
         }
     }
-    let notifications = NativeNotifications(center: center, send: send)
+    let notifications = NativeNotifications(center: center, tile: { label in
+        NSApp.dockTile.badgeLabel = label
+        NSApp.dockTile.display()
+    }, send: send)
     delivery = notifications
     notifications.prepare()
 }
 
 @_cdecl("gent_mac_notify")
-public func notify(_ bytes: UnsafePointer<UInt8>, _ count: Int) {
+@MainActor public func notify(_ bytes: UnsafePointer<UInt8>, _ count: Int) {
     guard let banner = try? JSONDecoder().decode(Banner.self, from: Data(bytes: bytes, count: count)) else { return }
     delivery?.receive(banner)
+}
+
+
+@_cdecl("gent_mac_badge")
+@MainActor public func dockBadge(_ count: Int32) {
+    delivery?.badge(Int(count))
+}
+
+@_cdecl("gent_mac_notification_access")
+@MainActor public func notificationAccess(_ action: Int32) {
+    if action == 2 {
+        let pane: String
+        if #available(macOS 13, *) { pane = "com.apple.Notifications-Settings.extension" }
+        else { pane = "com.apple.preference.notifications" }
+        let address = "x-apple.systempreferences:" + pane + "?id=link.gent.notifications"
+        if let url = URL(string: address) { NSWorkspace.shared.open(url) }
+    } else {
+        delivery?.settings(request: action == 1)
+    }
 }

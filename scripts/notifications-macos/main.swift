@@ -6,6 +6,22 @@ import UserNotifications
 
 final class Center: NotificationCenterClient {
     var status: UNAuthorizationStatus
+    var permitBadge = true
+    var counts: [Int] = []
+    var finish: (@Sendable (Error?) -> Void)?
+    func access(_ reply: @escaping @Sendable (UNAuthorizationStatus, Bool, Bool) -> Void) {
+        reply(status, status == .authorized, permitBadge)
+    }
+    func writeBadge(_ count: Int, reply: @escaping @Sendable (Error?) -> Void) {
+        precondition(finish == nil)
+        counts.append(count)
+        finish = reply
+    }
+    func complete(_ error: Error? = nil) {
+        let reply = finish!
+        finish = nil
+        reply(error)
+    }
     var permissionRequests = 0
     var permission: (@Sendable (Bool, Error?) -> Void)?
     var added: (@Sendable (Error?) -> Void)?
@@ -20,7 +36,7 @@ final class Center: NotificationCenterClient {
 
     func requestAuthorization(options: UNAuthorizationOptions,
                               completionHandler: @escaping @Sendable (Bool, Error?) -> Void) {
-        precondition(options == [.alert])
+        precondition(options == [.alert, .badge])
         permissionRequests += 1
         permission = completionHandler
     }
@@ -84,38 +100,93 @@ precondition(duplicate.received == [true] && retry.request == nil)
 print("macOS notification authorization and acknowledgment fixture passed")
 
 // Drive the same native adapter as the Tauri presenter with a fake center.
-for status: UNAuthorizationStatus in [.notDetermined, .denied, .authorized, .provisional] {
-    let center = Center(status)
-    NativeNotifications(center: center) { _ in preconditionFailure("unexpected startup reply") }.prepare()
-    precondition(center.permissionRequests == (status == .notDetermined ? 1 : 0))
-    precondition(center.request == nil)
+MainActor.assumeIsolated {
+    for status: UNAuthorizationStatus in [.notDetermined, .denied, .authorized, .provisional] {
+        let center = Center(status)
+        NativeNotifications(center: center) { _ in preconditionFailure("unexpected startup reply") }.prepare()
+        precondition(center.permissionRequests == (status == .notDetermined || status == .authorized ? 1 : 0))
+        precondition(center.request == nil)
+    }
+    var replies: [[String: Any]] = []
+    func checkReply(_ index: Int, _ accepted: Bool) {
+        let expected: [String: Any] = ["op": "notification_result",
+                                       "attempt": banner.attempt.uuidString.lowercased(), "accepted": accepted]
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while replies.count <= index && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        precondition(replies.count == index + 1 && NSDictionary(dictionary: replies[index]).isEqual(to: expected))
+    }
+    let firstLaunch = Center(.notDetermined)
+    let adapter = NativeNotifications(center: firstLaunch) { replies.append($0) }
+    adapter.prepare()
+    precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil && replies.isEmpty)
+    adapter.receive(banner)
+    checkReply(0, false)
+    precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil)
+    firstLaunch.status = .authorized
+    firstLaunch.permission!(true, nil)
+    adapter.prepare()
+    adapter.receive(banner)
+    precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request?.identifier == id.uuidString.lowercased())
+    precondition(firstLaunch.request?.content.body == banner.body && replies.count == 1)
+    firstLaunch.added!(nil)
+    checkReply(1, true)
+    NativeNotifications(center: nil) { replies.append($0) }.receive(banner)
+    checkReply(2, false)
+    print("Native adapter shares the outstanding permission request and acknowledges each actual submission result")
+
+    // Verify badge permission migration, initial count, out-of-order changes,
+    // denied access, temporary failure and Settings rechecks without a GUI session.
+    func until(_ test: () -> Bool) {
+        let deadline = Date(timeIntervalSinceNow: 2)
+        while !test() && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+        precondition(test())
+    }
+    let upgrade = Center(.authorized)
+    var labels: [String?] = []
+    var reports: [[String:Any]] = []
+    let dock = NativeNotifications(center: upgrade, tile: { labels.append($0) }) { reports.append($0) }
+    dock.prepare()
+    dock.badge(3)
+    precondition(upgrade.counts.isEmpty && upgrade.permissionRequests == 1)
+    upgrade.permission!(true,nil)
+    until { upgrade.counts == [3] }
+    dock.badge(4)
+    dock.badge(0)
+    upgrade.complete()
+    until { upgrade.counts == [3,0] }
+    precondition(labels.isEmpty)
+    upgrade.complete()
+    until { labels == [nil] }
+    dock.badge(105)
+    upgrade.complete(error)
+    until { labels == [nil,"99+"] }
+    dock.badge(105)
+    upgrade.complete()
+    until { labels == [nil,"99+","99+"] }
+    upgrade.permitBadge = false
+    dock.settings(request:true)
+    until { labels.count == 4 && reports.count == 1 }
+    precondition(labels[3] == nil && reports[0]["badges"] as? Bool == false)
+    precondition(reports[0]["alerts"] as? Bool == true && upgrade.permissionRequests == 1)
+    upgrade.permitBadge = true
+    dock.settings(request:false)
+    until { upgrade.counts == [3,0,105,105,105] }
+    upgrade.complete()
+    until { labels.count == 5 && reports.count == 2 }
+    precondition(labels[4] == "99+" && reports[1]["badges"] as? Bool == true)
+    let denied = Center(.denied)
+    let blocked = NativeNotifications(center: denied) { reports.append($0) }
+    blocked.prepare()
+    blocked.badge(1)
+    blocked.settings(request:true)
+    until { reports.count == 3 }
+    precondition(denied.permissionRequests == 0 && denied.counts.isEmpty)
+    precondition(reports.last!["authorization"] as? String == "denied")
+    let undecided = Center(.notDetermined)
+    NativeNotifications(center: undecided) { _ in }.settings(request:true)
+    precondition(undecided.permissionRequests == 1)
+    print("Native Dock registration, serialized count, clear, retry and permission controls passed")
 }
-var replies: [[String: Any]] = []
-func checkReply(_ index: Int, _ accepted: Bool) {
-    let expected: [String: Any] = ["op": "notification_result",
-                                   "attempt": banner.attempt.uuidString.lowercased(), "accepted": accepted]
-    let deadline = Date(timeIntervalSinceNow: 2)
-    while replies.count <= index && Date() < deadline { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
-    precondition(replies.count == index + 1 && NSDictionary(dictionary: replies[index]).isEqual(to: expected))
-}
-let firstLaunch = Center(.notDetermined)
-let adapter = NativeNotifications(center: firstLaunch) { replies.append($0) }
-adapter.prepare()
-precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil && replies.isEmpty)
-adapter.receive(banner)
-checkReply(0, false)
-precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request == nil)
-firstLaunch.status = .authorized
-firstLaunch.permission!(true, nil)
-adapter.prepare()
-adapter.receive(banner)
-precondition(firstLaunch.permissionRequests == 1 && firstLaunch.request?.identifier == id.uuidString.lowercased())
-precondition(firstLaunch.request?.content.body == banner.body && replies.count == 1)
-firstLaunch.added!(nil)
-checkReply(1, true)
-NativeNotifications(center: nil) { replies.append($0) }.receive(banner)
-checkReply(2, false)
-print("Native adapter shares the outstanding permission request and acknowledges each actual submission result")
 
 // Check that the packaged app contains the full-resolution Dock artwork.
 func pixels(_ image: CGImage) -> Data {

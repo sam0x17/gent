@@ -21,6 +21,7 @@
     resizeTrayBy: (dx, dy) => call('resize_tray_by', [dx, dy]),
     ready: () => call('ready'),
     hourCycle: () => call('hour_cycle'),
+    notificationAccess: __GENT_APPKIT__ ? mode => call("notification_access", mode) : null,
     editMenu: __GENT_APPKIT__ ? mode => call('edit_menu', mode) : null,
     sealEntry: (recipient, input) => call("seal_entry", [recipient, input]),
     send: value => call('send', value),

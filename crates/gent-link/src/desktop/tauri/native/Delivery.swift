@@ -70,18 +70,24 @@ final class NotificationPermission {
     let center: NotificationCenterClient
     private let lock = NSLock()
     private var requesting = false
+    private var registered = false
 
     init(_ center: NotificationCenterClient) { self.center = center }
 
-    func check(trace: @escaping Banner.Trace = { _, _, _ in },
+    func check(prepare: Bool = false, trace: @escaping Banner.Trace = { _, _, _ in },
                completion: @escaping @Sendable (UNAuthorizationStatus) -> Void = { _ in }) {
         trace("settings_requested", nil, nil)
         center.authorization { status in
             trace("settings_received", status, nil)
-            guard status == .notDetermined else { completion(status); return }
+            // Earlier versions registered alerts alone. Register the combined
+            // options once on launch for existing grants, without trying to
+            // override a denial or promoting provisional access.
+            let register = prepare && status == .authorized
+            guard status == .notDetermined || register else { completion(status); return }
             let start = self.lock.withLock {
-                if self.requesting { return false }
+                if self.requesting || (register && self.registered) { return false }
                 self.requesting = true
+                self.registered = true
                 return true
             }
             guard start else {
@@ -90,7 +96,7 @@ final class NotificationPermission {
                 return
             }
             trace("permission_requested", status, nil)
-            self.center.requestAuthorization(options: [.alert]) { granted, error in
+            self.center.requestAuthorization(options: [.alert, .badge]) { granted, error in
                 self.lock.withLock { self.requesting = false }
                 trace(error != nil ? "permission_error" : granted ? "permission_granted" : "permission_not_granted", status, error)
                 // An open dialog may outlive the account session. The watcher
@@ -103,6 +109,8 @@ final class NotificationPermission {
 
 protocol NotificationCenterClient {
     func wasDelivered(_ id: String, reply: @escaping @Sendable (Bool) -> Void)
+    func access(_ reply: @escaping @Sendable (UNAuthorizationStatus, Bool, Bool) -> Void)
+    func writeBadge(_ count: Int, reply: @escaping @Sendable (Error?) -> Void)
     func authorization(_ reply: @escaping @Sendable (UNAuthorizationStatus) -> Void)
     func requestAuthorization(options: UNAuthorizationOptions,
                               completionHandler: @escaping @Sendable (Bool, Error?) -> Void)
@@ -110,6 +118,21 @@ protocol NotificationCenterClient {
 }
 
 extension UNUserNotificationCenter: NotificationCenterClient {
+    func access(_ reply: @escaping @Sendable (UNAuthorizationStatus, Bool, Bool) -> Void) {
+        getNotificationSettings {
+            reply($0.authorizationStatus, $0.alertSetting == .enabled, $0.badgeSetting == .enabled)
+        }
+    }
+
+    func writeBadge(_ count: Int, reply: @escaping @Sendable (Error?) -> Void) {
+        if #available(macOS 13, *) {
+            setBadgeCount(count, withCompletionHandler: reply)
+        } else {
+            // The caller also updates the native AppKit tile on macOS 11–12.
+            reply(nil)
+        }
+    }
+
     func wasDelivered(_ id: String, reply: @escaping @Sendable (Bool) -> Void) {
         getDeliveredNotifications { reply($0.contains { $0.request.identifier == id }) }
     }
@@ -120,17 +143,78 @@ extension UNUserNotificationCenter: NotificationCenterClient {
 }
 
 // The supervisor advances the inbox cursor only after this attempt's native reply.
-final class NativeNotifications {
+@MainActor final class NativeNotifications {
     typealias Send = ([String: Any]) -> Void
     private let permission: NotificationPermission?
     private let send: Send
+    private let tile: (String?) -> Void
+    private var latest: Int?
+    private var writing = false
+    private var prepared = false
 
-    init(center: NotificationCenterClient?, send: @escaping Send) {
+    init(center: NotificationCenterClient?, tile: @escaping (String?) -> Void = { _ in },
+         send: @escaping Send) {
         self.permission = center.map(NotificationPermission.init)
+        self.tile = tile
         self.send = send
     }
 
-    func prepare() { permission?.check() }
+    func prepare() {
+        permission?.check(prepare: true, completion: { _ in
+            DispatchQueue.main.async {
+                self.prepared = true
+                self.refreshBadge()
+            }
+        })
+    }
+
+    // Called only by the main thread. A count can arrive before permission
+    // is granted. Never let a slow write overwrite a more recent clear.
+    func badge(_ count: Int) {
+        latest = count
+        refreshBadge()
+    }
+
+    private func refreshBadge() {
+        guard let center = permission?.center, prepared, !writing, let count = latest else { return }
+        writing = true
+        center.access { status, _, badges in
+            guard (status == .authorized || status == .provisional) && badges else {
+                DispatchQueue.main.async { self.finishBadge(count, enabled: false) }
+                return
+            }
+            center.writeBadge(count) { error in
+                if error != nil {
+                    NSLog("Gent could not update the notification badge. Retrying on the next refresh.")
+                }
+                DispatchQueue.main.async { self.finishBadge(count, enabled: true) }
+            }
+        }
+    }
+
+    private func finishBadge(_ count: Int, enabled: Bool) {
+        writing = false
+        guard count == latest else { refreshBadge(); return }
+        tile(!enabled || count == 0 ? nil : count > 99 ? "99+" : String(count))
+    }
+
+    func settings(request: Bool) {
+        guard let permission else {
+            send(["page":"notification_access", "authorization":"unavailable"])
+            return
+        }
+        let report: @Sendable (UNAuthorizationStatus) -> Void = { _ in
+            permission.center.access { status, alerts, badges in
+                DispatchQueue.main.async {
+                    self.send(["page":"notification_access", "authorization":authorizationName(status),
+                               "alerts":alerts, "badges":badges])
+                    self.refreshBadge()
+                }
+            }
+        }
+        if request { permission.check(completion: report) }
+        else { report(.notDetermined) }
+    }
 
     func receive(_ banner: Banner) {
         let attempt = banner.attempt.uuidString.lowercased()

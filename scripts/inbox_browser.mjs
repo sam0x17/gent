@@ -335,6 +335,40 @@ async function reloadDesktop(page) {
   await page.evaluate(() => document.fonts.load("500 12px Inter").then(() => document.fonts.ready));
 }
 
+async function macNotifications(page) {
+  const card = page.locator("section.card").filter({has:page.getByText("macOS notifications",{exact:true})});
+  assert.equal(await card.isVisible(),false);
+  await page.evaluate(() => {
+    window.permissionActions = [];
+    window.permissionState = {authorization:"not_determined"};
+    window.gent.notificationAccess = async action => {
+      window.permissionActions.push(action);
+      if (action === "open") return;
+      if (action === "request") window.permissionState = {authorization:"authorized",alerts:true,badges:false};
+      dispatchEvent(new CustomEvent("gent-message", {
+        detail:{page:"notification_access",...window.permissionState},
+      }));
+    };
+    window.gentMacNotifications.load();
+  });
+  const request = card.getByRole("button",{name:"Request permission"});
+  await request.click();
+  await card.getByText(/Banners on.*Dock badge off/).waitFor();
+  await card.getByText(/Badge application icon/).waitFor();
+  await card.getByText("Open Notification Settings…").click();
+  await page.evaluate(() => {
+    window.permissionState.badges = true;
+    dispatchEvent(new Event("focus"));
+  });
+  await card.getByText(/Banners on.*Dock badge on/).waitFor();
+  await page.evaluate(() => { window.permissionState.authorization="denied"; });
+  await card.getByText("Check again").click();
+  assert.equal(await request.isVisible(),false);
+  await card.getByText(/Allow Notifications and Badge application icon/).waitFor();
+  assert.deepEqual(await page.evaluate(() => window.permissionActions),["check","request","open","check","check"]);
+  console.log("macOS permission request, existing alerts, badge settings, denial and focus refresh passed");
+}
+
 async function startup(page) {
   await page.locator("#tab-settings").click();
   const boot = page.locator("#pref-boot"), login = page.locator("#pref-login");
@@ -1313,6 +1347,7 @@ async function desktop() {
   await messageFormatting(page, dragCopy);
   await ownerProfile(page);
   await startup(page);
+  await macNotifications(page);
   assert.deepEqual(errors, []);
   await page.close();
   console.log("Control Center filters, drafts, thread, dashboard, attachment, chat and theme passed");

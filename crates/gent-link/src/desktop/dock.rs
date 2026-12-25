@@ -49,8 +49,16 @@ pub(super) async fn watch(home: &Path, input: &Mutex<impl AsyncWrite + Unpin>) -
     timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut last = None;
     let mut shown = None;
+    let mut refresh = time::Instant::now() + Duration::from_secs(30);
     loop {
         timer.tick().await;
+        // Notification permissions can change while hidden. Reassert the
+        // current count after wake and account for time-based expirations.
+        if time::Instant::now() >= refresh {
+            last = None;
+            shown = None;
+            refresh = time::Instant::now() + Duration::from_secs(30);
+        }
         let count = match sample(home, &mut last).await {
             Ok(None) => continue,
             Ok(Some(count)) => count,

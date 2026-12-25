@@ -269,6 +269,14 @@ pub(crate) fn gent_bridge(
         }
         #[cfg(target_os = "macos")]
         "hour_cycle" => Ok(crate::macos::hour_cycle().map(str::to_owned)),
+        #[cfg(target_os = "macos")]
+        "notification_access" if window.label() == MAIN => {
+            crate::macos::notification_access(
+                &window,
+                value.as_str().ok_or("Expected a notification action")?,
+            )?;
+            Ok(None)
+        }
         #[cfg(target_os = "linux")]
         "hour_cycle" => Ok(hour_cycle().map(str::to_owned)),
         // Use the responder chain of the focused webview. The shell can
