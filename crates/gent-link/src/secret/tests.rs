@@ -5,6 +5,44 @@ use std::{
     path::Path,
 };
 
+#[cfg(target_os = "linux")]
+#[test]
+fn prompt_survives_executable_replacement() -> Result<()> {
+    use std::process::{Command, Stdio};
+
+    const CHILD: &str = "GENT_TEST_PROMPT_REPLACEMENT";
+    const NAME: &str = "secret::tests::prompt_survives_executable_replacement";
+    if std::env::var_os(CHILD).is_some() {
+        std::io::stdin().read_exact(&mut [0])?;
+        // Resolve the path in a separate process, just like a multiplexer.
+        let helper = prompt_executable().expect("running helper");
+        let result = Command::new(helper)
+            .args(["--list", "--exact", NAME])
+            .output()?;
+        assert!(result.status.success());
+        assert!(String::from_utf8(result.stdout)?.contains(NAME));
+        return Ok(());
+    }
+
+    let dir = tempfile::tempdir()?;
+    let installed = dir.path().join("gent");
+    let exe = std::env::current_exe()?;
+    if fs::hard_link(&exe, &installed).is_err() {
+        fs::copy(exe, &installed)?;
+    }
+    let mut connector = Command::new(&installed)
+        .args(["--exact", NAME])
+        .env(CHILD, "1")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let next = dir.path().join("next");
+    fs::write(&next, b"replacement")?;
+    fs::rename(next, installed)?;
+    connector.stdin.take().unwrap().write_all(b"1")?;
+    assert!(connector.wait()?.success());
+    Ok(())
+}
+
 fn keygen(identity: &Path) -> Result<String> {
     let result = execute(Command::Keygen {
         identity: identity.into(),

@@ -8,6 +8,22 @@ mod terminal;
 mod tests;
 mod tmux;
 
+// A connector can outlive several atomic upgrades. On Linux current_exe()
+// can then end in " (deleted)". Let the multiplexer execute this exact
+// running image, without resolving a stale filename or searching its PATH.
+// Use our PID because /proc/self would refer to the multiplexer child.
+fn prompt_executable() -> Result<PathBuf, PromptFallback> {
+    #[cfg(target_os = "linux")]
+    let exe = PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+    #[cfg(not(target_os = "linux"))]
+    let exe = std::env::current_exe().map_err(|_| PromptFallback::LaunchFailed)?;
+    if exe.is_file() {
+        Ok(exe)
+    } else {
+        Err(PromptFallback::LaunchFailed)
+    }
+}
+
 // Only these public categories may cross MCP. Never return process, session,
 // display, command output or page data from terminal discovery.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]

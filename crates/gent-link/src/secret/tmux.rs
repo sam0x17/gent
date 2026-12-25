@@ -165,7 +165,7 @@ async fn target(host: Host, id: &str, parent: Option<&str>) -> Result<Target, Fa
 }
 
 async fn start(home: &Path, host: Host, id: &str) -> Result<(), Fallback> {
-    let exe = std::env::current_exe().map_err(|_| Fallback::LaunchFailed)?;
+    let exe = super::prompt_executable()?;
     if !exe.is_absolute()
         || !home.is_absolute()
         || [home, &exe].iter().any(|p| {

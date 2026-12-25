@@ -390,7 +390,7 @@ async fn target(host: Host, id: &str) -> Result<Target, Fallback> {
 }
 
 async fn start(home: &Path, host: Host, id: &str) -> Result<(), Fallback> {
-    let exe = std::env::current_exe().map_err(|_| Fallback::LaunchFailed)?;
+    let exe = super::prompt_executable()?;
     if !safe_path(home) || !safe_path(&exe) {
         return Err(Fallback::LaunchFailed);
     }
