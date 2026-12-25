@@ -19,7 +19,8 @@ def exercise_private_entry(process, cli, home, env):
         click(process, pyatspi.ROLE_PUSH_BUTTON, "Enter privately", exact=True, scroll=True)
         field = wait_for(process, lambda: find(pyatspi.ROLE_PASSWORD_TEXT, "Private value"), "masked entry")
         assert field.queryComponent().grabFocus()
-        assert field.queryText().characterCount == 0
+        # WebKit can expose the placeholder through AT-SPI on an empty field.
+        assert field.queryText().getText(0, -1) in ("", "Private value")
         return field
 
     def card():
