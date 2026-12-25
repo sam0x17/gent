@@ -1,3 +1,4 @@
+import { messageFormatting } from "./message_format_browser.mjs";
 // Optional end-to-end tests run by smoke_inbox.py --browser. Install
 // playwright-core outside the repository and set NODE_PATH and CHROME.
 import { createRequire } from "node:module";
@@ -1294,6 +1295,7 @@ async function desktop() {
   await roomMessages(page);
   await directMessages(page);
   await delayedActions(page);
+  await messageFormatting(page, dragCopy);
   await startup(page);
   assert.deepEqual(errors, []);
   await page.close();

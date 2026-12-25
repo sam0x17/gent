@@ -66,7 +66,9 @@ window.gentInbox = (() => {
     node.tabIndex = 0;
     if (role) node.setAttribute("role", role);
     node.onclick = async (event) => {
-      if (event.target !== node || (event.detail && !getSelection()?.isCollapsed)) return;
+      if (event.detail && !getSelection()?.isCollapsed) return;
+      if (event.target !== node && (!node.matches(".rich-text") ||
+          event.target.closest("button,[role=link],pre,.md-spoiler"))) return;
       try {
         await run();
       } catch (e) {

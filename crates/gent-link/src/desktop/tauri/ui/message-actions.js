@@ -35,27 +35,27 @@ window.gentMessageSelection = (container) => {
 
 // Only the trusted presenter handles clipboard writes. Copy the original
 // Markdown, never an article's rendered tags, delivery metadata or controls.
-window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
-  async function copy(text) {
-    // WebKit permits synchronous Copy during a user gesture even when the
-    // async clipboard API is unavailable on the local application scheme.
-    let copied = false;
-    const write = (event) => {
-      if (!event.clipboardData) return;
-      event.clipboardData.setData("text/plain", text);
-      event.preventDefault();
-      copied = true;
-    };
-    document.addEventListener("copy", write);
-    try {
-      if (document.execCommand("copy") && copied) return;
-    } finally {
-      document.removeEventListener("copy", write);
-    }
-    if (!navigator.clipboard?.writeText) throw Error("Copy unavailable. Select the message text to copy it.");
-    await navigator.clipboard.writeText(text);
+window.gentCopyText = async (text) => {
+  // WebKit permits synchronous Copy during a user gesture even when the
+  // async clipboard API is unavailable on the local application scheme.
+  let copied = false;
+  const write = (event) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+    copied = true;
+  };
+  document.addEventListener("copy", write);
+  try {
+    if (document.execCommand("copy") && copied) return;
+  } finally {
+    document.removeEventListener("copy", write);
   }
+  if (!navigator.clipboard?.writeText) throw Error("Copy unavailable. Select the message text to copy it.");
+  await navigator.clipboard.writeText(text);
+};
 
+window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
   function deletion(copies) {
     const m = copies[0], multiple = copies.length > 1;
     const inbox = scope();
@@ -93,9 +93,9 @@ window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
         title: "Mark as read",
         run: () => mark(m).catch(api.fail),
       });
-      items.push({ title: "Copy as Markdown", run: () => copy(m.text).catch(api.fail) });
+      items.push({ title: "Copy as Markdown", run: () => window.gentCopyText(m.text).catch(api.fail) });
       if (copies.length === 1)
-        items.push({ title: "Copy message ID", run: () => copy(m.id).catch(api.fail) });
+        items.push({ title: "Copy message ID", run: () => window.gentCopyText(m.id).catch(api.fail) });
       items.push(deletion(copies));
       return items;
     }, trigger);

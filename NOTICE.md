@@ -14,4 +14,6 @@ Keep upstream copyright notices, license texts and attribution with any third-pa
 
 Gent Desktop embeds the Inter font and Lucide icons. Their [license notices](crates/gent-link/src/desktop/tauri/ui/licenses.txt) ship with the presenter.
 
+Desktop also includes an offline Markdown and syntax highlighting bundle built with markdown-it, lowlight and highlight.js. The [third-party notices](crates/gent-link/src/desktop/tauri/ui/vendor/formatting-licenses.txt) ship with the presenter. The [build script](scripts/message-format/build.mjs) and its lockfile pin the bundle inputs.
+
 Cargo.lock identifies the versions used by the Rust workspace. Each dependency supplies its own license or license files in its source package. Binary distributors must include the notices and other materials required by the components in their build.

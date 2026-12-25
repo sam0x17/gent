@@ -30,7 +30,8 @@ window.gentActivity = (api) => {
       input.focus();
     },
   });
-  const rooms = window.gentRooms(api, { postTools, attachment, byTag, bindMessage });
+  const format = window.gentMessageFormat(api, byTag);
+  const rooms = window.gentRooms(api, { postTools, attachment, byTag, bindMessage, format });
   const room = () => rooms.describe(settings, query, agents, center().chat());
   const search = byId("activity-search");
   const input = el("textarea"),
@@ -387,8 +388,9 @@ window.gentActivity = (api) => {
     node.append(choices);
   }
   function attachment(file) {
-    const line = el("div", file.name + " · " + file.byte_length.toLocaleString() + " bytes", "attachment");
-    line.prepend(icon("paperclip", 15));
+    const line = el("div", null, "attachment file-chip");
+    line.append(icon("paperclip", 15), el("strong", file.name),
+      el("span", file.byte_length.toLocaleString() + " bytes"));
     line.title = "Delivery confirms the message only. File download is unconfirmed.";
     return line;
   }
@@ -466,10 +468,10 @@ window.gentActivity = (api) => {
       quote.prepend(icon("corner-up-left", 14));
       content.append(quote);
     }
-    const body = api.tags.text(m.text, byTag);
+    const body = format(m);
     // A message containing links must not hide those links under a button role.
-    const text = api.selectable(el("div", null, "post-text"), () => select(m),
-      body.childElementCount ? null : "button");
+    const text = api.selectable(el("div", null, "post-text rich-text"), () => select(m),
+      body.querySelector("[role],button,pre,table,ul,ol,blockquote,h1,h2,h3,h4,h5,h6") ? null : "button");
     text.dataset.messageText = m.id;
     text.append(body);
     content.append(heading, text);
@@ -598,18 +600,13 @@ window.gentActivity = (api) => {
     input.setAttribute("aria-label", label);
     input.value = d.text;
     input.oninput = update;
-    input.onkeydown = (e) => {
-      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-        e.preventDefault();
-        if (!send.disabled && !e.repeat) send.click();
-      }
-    };
     const files = el("input");
     files.type = "file";
     files.multiple = true;
     files.hidden = true;
-    files.onchange = () => {
-      for (const file of files.files) {
+    window.gentMessageCompose(box, input, files, (added) => {
+      if (!box.isConnected || !added.length) return;
+      for (const file of added) {
         if (file.size > 32 * 1024 * 1024 || d.extra.length >= 4) {
           fail(Error("Choose up to four files, at most 32 MiB each."));
           break;
@@ -617,8 +614,11 @@ window.gentActivity = (api) => {
         d.extra.push({ file, upload: api.uuid() });
       }
       if (r && d.extra.length) d.destination ??= destination;
-      if ((current() || room())?.id === draftId) composeReply();
-    };
+      if ((current() || room())?.id === draftId) {
+        composeReply();
+        input.focus({ preventScroll:true });
+      }
+    }, send);
     const emojis = el("div", null, "emoji");
     emojis.hidden = true;
     for (const char of ["👍", "👎", "✅", "🎉", "👋", "😄", "❤️", "👀", "🚀", "🙏"]) {
@@ -651,7 +651,9 @@ window.gentActivity = (api) => {
       box.append(review);
     }
     for (const item of d.extra) {
-      const row = el("div", item.file.name, "attachment");
+      const row = el("div", null, "attachment file-chip");
+      row.append(icon("paperclip", 15), el("strong", item.file.name),
+        el("span", item.file.size.toLocaleString() + " bytes"));
       row.append(
         tool("x", "Remove " + item.file.name, () => {
           d.extra.splice(d.extra.indexOf(item), 1);
@@ -828,12 +830,12 @@ window.gentActivity = (api) => {
     card.dataset.id = m.id;
     const open = button("", action, "open-message");
     open.append(heading);
-    const text = el("p");
+    const text = el("div", null, "rich-text");
     text.dataset.messageText = style + ":" + m.id;
-    text.append(api.tags.text(m.text, byTag));
+    text.append(format(m));
     card.append(open, text);
     card.onclick = (event) => {
-      if (event.target.closest("button,.ib-inline") || !getSelection()?.isCollapsed) return;
+      if (event.target.closest("button,[role=link],pre,.md-spoiler") || !getSelection()?.isCollapsed) return;
       open.click();
     };
     bindMessage(card, [m], () => [

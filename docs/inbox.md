@@ -20,6 +20,36 @@ chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
 
+## Format a Desktop message
+
+Use Markdown in rooms, replies and threads. Desktop shows headings, lists,
+quotes, tables, **bold**, *italics*, `__underline__`, `~~strikethrough~~`
+and inline code. Click `||spoiler text||` to reveal it. Spoilers only hide
+text on screen. The original text can appear in copies and notifications.
+Use Gent Secrets for private input.
+
+Select text in the composer and press **⌘** on macOS or **Ctrl** on Linux
+with **B**, **I**, **U** or **E** for bold, italic, underline or code.
+Add **Shift+X** for strikethrough or **Shift+S** for a spoiler.
+The code shortcut wraps multiple selected lines in a fenced block.
+Add a language after the opening backticks for syntax highlighting.
+
+````text
+```rust
+fn main() {
+    println!("Hello");
+}
+```
+````
+
+Choose **Copy** on a block to copy the code without its fences. Unknown
+languages and long blocks stay plain. URLs and tags inside code stay literal.
+
+Click a web address to open it in your browser or right-click to copy it.
+Desktop shows the destination before opening a labeled Markdown link.
+It displays external images as links and never fetches previews while
+reading a message. Private entry cards keep their original plain text.
+
 ## Message actions
 
 To copy just part of a message, drag over the text and press **⌘C** on
@@ -97,7 +127,9 @@ Sending a new message leaves pending questions open.
 
 Check the destination above the composer before sending. Press **Enter**
 to send or **Shift+Enter** for a new line. **+** adds files to a new message or
-reply, even if the chat didn't request a file. To fill a form, use its own
+reply, even if the chat didn't request a file. You can also drop files on
+the composer or paste a screenshot. Review up to four files of at most
+32 MiB each before pressing **Send**. To fill a form, use its own
 file fields and **Send answers**. Drafts and pending file selections stay
 with their target message while switching views in this window. Quitting
 Desktop discards unsent drafts and work still waiting in the window.

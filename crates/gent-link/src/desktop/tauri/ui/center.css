@@ -92,8 +92,8 @@ body[data-page=inbox] #dock {width:clamp(296px,23.5vw,362px)}
 .recent svg[role=img] {width:29%;margin-left:auto}
 .thread-item,.quick-row {padding:12px 10px;margin-top:4px}
 .quick-row:has(.attention):first-of-type,.thread-item[aria-current=true] {background:var(--rail);border:var(--line);border-radius:13px}
-.quick-row p,.thread-item p {font-weight:430;line-height:1.6;margin:6px 0;white-space:pre-wrap}
-.quick-row p {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.quick-row .rich-text,.thread-item .rich-text {font-weight:430;line-height:1.6;margin:6px 0;white-space:pre-wrap}
+.quick-row .rich-text {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
 .thread-item time {margin-left:8px;font-size:11px}
 .desktop .dashboard-page {display:flex;flex-direction:column}
 .compact-board button {display:flex;justify-content:center;align-items:center;gap:7px;background:var(--bg);font-size:13px}

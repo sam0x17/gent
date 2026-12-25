@@ -150,6 +150,21 @@ pub(crate) fn trusted(url: &Url, file: &str) -> bool {
         && url.query().is_none()
 }
 
+// Only the focused main presenter can send a message link to the OS.
+// Static About links retain their separate allowlist. Do not interpret
+// file paths, custom app schemes or credentials as message destinations.
+fn message_link(raw: &str) -> Option<Url> {
+    if raw.len() > 8192
+        || !raw.starts_with("https://") && !raw.starts_with("http://")
+        || raw.contains(['\\', '\n', '\r', '\t'])
+    {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    (url.has_host() && url.username().is_empty() && url.password().is_none() && url.as_str() == raw)
+        .then_some(url)
+}
+
 fn public_link(url: &str) -> bool {
     if matches!(
         url,
@@ -373,11 +388,18 @@ pub(crate) fn gent_bridge(
                 .release(window.label(), value.as_str().ok_or("Invalid board URL")?);
             Ok(None)
         }
-        "open" if window.label() == MAIN => {
-            let url = value
-                .as_str()
-                .filter(|url| public_link(url))
-                .ok_or("Unsupported public link")?;
+        "open" | "open_message_link" if window.label() == MAIN => {
+            let url = value.as_str().ok_or("Unsupported link")?;
+            if action == "open_message_link" {
+                if !window.is_visible().unwrap_or(false)
+                    || !window.is_focused().unwrap_or(false)
+                    || message_link(url).is_none()
+                {
+                    return Err("Open a web link from the active Gent window");
+                }
+            } else if !public_link(url) {
+                return Err("Unsupported public link");
+            }
             let opener = if cfg!(target_os = "macos") {
                 "/usr/bin/open"
             } else {
@@ -456,6 +478,32 @@ mod tests {
             assert!(tray_request(routed).is_err());
         }
         assert!(tray_request(json!({"op":"popout_dashboard_grid"})).is_err());
+    }
+
+    #[test]
+    fn message_destinations_are_canonical_web_urls_without_credentials() {
+        for link in [
+            "https://example.org/report?a=1&b=two#part",
+            "http://sam-drone:8123/",
+        ] {
+            assert!(message_link(link).is_some());
+            assert!(!public_link(link));
+        }
+        for link in [
+            "file:///tmp/demo",
+            "tauri://localhost/",
+            "data:text/plain,test",
+            "javascript:alert(1)",
+            "//host/path",
+            "https://user:pass@host/",
+            "https://host/\n",
+            "https:///host/",
+            "http://host\\other/",
+            "-a",
+        ] {
+            assert!(message_link(link).is_none(), "{link}");
+        }
+        assert!(message_link(&format!("https://example.org/{}", "a".repeat(8192))).is_none());
     }
 
     #[test]

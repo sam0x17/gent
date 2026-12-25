@@ -25,6 +25,7 @@
     sealEntry: (recipient, input) => call("seal_entry", [recipient, input]),
     send: value => call('send', value),
     open: url => call('open', url),
+    openMessageLink: url => call('open_message_link', url),
     board: (html, interactive = false) => window.__TAURI_INTERNALS__.invoke('gent_board', {key, value: {html, interactive}}),
     releaseBoard: url => call('release_board', url)
   }) });

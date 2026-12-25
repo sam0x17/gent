@@ -266,6 +266,12 @@ def check_browser(base, home, sender, qa):
             qa.call("gent_reply", {
                 "message_id": request["id"], "request_id": qa.request_id(), "text": "Received",
             })
+        rich, = [m for m in qa.call("gent_inbox")[0] if m.get("relay")]
+        assert rich["text"].startswith("## Release check\n**Build finished**")
+        assert [f["name"] for f in rich["attachments"]] == ["report.txt", "capture.png"]
+        qa.call("gent_reply", {
+            "message_id": rich["id"], "request_id": qa.request_id(), "text": "Received",
+        })
         assert not any(m.get("relay") for m in qa.call("gent_inbox")[0])
         print("Native gent_reply appeared once in the unenrolled chat’s tag")
     finally:
