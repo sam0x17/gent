@@ -48,8 +48,21 @@ loads the next page. A red dot marks an unread message. Selecting a message
 in the focused window marks it read. The default reply target alone does
 not mark anything read.
 
-Check the sender and quote above the composer before sending. Press **Enter**
-to send or **Shift+Enter** for a new line. **+** adds files to an ordinary
+Open a chat tag such as `#builder` to send that chat a new Gent message, even
+in an empty room. In a shared tag such as `#builds`, a new message goes to
+**every connected chat assigned to the tag**. Expand the recipient list above
+the text box to check the names. Adding a tag to one post does not subscribe
+that chat. If membership changes while you type, review the new list before
+sending. **All messages**, `#general`, **Unread** and **Needs input** remain
+reply-only views.
+
+Choose **Reply** or **Answer** on a message to reach only its chat. In a
+shared send, expand **Recipients and replies** to check each delivery or
+reply to a particular chat. Cancelling a reply restores your room draft.
+Sending a new message leaves pending questions open.
+
+Check the destination above the composer before sending. Press **Enter**
+to send or **Shift+Enter** for a new line. **+** adds files to a new message or
 reply, even if the chat didn't request a file. To fill a form, use its own
 file fields and **Send answers**. Drafts and pending file selections stay
 with their target message while switching views in this window. Quitting

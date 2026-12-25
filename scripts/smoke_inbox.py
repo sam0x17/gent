@@ -192,7 +192,7 @@ def run(binary, browser=None):
                     ],
                 )
                 post(a, "Run tests?", question)
-                browser(base, home, a)
+                browser(base, home, a, b)
             print("Gent Inbox CLI and MCP proof passed")
         finally:
             for c in clients:
@@ -201,7 +201,7 @@ def run(binary, browser=None):
             daemon.wait(timeout=15)
 
 
-def check_browser(base, home, sender):
+def check_browser(base, home, sender, qa):
     """Optional extended proof with playwright-core on NODE_PATH and CHROME set."""
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -228,6 +228,14 @@ def check_browser(base, home, sender):
         items = sender.call("gent_inbox")[0]
         assert sum(m["text"].endswith("\nNo") for m in items) == 1
         assert any(len(m.get("attachments", [])) == 2 for m in items)
+        second = qa.call("gent_inbox")[0]
+        for inbox in (items, second):
+            broadcast, = [m for m in inbox if m["text"].endswith("Room check")]
+            assert broadcast["attachments"][0]["name"] == "room.txt"
+        assert sum(m["text"].endswith("Private QA check") for m in second) == 1
+        assert not any("Private QA check" in m["text"] for m in items)
+        assert sum(m["text"].endswith("Only for Builder") for m in items) == 1
+        assert not any("Only for Builder" in m["text"] for m in second)
     finally:
         server.terminate()
         server.wait(timeout=5)

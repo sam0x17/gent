@@ -174,6 +174,18 @@ pub enum Action {
         name: String,
         media_type: String,
     },
+    /// Start one independent Gent exchange per member of the reviewed room.
+    /// Replies always use Reply with a single parent message.
+    Send {
+        request_id: String,
+        tag: String,
+        expected: String,
+        recipients: Vec<String>,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        attachments: Vec<String>,
+    },
     Reply {
         request_id: String,
         message_id: String,

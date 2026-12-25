@@ -4,6 +4,26 @@ impl StoreSession<'_> {
     pub(super) fn inbox_sender(&mut self) -> Result<Agent> {
         self.service_agent("human_inbox_credential", "Gent Inbox", "gent-inbox")
     }
+    pub(super) fn attachment_text(
+        &self,
+        sender: &Agent,
+        text: String,
+        attachments: &[String],
+    ) -> Result<String> {
+        ensure!(attachments.len() <= 4, "attach at most four files");
+        let mut names = Vec::new();
+        for id in attachments {
+            let grant = self.accessible_file(sender, id)?;
+            names.push(grant.descriptor().name.clone());
+        }
+        if text.trim().is_empty() {
+            ensure!(!names.is_empty(), "write a message or attach a file");
+            Ok(format!("Attached {}", names.join(", ")))
+        } else {
+            Ok(text)
+        }
+    }
+
     pub(super) fn human_reply(&mut self, action: Action) -> Result<Value> {
         let fingerprint = hash(&serde_json::to_string(&action)?);
         let Action::Reply {
@@ -42,19 +62,10 @@ impl StoreSession<'_> {
             forms::render(self, &sender, &parent.fields, &text, &answers, &files)?
         } else {
             ensure!(
-                answers.is_empty() && files.is_empty() && attachments.len() <= 4,
+                answers.is_empty() && files.is_empty(),
                 "attach files to a free-text reply or complete the form separately"
             );
-            let mut names = Vec::new();
-            for id in &attachments {
-                let grant = self.accessible_file(&sender, id)?;
-                names.push(grant.descriptor().name.clone());
-            }
-            let body = if text.trim().is_empty() {
-                format!("Attached {}", names.join(", "))
-            } else {
-                text
-            };
+            let body = self.attachment_text(&sender, text, &attachments)?;
             (body, attachments)
         };
         let target = self.get_agent(&parent.chat)?;

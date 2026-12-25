@@ -276,7 +276,7 @@ window.gentInbox = (() => {
         return r.id;
       }
     }
-    throw Error(f.name + " was not imported. Retry this reply.");
+    throw Error(f.name + " was not imported. Retry this message.");
   }
   function draftFor(id) {
     if (!drafts.has(id))
@@ -439,8 +439,10 @@ window.gentInbox = (() => {
           }
         }
       }
-      const request = { message_id: m.id, answers, files, text: mode === "choice" ? "" : d.text };
-      if (mode === "text" && d.extra?.length) {
+      const request = mode === "room"
+        ? { ...m.route, text: d.text }
+        : { message_id: m.id, answers, files, text: mode === "choice" ? "" : d.text };
+      if ((mode === "text" || mode === "room") && d.extra?.length) {
         request.attachments = [];
         for (const item of d.extra) request.attachments.push(await upload(item));
       }
@@ -449,7 +451,7 @@ window.gentInbox = (() => {
         d.signature = signature;
         d.id = uuid();
       }
-      await call("reply", { ...request, request_id: d.id });
+      await call(mode === "room" ? "send" : "reply", { ...request, request_id: d.id });
       if (mode !== "choice" || !(d.text || d.extra?.length)) drafts.delete(m.id);
       desktop?.sent(m);
       if (banner?.dataset.messageId === m.id) dismiss();

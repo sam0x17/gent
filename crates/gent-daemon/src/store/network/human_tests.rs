@@ -1035,3 +1035,150 @@ async fn human_v18_upgrade_replays_deletion_without_losing_an_adjacent_post() ->
     assert_eq!(list(&mut p, 1)?.as_array().unwrap().len(), 1);
     Ok(())
 }
+
+#[tokio::test]
+async fn room_sends_are_atomic_bound_to_membership_and_reply_per_chat() -> Result<()> {
+    let mut p = cluster().await?;
+    owner(
+        &mut p,
+        0,
+        Action::Tag {
+            name: "alerts".into(),
+            settings: Tag::default(),
+        },
+    )?;
+    for i in 0..2 {
+        enroll(&mut p, i, &["alerts", "general"])?;
+    }
+    p.pump();
+    let settings = owner(&mut p, 0, Action::Settings)?;
+    let mut both = p.agents.to_vec();
+    both.sort();
+    let compose = |tag: &str, recipients: Vec<String>| Action::Send {
+        request_id: Uuid::now_v7().to_string(),
+        tag: tag.into(),
+        expected: settings["tag_versions"][tag].as_str().unwrap_or("").into(),
+        text: "Status please".into(),
+        attachments: vec![],
+        recipients,
+    };
+    for name in ["general", "all-messages", "unknown"] {
+        assert!(owner(&mut p, 0, compose(name, both.clone())).is_err());
+    }
+    let one = vec![p.agents[1].clone()];
+    let direct = settings["chats"][&one[0]]["chat_tag"]["name"]
+        .as_str()
+        .unwrap();
+    assert!(owner(&mut p, 0, compose(direct, both.clone())).is_err());
+    assert!(owner(&mut p, 0, compose("alerts", one.clone())).is_err());
+    assert!(list(&mut p, 0)?.as_array().unwrap().is_empty());
+    let first = owner(&mut p, 0, compose(direct, one.clone()))?;
+    p.pump();
+    assert!(p.agent(0, AgentOp::Inbox)?.as_array().unwrap().is_empty());
+    let direct_id = first["messages"][&one[0]].as_str().unwrap();
+    assert_eq!(p.agent(1, AgentOp::Inbox)?[0]["id"], direct_id);
+    p.agent(
+        1,
+        AgentOp::Ack {
+            message_id: direct_id.into(),
+        },
+    )?;
+    let question = p.agent(1, post(true))?;
+    p.pump();
+    let batch = compose("alerts", both.clone());
+    let mut stale = batch.clone();
+    if let Action::Send { expected, .. } = &mut stale {
+        expected.push('0');
+    }
+    assert!(owner(&mut p, 0, stale).is_err());
+    // Fail after the first Gent message and its Inbox item were admitted.
+    // Neither may escape the outer transaction, even on exact retry.
+    let before = list(&mut p, 0)?;
+    let count = |p: &Pair| {
+        p.stores[0]
+            .db
+            .query_row("SELECT count(*) FROM messages", [], |r| r.get::<_, i64>(0))
+    };
+    let messages = count(&p)?;
+    p.stores[0].db.execute_batch(
+        "CREATE TEMP TRIGGER fail_second BEFORE INSERT ON messages
+         WHEN EXISTS (SELECT 1 FROM human_items WHERE json_extract(doc,'$.text')='Status please'
+                      AND json_array_length(doc,'$.tags')=1 AND json_extract(doc,'$.tags[0]')='alerts')
+         BEGIN SELECT RAISE(ABORT,'second delivery failed'); END;"
+    )?;
+    let failed = owner(&mut p, 0, batch.clone()).unwrap_err();
+    assert!(format!("{failed:#}").contains("second delivery failed"));
+    p.stores[0].db.execute_batch("DROP TRIGGER fail_second")?;
+    assert_eq!(count(&p)?, messages);
+    assert_eq!(list(&mut p, 0)?, before);
+    let receipt = owner(&mut p, 0, batch.clone())?;
+    assert_eq!(receipt["duplicate"], false);
+    assert_ne!(receipt["messages"][&both[0]], receipt["messages"][&both[1]]);
+    p.pump();
+    for i in 0..2 {
+        let inbox = p.agent(i, AgentOp::Inbox)?;
+        assert_eq!(inbox.as_array().unwrap().len(), 1);
+        let mid = receipt["messages"][&p.agents[i]].as_str().unwrap();
+        assert_eq!(inbox[0]["id"], mid);
+        assert!(
+            inbox[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Status please")
+        );
+        p.agent(
+            i,
+            AgentOp::Ack {
+                message_id: mid.into(),
+            },
+        )?;
+    }
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 1);
+    let mid = receipt["messages"][&one[0]].as_str().unwrap();
+    p.agent(
+        1,
+        AgentOp::Reply {
+            message_id: mid.into(),
+            request_id: Uuid::now_v7().to_string(),
+            text: "Ready".into(),
+            files: vec![],
+            file_ids: vec![],
+        },
+    )?;
+    p.pump();
+    let rows = list(&mut p, 0)?;
+    assert_eq!(rows[0]["thread"], mid);
+    assert_eq!(rows[0]["chat"], one[0]);
+    assert_eq!(rows[0]["text"], "Ready");
+    owner(
+        &mut p,
+        0,
+        Action::Reply {
+            request_id: Uuid::now_v7().to_string(),
+            message_id: question["message_id"].as_str().unwrap().into(),
+            text: "Just you".into(),
+            answers: Default::default(),
+            files: Default::default(),
+            attachments: vec![],
+        },
+    )?;
+    p.pump();
+    assert_eq!(p.agent(0, AgentOp::Inbox)?, json!([]));
+    assert_eq!(p.agent(1, AgentOp::Inbox)?.as_array().unwrap().len(), 1);
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
+    enroll(&mut p, 0, &["general"])?;
+    p.pump();
+    assert!(owner(&mut p, 0, compose("alerts", both)).is_err());
+    p.reopen(0);
+    for i in 0..2 {
+        let retry = owner(&mut p, i, batch.clone())?;
+        assert_eq!(retry["duplicate"], true);
+        assert_eq!(retry["messages"], receipt["messages"]);
+    }
+    let mut changed = batch;
+    if let Action::Send { text, .. } = &mut changed {
+        text.push('!');
+    }
+    assert!(owner(&mut p, 0, changed).is_err());
+    Ok(())
+}

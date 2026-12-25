@@ -623,6 +623,91 @@ async function deleteTags(page) {
   console.log("Chat and shared tag deletion, safe default, protected General, history and reconnect passed");
 }
 
+async function roomMessages(page) {
+  const side = (name) => page.locator("#side-list .side-option").filter({hasText:name});
+  const draft = page.locator(".compose-bar textarea");
+  const idle = () => page.locator('#refresh[aria-busy="false"]').waitFor();
+  const open = async name => {
+    await side(name).click();
+    await idle();
+  };
+  await page.setViewportSize({width:1280, height:820});
+  await page.emulateMedia({colorScheme:"dark"});
+  await page.evaluate(async () => {
+    const save = async (kind, data) => {
+      const result = await window.fixtureInbox({action:{kind,...data}});
+      if (result.error) throw Error(result.error);
+    };
+    const {result:chats} = await window.fixtureInbox("directory");
+    window.assign = (name) => save("chat", {
+      chat: chats.find(c => c.name === name).id,
+      enrollment:{chat_tag:{name:name.toLowerCase(),color:"blue"},tags:["builds"]},
+    });
+    await save("tag",{name:"builds",settings:{}});
+    await window.assign("Builder");
+    await window.gentInbox.desktop.home();
+  });
+  await idle();
+  await open("general");
+  assert.equal(await page.locator(".room-caption").count(),0);
+  await open("all-messages");
+  assert.equal(await page.locator(".room-caption").count(),0);
+  await open("builds");
+  assert.equal(await draft.getAttribute("placeholder"), "Message #builds · 1 chat…");
+  await draft.fill("Room check");
+  await page.evaluate(async () => {
+    await window.assign("QA");
+    await window.gentInbox.load();
+  });
+  assert.equal(await draft.inputValue(), "Room check");
+  assert.equal(await page.locator(".send").isDisabled(), true);
+  await page.getByRole("button",{name:"Use these recipients"}).click();
+  const caption = page.locator(".room-caption summary");
+  assert.match(await caption.innerText(), /2 chats/);
+  for (const tag of ["#builder","#qa"]) assert.ok((await caption.textContent()).includes(tag));
+  await open("qa");
+  assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
+  assert.equal(await draft.inputValue(), "");
+  await draft.fill("Private QA check");
+  await draft.press("Enter");
+  await page.locator(".post-text").filter({hasText:"Private QA check"}).waitFor();
+  await idle();
+  await page.waitForFunction(() => document.activeElement === document.querySelector(".compose-bar textarea"));
+  await open("builds");
+  assert.equal(await draft.inputValue(), "Room check");
+  assert.equal(await draft.getAttribute("placeholder"), "Message #builds · 2 chats…");
+  await page.locator(".compose-bar input[type=file]").setInputFiles({
+    name:"room.txt",mimeType:"text/plain",buffer:Buffer.from("synthetic"),
+  });
+  await page.locator(".send").click();
+  const sent = page.locator(".feed .post").filter({hasText:"Room check"});
+  await sent.first().waitFor();
+  await idle();
+  assert.equal(await sent.count(),1);
+  assert.equal(await sent.locator(".attachment").count(),1);
+  assert.equal(await draft.inputValue(),"");
+  await sent.locator("summary").click();
+  assert.equal(await sent.locator(".delivery").count(),2);
+  const builder = sent.locator(".delivery").filter({hasText:"#builder"});
+  await builder.getByRole("button",{name:"Reply",exact:true}).click();
+  assert.equal(await draft.getAttribute("placeholder"),"Reply only to #builder…");
+  await draft.fill("Only for Builder");
+  await page.getByRole("button",{name:"Cancel reply"}).click();
+  assert.equal(await draft.getAttribute("placeholder"),"Message #builds · 2 chats…");
+  assert.equal(await draft.inputValue(),"");
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"room.png")});
+  await builder.getByRole("button",{name:"Reply",exact:true}).click();
+  assert.equal(await draft.inputValue(),"Only for Builder");
+  await draft.press("Enter");
+  await page.locator(".post-text").filter({hasText:"Only for Builder"}).waitFor();
+  await idle();
+  assert.equal(await draft.getAttribute("placeholder"),"Message #builds · 2 chats…");
+  await open("qa");
+  assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),0);
+  console.log("Direct chat, shared tag, destination changes, drafts, attachments and scoped replies passed");
+}
+
 async function desktop() {
   const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
   const base = "http://127.0.0.1:" + process.argv[2];
@@ -648,6 +733,7 @@ async function desktop() {
         });
         return reply.json();
       };
+      window.fixtureInbox = action;
       window.gent = {
         ready: async () => {
           emit({ show: true, visible: true, tab: "inbox" });
@@ -840,6 +926,7 @@ async function desktop() {
   assert.equal(await page.locator(".ib-settings").evaluate(grid => grid.scrollWidth <= grid.clientWidth), true);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await deleteTags(page);
+  await roomMessages(page);
   assert.deepEqual(errors, []);
   await page.close();
   console.log("Control Center filters, drafts, thread, dashboard, attachment, chat and theme passed");

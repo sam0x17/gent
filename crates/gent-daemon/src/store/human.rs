@@ -9,6 +9,7 @@ mod forms;
 mod placement;
 mod replication;
 mod replies;
+mod rooms;
 mod tags;
 mod views;
 
@@ -699,6 +700,7 @@ impl StoreSession<'_> {
                 let a = self.inbox_sender()?;
                 return self.file_import(&a, &request_id, &name, &media_type);
             }
+            action @ Action::Send { .. } => return self.human_send(action),
             action @ Action::Reply { .. } => return self.human_reply(action),
         };
         let tag = matches!(change, Doc::Chat { .. } | Doc::Tag { .. });

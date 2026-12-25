@@ -5,6 +5,8 @@ window.gentActivity = (api) => {
   const { icon, tool, avatar, badge } = window.gentIcons;
   const { root, call, button, fail, reload } = api;
   const center = () => window.gentCenter;
+  const rooms = window.gentRooms(api, { postTools, attachment, byTag });
+  const room = () => rooms.describe(settings, query, agents);
   const search = byId("activity-search");
   const input = el("textarea"),
     compose = el("div", null, "compose-area");
@@ -144,7 +146,22 @@ window.gentActivity = (api) => {
     conversation = m.thread;
   }
   function sent(m) {
-    if (root.hidden || selected !== m.id) return;
+    if (root.hidden) return;
+    if (m.route) {
+      if (room()?.id === m.id) {
+        renderedKey = undefined;
+        jump = true;
+      }
+      return;
+    }
+    if (selected !== m.id) return;
+    if (room() && !conversation) {
+      selected = "";
+      fromPanel = null;
+      jump = true;
+      editing = false;
+      return;
+    }
     // Keep subsequent replies in the thread the user was writing in,
     // even if another chat posted while the upload was running.
     selected = m.id;
@@ -274,11 +291,11 @@ window.gentActivity = (api) => {
   }
   function boardLinks() {
     if (!page) return;
-    const tools = feed.querySelectorAll(".post-tools");
-    page.messages.forEach((m, i) => {
-      const foot = tools[tools.length - i - 1];
-      if (foot) boardLink(foot, m);
-    });
+    const messages = new Map(page.messages.map((m) => [m.id, m]));
+    for (const foot of feed.querySelectorAll(".post-tools")) {
+      const m = messages.get(foot.closest("[data-id]").dataset.id);
+      if (m) boardLink(foot, m);
+    }
   }
   function chatHeading(chat) {
     chatHeader.hidden = !chat;
@@ -322,6 +339,7 @@ window.gentActivity = (api) => {
     const content = el("div", null, "post-content");
     const heading = el("div", null, "post-head");
     heading.append(el("strong", m.user ? "You" : m.name), api.when(m));
+    if (m.user && !m.reply_to) heading.append(el("small", m.chat_tag ? "to" : "to " + m.name));
     heading.append(...api.tags.badges(m, byTag));
     if (!m.read) heading.append(el("i", null, "red-dot"));
     if (api.status(m)) heading.append(el("small", api.status(m), m.needs_input ? "attention" : ""));
@@ -349,6 +367,11 @@ window.gentActivity = (api) => {
     content.append(heading, text);
     for (const f of m.attachments) content.append(attachment(f));
     choices(m, content);
+    content.append(postTools(m, counts, text));
+    row.append(avatar(m.chat, m.user), content);
+    return row;
+  }
+  function postTools(m, counts, target) {
     const foot = el("div", null, "post-tools");
     const replies = counts.get(m.thread) - 1;
     const discussion = button(
@@ -367,63 +390,80 @@ window.gentActivity = (api) => {
     edit.prepend(icon("tag", 13));
     const reply = button(needsForm(m) ? "Answer" : "Reply", () => select(m));
     foot.append(edit, reply);
-    window.gentMenu.bind(text, () => [
+    window.gentMenu.bind(target, () => [
       { title: reply.textContent, run: () => reply.click() },
       { title: "Open thread", run: () => discussion.click() },
       { title: "Edit message tags…", run: () => edit.click() },
     ]);
-    content.append(foot);
-    row.append(avatar(m.chat, m.user), content);
-    return row;
+    return foot;
   }
   function composeReply() {
     const m = current();
+    const r = m ? null : room();
     compose.replaceChildren();
-    if (!m) {
+    if (!m && !r) {
       if (page?.messages.length) compose.append(el("p", "Choose a message to reply.", "muted"));
       return;
     }
-    const d = api.draftFor(m.id);
+    if (r && (!r.names.length || !r.route.expected)) {
+      compose.append(el("p", "No active chats assigned to #" + r.route.tag + ". You can still reply to individual messages.", "muted"));
+      return;
+    }
+    const draftId = (m || r).id;
+    const d = api.draftFor(draftId);
     d.extra ??= [];
-    const caption = el("div", null, "reply-caption");
-    caption.append(
+    const destination = r && JSON.stringify(r.route);
+    const changed = r && d.destination && d.destination !== destination;
+    const target = m && (m.chat_tag ? "#" + m.chat_tag : m.name);
+    const caption = r ? rooms.audience(r) : el("div", null, "reply-caption");
+    if (m) caption.append(
       icon("reply", 15),
-      el("span", "Replying to"),
-      el("strong", m.name),
+      el("span", "Reply only to"),
+      el("strong", target),
       el("span", m.text.slice(0, 80), "reply-excerpt"),
       tool("x", "Cancel reply", () => {
         selected = "";
-        fromPanel = null;
+        fromPanel = conversation = thread = null;
         editing = false;
         redraw();
+        if (input.isConnected) input.focus();
       }),
     );
     const box = el("div", null, "compose-box");
-    if (editing) {
+    if (m && editing) {
       const tags = el("div", null, "reply-form");
       api.tagsFor(m, tags);
       compose.append(tags);
     }
-    if (needsForm(m)) {
+    if (m && needsForm(m)) {
       const form = el("div", null, "reply-form");
       api.composer(form, m, true);
       compose.append(form);
     }
     const bar = el("div", null, "compose-bar");
-    const send = button("", () => api.submit(m, "text"), "send");
+    const send = button("", async () => {
+      await api.submit(r || m, r ? "room" : "text");
+      // Keep typing in a room after sending. Never steal focus from another view.
+      if (r && room()?.id === r.id && !current() && !root.hidden &&
+          document.activeElement === document.body) input.focus({ preventScroll: true });
+    }, "send");
     send.append(icon("arrow-up", 19));
-    send.title = needsForm(m) ? "Send free-text reply without form answers" : "Send reply";
+    send.title = r ? "Send to " + r.to : needsForm(m)
+      ? "Reply only to " + target + " without form answers" : "Reply only to " + target;
     send.setAttribute("aria-label", send.title);
     function update() {
       d.text = input.value;
-      send.disabled = !d.text.trim() && !d.extra.length;
+      const empty = !d.text.trim() && !d.extra.length;
+      if (r && !changed) d.destination = empty ? null : destination;
+      send.disabled = !!changed || empty;
       input.style.height = "auto";
       input.style.height = Math.min(144, input.scrollHeight) + "px";
     }
     input.rows = 1;
     input.maxLength = 32768;
-    input.placeholder = needsForm(m) ? "Or reply in your own words…" : "Message " + m.name + "…";
-    input.setAttribute("aria-label", "Reply to " + m.name);
+    const label = r ? "Message " + r.to : "Reply only to " + target;
+    input.placeholder = label + "…";
+    input.setAttribute("aria-label", label);
     input.value = d.text;
     input.oninput = update;
     input.onkeydown = (e) => {
@@ -444,7 +484,8 @@ window.gentActivity = (api) => {
         }
         d.extra.push({ file, upload: api.uuid() });
       }
-      if (current()?.id === m.id) composeReply();
+      if (r && d.extra.length) d.destination ??= destination;
+      if ((current() || room())?.id === draftId) composeReply();
     };
     const emojis = el("div", null, "emoji");
     emojis.hidden = true;
@@ -468,6 +509,15 @@ window.gentActivity = (api) => {
       send,
     );
     box.append(caption);
+    if (changed) {
+      const review = el("div", "Recipients changed while you were writing.", "room-review");
+      review.append(button("Use these recipients", () => {
+        d.destination = destination;
+        composeReply();
+        input.focus();
+      }));
+      box.append(review);
+    }
     for (const item of d.extra) {
       const row = el("div", item.file.name, "attachment");
       row.append(
@@ -541,7 +591,7 @@ window.gentActivity = (api) => {
       selected = "";
     }
     if (selected == null && (!cached || pages.has(renderedKey)))
-      selected = (page.messages.find((m) => !m.user) || page.messages[0])?.id;
+      selected = room() ? "" : (page.messages.find((m) => !m.user) || page.messages[0])?.id;
     if (current()) fromPanel = current();
     const rows = document.createDocumentFragment();
     if (page.next)
@@ -561,7 +611,7 @@ window.gentActivity = (api) => {
       ids.set(m.id, m);
       counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
     }
-    for (const m of page.messages.slice().reverse()) rows.append(article(m, ids, counts));
+    rooms.append(rows, page, feed, counts, selected, m => article(m, ids, counts));
     if (!page.messages.length) {
       const blank = el("div", null, "feed-empty");
       blank.append(
@@ -578,7 +628,9 @@ window.gentActivity = (api) => {
           "p",
           query.search
             ? "Try a different search."
-            : "Tag a chat in Inbox settings to receive its questions and updates.",
+            : room()?.names.length
+              ? "Start a conversation with " + room().to + "."
+              : "Tag a chat in Inbox settings to receive its questions and updates.",
         ),
         button("Inbox settings", () => api.configure(query.chat)),
       );
@@ -655,7 +707,8 @@ window.gentActivity = (api) => {
       if (m && !page.messages.some((a) => a.id === m.id)) choices(m, dock);
       return;
     }
-    const linked = m && center().board(m.chat);
+    const publisher = m?.chat || query.chat;
+    const linked = publisher && center().board(publisher);
     if (linked) {
       const head = el("div", null, "card-line");
       const refresh = tool("refresh-cw", "Request linked dashboard update", () => {
@@ -699,6 +752,8 @@ window.gentActivity = (api) => {
   }
   function reveal() {
     const post = feed.querySelector('[data-active="true"]');
+    const details = post?.closest(".deliveries");
+    if (details) details.open = true;
     post?.scrollIntoView({ block: "nearest" });
     const threadItem = byId("dock").querySelector('.thread-item[aria-current="true"]');
     threadItem?.scrollIntoView({ block: "nearest" });
