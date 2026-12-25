@@ -183,6 +183,16 @@ pub enum Action {
         name: String,
         media_type: String,
     },
+    /// Address one registered chat by ID, independent of Inbox enrollment.
+    Direct {
+        request_id: String,
+        inbox: String,
+        chat: String,
+        #[serde(default)]
+        text: String,
+        #[serde(default)]
+        attachments: Vec<String>,
+    },
     /// Start one independent Gent exchange per member of the reviewed room.
     /// Replies always use Reply with a single parent message.
     Send {

@@ -43,7 +43,8 @@ paired phone, open the tag in **Inbox settings** to find the same action.
 - **Delete chat tag…** under **Chat tags** disconnects that chat, clears
   its Inbox settings and frees the name. Its Gent registration, threads
   and outstanding questions stay intact. **Catch all questions** still
-  applies when enabled. Reconnecting the chat gives its history a tag again.
+  applies when enabled. Reconnecting the chat or sending a new direct message from **Chats**
+  gives its history a tag again.
 - **Delete tag…** removes a shared tag from messages and automatic chat
   settings across the account. Reusing its name starts with no assignments.
   The built-in `#general` tag is permanent.
@@ -61,6 +62,17 @@ message text and sender names within the selected view. **Earlier messages**
 loads the next page. A red dot marks an unread message. Selecting a message
 in the focused window marks it read. The default reply target alone does
 not mark anything read.
+
+To start a direct conversation, open **Chats** and select a registered
+chat. Check the chat name, node and provider above the composer. Gent
+asks that chat to reply with `gent_reply`. You can keep working while
+you wait. Both sides of the conversation appear in **Chats** and under
+the chat’s own Inbox tag. Choose **Replies in #…** to jump to that tag.
+
+If the chat has no tag, the first send creates one. Its automatic Inbox
+updates stay off until you connect the chat in **Inbox settings**.
+Opening a chat or typing a draft leaves its settings alone. Existing
+tag names, colors, instructions and subscriptions stay in place.
 
 Open a chat tag such as `#builder` to send that chat a new Gent message, even
 in an empty room. In a shared tag such as `#builds`, a new message goes to

@@ -1334,3 +1334,101 @@ async fn older_peers_receive_a_read_placeholder_then_the_deletion() -> Result<()
     assert_eq!(list(&mut p, 1)?, json!([]));
     Ok(())
 }
+
+#[tokio::test]
+async fn direct_chat_replies_follow_the_chat_tag_without_enrolling() -> Result<()> {
+    let mut p = cluster().await?;
+    let chat = p.agents[1].clone();
+    let scope = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let send = |recipient: &str, inbox: &str| Action::Direct {
+        request_id: Uuid::now_v7().to_string(),
+        chat: recipient.into(),
+        inbox: inbox.into(),
+        text: "Ready?".into(),
+        attachments: vec![],
+    };
+    assert!(owner(&mut p, 0, send(&chat, "another-account")).is_err());
+    assert!(owner(&mut p, 0, send("not-a-chat", &scope)).is_err());
+    assert!(owner(&mut p, 0, send(&Uuid::new_v4().to_string(), &scope)).is_err());
+    assert_eq!(owner(&mut p, 0, Action::Settings)?["chats"], json!({}));
+    let request = send(&chat, &scope);
+    let receipt = owner(&mut p, 0, request.clone())?;
+    let mid = receipt["messages"][&chat].as_str().unwrap();
+    p.pump();
+    let inbox = p.agent(1, AgentOp::Inbox)?;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], mid);
+    assert_eq!(inbox[0]["relay"]["turn_id"], mid);
+    assert_eq!(inbox[0]["relay"]["attachment_id"], mid);
+    assert_eq!(inbox[0]["text"], "Ready?");
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["enrolled"], false);
+    assert!(p.agent(1, post(false)).is_err());
+    let respond = |message_id: &str| AgentOp::Reply {
+        message_id: message_id.into(),
+        request_id: Uuid::now_v7().to_string(),
+        text: "Yes".into(),
+        files: vec![],
+        file_ids: vec![],
+    };
+    assert!(p.agent(0, respond(mid)).is_err());
+    let reply = respond(mid);
+    let response = p.agent(1, reply.clone())?;
+    assert_eq!(p.agent(1, reply)?["message_id"], response["message_id"]);
+    p.pump();
+    p.reopen(0);
+    for i in 0..2 {
+        assert_eq!(owner(&mut p, i, request.clone())?["duplicate"], true);
+        let settings = owner(&mut p, i, Action::Settings)?;
+        let tag = &settings["chats"][&chat]["chat_tag"];
+        assert_eq!(tag["disabled"], true);
+        let name = tag["name"].as_str().unwrap();
+        let rows = owner(
+            &mut p,
+            i,
+            Action::Activity(gent_protocol::inbox::Activity {
+                tag: Some(name.into()),
+                ..Default::default()
+            }),
+        )?["messages"]
+            .take();
+        assert_eq!(rows.as_array().unwrap().len(), 2);
+        assert_eq!(rows[0]["chat_tag"], name);
+        assert_eq!(rows[0]["thread"], mid);
+        assert_eq!(rows[0]["reply_to"], mid);
+        assert_eq!(rows[0]["notify"], true);
+        assert_eq!(rows[0]["text"], "Yes");
+        assert_eq!(owner(&mut p, i, Action::Overview)?["chats"][&chat], 1);
+    }
+    let next = owner(
+        &mut p,
+        0,
+        Action::Reply {
+            request_id: Uuid::now_v7().to_string(),
+            message_id: response["message_id"].as_str().unwrap().into(),
+            text: "Still ready?".into(),
+            answers: Default::default(),
+            files: Default::default(),
+            attachments: vec![],
+        },
+    )?;
+    p.pump();
+    p.agent(1, respond(next["message_id"].as_str().unwrap()))?;
+    p.pump();
+    assert_eq!(list(&mut p, 0)?[0]["thread"], mid);
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["enrolled"], false);
+    owner(&mut p, 0, profile(&chat, "custom-bot", &["general"]))?;
+    let custom = owner(&mut p, 0, Action::Settings)?["chats"].take();
+    owner(&mut p, 0, send(&chat, &scope))?;
+    p.pump();
+    assert_eq!(owner(&mut p, 1, Action::Settings)?["chats"], custom);
+    assert_eq!(list(&mut p, 1)?[0]["chat_tag"], "custom-bot");
+    assert_eq!(p.agent(0, AgentOp::Inbox)?, json!([]));
+    let settings = owner(&mut p, 0, Action::Settings)?;
+    owner(&mut p, 0, delete("custom-bot", Some(&chat), &settings))?;
+    assert_eq!(owner(&mut p, 0, request)?["duplicate"], true);
+    assert_eq!(owner(&mut p, 0, Action::Settings)?["chats"], json!({}));
+    Ok(())
+}

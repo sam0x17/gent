@@ -3,7 +3,7 @@
   const settings = window.gentSettings, dashboards = window.gentDashboards;
   const center=window.gentCenter;
   const pages = [
-    ["inbox","Inbox"], ["chats","Chats"], ["dashboard","Dashboard"], ["triggers","Triggers"], ["status","Nodes"],
+    ["inbox","Inbox"], ["dashboard","Dashboard"], ["chats","Chats"], ["triggers","Triggers"], ["status","Nodes"],
     ["stats","Stats"], ["settings","Settings"], ["permissions","Permissions"], ["about","About"]
   ];
   const tabs = new Map(), reads = new Set(), reread = new Set();

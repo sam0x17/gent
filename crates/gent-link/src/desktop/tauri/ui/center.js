@@ -181,7 +181,7 @@ window.gentCenter = (() => {
     const b = button("", () => openChat(item), shortcut ? "chat-shortcut" : "side-option");
     b.dataset.chat = item.id;
     window.gentMenu.bind(b, () => [
-      { title: "Open Inbox messages", run: () => openChat(item) },
+      { title: "Open conversation", run: () => openChat(item) },
       { title: "Inbox settings…", run: () => window.gentInbox.configure(item.id) },
     ]);
     b.title = [item.name, item.node, item.provider, item.id].join(" · ");

@@ -305,7 +305,7 @@ impl StoreSession<'_> {
         )?;
         // Reserve the lowest replicated tag clock for create-only chat writes.
         // Even the first owner write on an empty replica must take precedence.
-        let clock = if matches!(doc, Doc::Tag { .. }) {
+        let clock = if matches!(doc, Doc::Tag { .. } | Doc::Chat { .. }) {
             clock.max(tags::CREATE_CLOCK + 1)
         } else {
             clock
@@ -749,7 +749,9 @@ impl StoreSession<'_> {
                 let a = self.inbox_sender()?;
                 return self.file_import(&a, &request_id, &name, &media_type);
             }
-            action @ Action::Send { .. } => return self.human_send(action),
+            action @ (Action::Send { .. } | Action::Direct { .. }) => {
+                return self.human_send(action);
+            }
             action @ Action::Reply { .. } => return self.human_reply(action),
         };
         let tag = matches!(change, Doc::Chat { .. } | Doc::Tag { .. });

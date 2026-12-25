@@ -14,7 +14,7 @@ window.gentActivity = (api) => {
     },
   });
   const rooms = window.gentRooms(api, { postTools, attachment, byTag, bindMessage });
-  const room = () => rooms.describe(settings, query, agents);
+  const room = () => rooms.describe(settings, query, agents, center().chat());
   const search = byId("activity-search");
   const input = el("textarea"),
     compose = el("div", null, "compose-area");
@@ -432,7 +432,7 @@ window.gentActivity = (api) => {
       if (page?.messages.length) compose.append(el("p", "Choose a message to reply.", "muted"));
       return;
     }
-    if (r && (!r.names.length || !r.route.expected)) {
+    if (r && !r.direct && (!r.names.length || !r.route.expected)) {
       compose.append(el("p", "No active chats assigned to #" + r.route.tag + ". You can still reply to individual messages.", "muted"));
       return;
     }
@@ -588,7 +588,7 @@ window.gentActivity = (api) => {
     remember(key(), next);
     if (opened) remember(conversation, opened);
     if (unchanged) return;
-    agents = directory.filter((c) => api.tags.enabled(config.chats[c.id]));
+    agents = directory.filter((c) => config.chats[c.id]?.chat_tag);
     return render(config, next, opened, false);
   }
   function render(config, next, opened, cached) {
@@ -888,7 +888,7 @@ window.gentActivity = (api) => {
     },
     settingsChanged(config, directory) {
       settings = config;
-      agents = directory.filter((c) => api.tags.enabled(config.chats[c.id]));
+      agents = directory.filter((c) => config.chats[c.id]?.chat_tag);
       center().drawSide();
     },
     load,

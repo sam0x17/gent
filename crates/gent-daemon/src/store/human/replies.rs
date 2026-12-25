@@ -76,7 +76,7 @@ impl StoreSession<'_> {
         );
         let summary = parent.text.chars().take(800).collect::<String>();
         let body = format!(
-            "Gent Inbox reply in thread {} to {}. Use gent_user_post with reply_to=\"{}\" to continue this thread. Quoted context: {}\n\nReply:\n{}",
+            "Gent Inbox reply in thread {} to {}. To continue this thread, call gent_reply on this message. For a structured question use gent_user_post with reply_to=\"{}\". Quoted context: {}\n\nReply:\n{}",
             parent.thread,
             message_id,
             mid,

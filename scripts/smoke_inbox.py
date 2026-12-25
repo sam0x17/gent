@@ -236,6 +236,20 @@ def check_browser(base, home, sender, qa):
         assert not any("Private QA check" in m["text"] for m in items)
         assert sum(m["text"].endswith("Only for Builder") for m in items) == 1
         assert not any("Only for Builder" in m["text"] for m in second)
+        direct, = [m for m in second if m["text"] == "Directory question"]
+        assert direct["attachments"][0]["name"] == "direct.txt"
+        assert not any("Directory question" in m["text"] for m in items)
+        assert not qa.call("gent_user_context")[0]["enrolled"]
+        args = {"message_id": direct["id"], "request_id": qa.request_id(), "text": "QA answer"}
+        reply = qa.call("gent_reply", args)[0]
+        assert qa.call("gent_reply", args)[0]["message_id"] == reply["message_id"]
+        rows = json.loads(subprocess.check_output(
+            [*base, "--json", "inbox", "list", "--tag", "#qa"], timeout=10,
+        ))["messages"]
+        answer, = [m for m in rows if m["text"] == "QA answer"]
+        assert answer["thread"] == direct["id"] and answer["notify"] and answer["chat_tag"] == "qa"
+        assert not qa.call("gent_user_context")[0]["enrolled"]
+        print("Native gent_reply appeared once in the unenrolled chat’s tag")
     finally:
         server.terminate()
         server.wait(timeout=5)

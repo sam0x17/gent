@@ -341,7 +341,7 @@ async function startup(page) {
   await page.evaluate(() => {
     const send = window.gent.send;
     const values = {boot:true, login:false};
-    window.gentSettings.receive({values});
+    window.gentSettings.receive({values, boot_error:"Boot job missing"});
     window.gent.send = async (request) => {
       if (request.op !== "set") return send(request);
       (window.changes ??= []).push(request);
@@ -349,12 +349,18 @@ async function startup(page) {
       window.gentSettings.receive({values});
     };
   });
+  const retry = page.getByRole("button",{name:"Retry boot setup"});
+  await page.getByText("Boot job missing").waitFor();
+  assert.equal(await boot.evaluate(b => b.indeterminate), true);
+  await retry.click();
+  assert.equal(await retry.isVisible(), false);
+  assert.equal(await boot.evaluate(b => b.indeterminate), false);
   assert.ok(await boot.isChecked());
   await boot.uncheck();
   await boot.check();
   assert.equal(await login.isChecked(), false);
   assert.deepEqual(await page.evaluate(() => window.changes),
-    [false,true].map(enabled => ({op:"set",key:"boot",enabled})));
+    [true,false,true].map(enabled => ({op:"set",key:"boot",enabled})));
   console.log("Separate macOS daemon boot and graphical login settings passed");
 }
 
@@ -790,6 +796,7 @@ async function roomMessages(page) {
   await direct.click();
   await direct.click({button:"right"});
   await menu.getByText("Open thread").click();
+  await idle();
   await page.locator(".thread-item").filter({hasText:"Private QA check"}).locator(".open-message").click({button:"right"});
   await menu.getByText("Delete message…").click();
   await dialog.getByText("Delete message", {exact:true}).click();
@@ -807,6 +814,51 @@ async function roomMessages(page) {
   assert.equal(await sent.count(),0);
   assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),1);
   console.log("Direct chat, shared tag, drafts, attachments, scoped replies and deletion passed");
+}
+
+async function directMessages(page) {
+  // QA has a history but no subscription or chat tag. Opening its directory
+  // row must not target the last message or change settings on its own.
+  const id = await page.evaluate(async () => {
+    const {result: settings} = await window.fixtureInbox({action:{kind:"settings"}});
+    const chat = Object.keys(settings.chats).find(id => settings.chats[id].chat_tag?.name === "qa");
+    const result = await window.fixtureInbox({action:{
+      kind:"delete_tag", name:"qa", expected:settings.tag_versions.qa, chat,
+    }});
+    if (result.error) throw Error(result.error);
+    return chat;
+  });
+  await page.locator("#tab-chats").click();
+  const row = page.locator('#chats-directory tr[data-id="' + id + '"]');
+  const draft = page.locator(".compose-bar textarea");
+  await row.locator(".chat-name").press("Enter");
+  await page.getByText("Direct to QA", {exact:true}).waitFor();
+  assert.equal(await draft.getAttribute("placeholder"), "Message QA…");
+  assert.equal(await page.evaluate(async id =>
+    (await window.fixtureInbox({action:{kind:"settings"}})).result.chats[id], id), undefined);
+  await draft.fill("Directory question");
+  await page.locator("#side-list button").filter({hasText:"Builder"}).last().click();
+  await page.getByText("Direct to Builder", {exact:true}).waitFor();
+  assert.equal(await draft.inputValue(), "");
+  await page.locator("#side-list button").filter({hasText:"QA"}).last().click();
+  await page.getByText("Direct to QA", {exact:true}).waitFor();
+  assert.equal(await draft.inputValue(), "Directory question");
+  await page.locator(".compose-bar input[type=file]").setInputFiles({
+    name:"direct.txt",mimeType:"text/plain",buffer:Buffer.from("synthetic"),
+  });
+  await draft.press("Enter");
+  const post = page.locator(".feed .post").filter({hasText:"Directory question"});
+  await post.first().waitFor();
+  assert.equal(await post.count(),1);
+  assert.equal(await post.locator(".attachment").count(),1);
+  await page.getByRole("button",{name:"Replies in #qa"}).click();
+  await page.locator('#side-list .side-option[aria-current="true"]').filter({hasText:"qa"}).waitFor();
+  await post.waitFor();
+  assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
+  assert.equal(await draft.inputValue(),"");
+  assert.equal(await page.evaluate(async id =>
+    (await window.fixtureInbox({action:{kind:"settings"}})).result.chats[id].chat_tag.disabled, id), true);
+  console.log("Directory direct send, draft isolation and chat-tag navigation passed");
 }
 
 async function desktop() {
@@ -965,7 +1017,13 @@ async function desktop() {
   await page.locator(".send").click();
   await search.fill("");
   await page.getByText("Attached extra.txt", { exact: true }).first().waitFor();
-  await page.locator("#tab-chats").click();
+  const rail = page.locator("#rail [role=tab]");
+  assert.deepEqual(await rail.evaluateAll(tabs => tabs.slice(0, 4).map(t => t.id)),
+    ["tab-inbox", "tab-dashboard", "tab-chats", "tab-triggers"]);
+  await page.locator("#tab-inbox").press("ArrowDown");
+  assert.equal(await page.locator("#tab-dashboard:focus").getAttribute("aria-selected"), "true");
+  await page.keyboard.press("ArrowDown");
+  assert.equal(await page.locator("#tab-chats:focus").getAttribute("aria-selected"), "true");
   const active = page.locator("#active-chats strong");
   const directory = page.locator("#chats-directory");
   await active.filter({ hasText: "Builder" }).waitFor();
@@ -1010,7 +1068,7 @@ async function desktop() {
   assert.deepEqual(await active.allTextContents(), order);
   for (const target of [active, directory.locator("tbody td:first-child"), page.locator("#side-list [data-chat]")]) {
     await target.filter({hasText:"Builder"}).first().click({button:"right"});
-    assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Open Inbox messages", "Inbox settings…"]);
+    assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Open conversation", "Inbox settings…"]);
     await page.keyboard.press("Escape");
   }
   await active.filter({ hasText: "Builder" }).click();
@@ -1029,6 +1087,7 @@ async function desktop() {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await deleteTags(page);
   await roomMessages(page);
+  await directMessages(page);
   await startup(page);
   assert.deepEqual(errors, []);
   await page.close();

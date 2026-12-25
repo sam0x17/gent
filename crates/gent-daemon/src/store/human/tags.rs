@@ -178,6 +178,23 @@ impl Catalog {
 }
 
 impl StoreSession<'_> {
+    pub(super) fn conversation_tag(&self, catalog: &Catalog, target: &Agent) -> Result<()> {
+        let mut enrollment = Enrollment::default();
+        catalog.prepare_chat(&target.id, &target.name, &mut enrollment)?;
+        let doc = Doc::Chat {
+            chat: target.id.clone(),
+            enrollment,
+        };
+        // A concurrent owner edit must win over a first automatic tag. After
+        // explicit deletion a fresh owner send can start a new conversation.
+        if self.human_doc(&doc.key()?)?.is_none() {
+            self.merge_item(doc, CREATE_CLOCK, self.identity.node.id())?;
+        } else {
+            self.human_put(doc)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn create_shared_tag(
         &self,
         chat: &str,

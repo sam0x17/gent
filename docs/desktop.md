@@ -4,7 +4,7 @@ Run `gent desktop` from your graphical session to open the full Desktop window. 
 
 ## Control Center
 
-The left rail switches between Inbox, Chats, Dashboards, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys.
+The left rail switches between Inbox, Dashboards, Chats, Triggers and the administration pages. Hover over an icon for its name. You can also focus the rail and use the arrow keys.
 
 Use **Back** and **Forward** to revisit pages, chat activity, Inbox filters, threads and dashboard views. Use **⌘[** and **⌘]** on macOS, **Ctrl+[** and **Ctrl+]** on Linux, or **Alt+Left** and **Alt+Right** outside text fields. Opening another view after going back clears the forward list.
 
@@ -15,8 +15,8 @@ On pages with side panels, use the header buttons to open and close them. Press 
 Drag the inner edge of either side panel to resize it. Gent remembers each width on this Desktop profile and fits the panels to smaller windows. Double-click a divider to reset that panel, or press **Escape** during a drag to cancel. With a divider focused, use **←** or **→** to adjust it, hold **Shift** for single pixels, or press **Enter** to reset. Slide-over panels keep their compact size.
 
 - **Inbox** shows messages in chronological order. Open a [tag room](inbox.md#read-and-reply-in-desktop) to write to one chat or all chats assigned to a shared tag. The composer shows the recipients. Replies go to one chat. Use **Inbox settings** to connect chats and **Tags** to manage shared tags. Select a message to reply, or choose **Thread** to see the conversation alongside it. The right panel normally shows the selected publisher’s dashboard and recent dashboard updates. Press **⌘K** on a Mac or **Ctrl+K** on Linux to search Inbox messages.
-- **Chats** opens the directory. Pick a registered chat in the sidebar or choose **Open Inbox messages** in its row menu. You’ll see the messages that chat has sent to your Inbox and your replies. Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
 - **Dashboards** fills the entire window beside the navigation rail. Select **Inbox** in the rail to read or reply to messages. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
+- **Chats** opens the directory. Select a registered chat by name, use a sidebar shortcut or choose **Open conversation** in its row menu. You can send a Gent message or file even if the chat has never posted to Inbox. Its replies appear here and under its [chat tag](inbox.md#read-and-reply-in-desktop). Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
 
 Right-click a hashtag to see its messages, edit its settings or [delete the tag](inbox.md#delete-a-tag) with confirmation. Right-click an Inbox message to reply, open its thread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
 
@@ -135,7 +135,9 @@ On macOS, **Settings → Startup → Start Gent at boot** is on by default.
 This starts the daemon on an SSH-only Mac through a per-user boot job.
 Turn it off for login-only startup. You can also run `gent daemon boot off`
 or `gent daemon boot on` over SSH. Check `gent daemon status` for the
-configured startup mode and any problems with the job. See
+configured startup mode and any problems with the job. If macOS declines
+the automatic installation, choose **Retry boot setup** in Startup or
+run `gent daemon boot on` in a terminal on that Mac. See
 [daemon services](local-proof.md#daemon-services) for details.
 
 **Start Gent Desktop at graphical login** controls the window and tray

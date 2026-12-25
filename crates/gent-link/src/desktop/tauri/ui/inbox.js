@@ -512,7 +512,8 @@ window.gentInbox = (() => {
         d.signature = signature;
         d.id = uuid();
       }
-      await call(mode === "room" ? "send" : "reply", { ...request, request_id: d.id });
+      const action = mode === "room" ? (m.direct ? "direct" : "send") : "reply";
+      await call(action, { ...request, request_id: d.id });
       if (mode !== "choice" || !(d.text || d.extra?.length)) drafts.delete(m.id);
       desktop?.sent(m);
       if (banner?.dataset.messageId === m.id) dismiss();
@@ -1159,6 +1160,7 @@ window.gentInbox = (() => {
         when,
         status,
         pageThrough,
+        directory: () => directory,
         pageThroughActivity: (query, n) => pageThrough(query, n, "activity"),
         draftFor,
         forgetMessages,

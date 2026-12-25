@@ -51,11 +51,26 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage }) => {
     row.append(avatar(first.chat, true), content);
     return row;
   }
-  // Only explicit, enabled assignments can receive a new room message.
-  // History, catch-all and one-off tags on posts never add recipients.
-  function describe(settings, query, agents) {
+  function describe(settings, query, agents, selected) {
     if (!settings || (!query.tag && !query.chat)) return;
-    const tag = query.chat ? settings.chats[query.chat]?.chat_tag?.name : query.tag;
+    const chat = query.chat;
+    const profile = settings.chats[chat];
+    const tag = chat ? profile?.chat_tag?.name : query.tag;
+    // Chats addresses a registration, even before its first Inbox message.
+    // A paused chat tag can continue that conversation without enrolling.
+    if (chat && (selected || !api.tags.enabled(profile))) {
+      const who = selected || api.directory()?.find(a => a.id === chat);
+      if (!who || who.id !== chat || !settings.inbox) return;
+      if (selected ? who.state !== "Registered" : !tag) return;
+      const to = selected ? who.name : "#" + tag;
+      return {
+        direct: true, fromChats: !!selected, chat, who, to, tag, names: [to],
+        id: "direct:" + chat,
+        route: { chat, inbox: settings.inbox },
+      };
+    }
+    // Only enabled assignments can receive a new shared room message.
+    // History, catch-all and one-off tags never add recipients.
     if (!tag || tag === "general" || tag === "all-messages") return;
     const recipients = Object.keys(settings.chats).filter((id) => {
       const c = settings.chats[id];
@@ -82,9 +97,13 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage }) => {
     caption.append(icon(r.chat ? "messages-square" : "users", 15));
     if (r.chat) {
       const who = r.who;
-      caption.append(el("strong", "Direct to " + r.to),
-        el("span", [who?.name, who?.node].filter(Boolean).join(" · ")));
-      caption.title = [r.to, who?.name, who?.node, r.chat].filter(Boolean).join(" · ");
+      const details = [who?.name !== r.to && who?.name, who?.node, who?.provider].filter(Boolean);
+      caption.append(el("strong", "Direct to " + r.to), el("span", details.join(" · ")));
+      if (r.fromChats) {
+        if (r.tag) caption.append(api.button("Replies in #" + r.tag, () => byTag(r.tag, r.chat)));
+        else caption.append(el("span", "Replies in Inbox"));
+      }
+      caption.title = [r.to, ...details, r.chat].join(" · ");
     } else {
       const list = el("details");
       const summary = el("summary", "Send to " + r.to);

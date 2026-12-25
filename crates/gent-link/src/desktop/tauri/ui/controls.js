@@ -284,7 +284,7 @@ window.gentUI = (() => {
       const eligible = specs.filter(spec => row.actions?.includes(spec.kind));
       const label = row.name + " (" + row.id + ")";
       const more = eligible.filter(spec => !spec.destructive);
-      if (page==="chats" && row.state==="Registered") more.push({kind:"inbox_activity",title:"Open Inbox messages"}, {kind:"inbox_settings",title:"Inbox settings…"});
+      if (page==="chats" && row.state==="Registered") more.push({kind:"inbox_activity",title:"Open conversation"}, {kind:"inbox_settings",title:"Inbox settings…"});
       if (more.length) {
         const items = () => managing ? [] : more.map(spec => ({
           title: spec.title, run: () => openAction(page,spec,row)
@@ -326,7 +326,16 @@ window.gentUI = (() => {
         const tr = tbody.insertRow(); tr.dataset.id = row.id;
         for (const [key] of columns) {
           const cell = tr.insertCell(); cell.textContent = row[key] || "—";
-          if (page === "chats" && key === "name") cell.prepend(window.gentIcons.avatar(row.id));
+          if (page === "chats" && key === "name") {
+            const avatar = window.gentIcons.avatar(row.id);
+            if (row.state === "Registered") {
+              const open = button(row.name, () => window.gentCenter.openChat(row), "chat-name");
+              open.dataset.control = "conversation";
+              open.title = "Message " + row.name + " · " + row.node;
+              open.prepend(avatar);
+              cell.replaceChildren(open);
+            } else cell.prepend(avatar);
+          }
           if (key === "id") cell.className = "identifier";
           if (key === "state") {
             if (row.status_detail) cell.append(el("small",row.status_detail,"row-detail"));
