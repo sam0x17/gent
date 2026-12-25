@@ -265,7 +265,7 @@ body[data-mobile] .toolbar {
   padding: 2px 7px; overflow-wrap: anywhere; max-width: 100%;
 }
 :is(#inbox,#dock) .ib-inline {
-  display:inline; font:inherit; font-weight:550; background:none; padding:0; vertical-align:baseline;
+  display:inline; cursor:pointer; font:inherit; font-weight:550; background:none; padding:0; vertical-align:baseline;
 }
 :is(#inbox,#dock) .ib-inline:hover { text-decoration:underline }
 #inbox button.ib-token:hover,#inbox .ib-pick:hover {

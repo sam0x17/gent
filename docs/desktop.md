@@ -20,7 +20,7 @@ Drag the inner edge of either side panel to resize it. Gent remembers each width
 
 Right-click a hashtag to see its messages, edit its settings or [delete the tag](inbox.md#delete-a-tag) with confirmation. Right-click an Inbox message to reply, open its thread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
 
-Text fields keep their editing commands. Select message text before right-clicking to copy it. Empty areas and controls without secondary actions have no menu.
+Text fields keep their editing commands. Drag across part of a message in Chats, Inbox, a thread or Control Center. Copy the selection with **⌘C** on macOS or **Ctrl+C** on Linux. Right-click outside a selection and choose **Copy as Markdown** to copy the entire message. Empty areas and controls without secondary actions have no menu.
 
 A red Inbox badge counts outstanding questions, or unread messages when no questions are pending. A blue dot on Dashboards means a publisher updated a board. Opening Dashboards clears the dot. Dashboard changes never add to the Inbox or Dock count.
 

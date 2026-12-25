@@ -1,3 +1,38 @@
+// Refreshes rebuild the feed and side panel. Keep a range inside one
+// unchanged message, even if a hashtag gained or lost its link.
+window.gentMessageSelection = (container) => {
+  const selection = getSelection();
+  if (!selection || selection.isCollapsed || !container.contains(selection.anchorNode)) return;
+  const node = selection.anchorNode;
+  const body = (node.parentElement && node.nodeType === Node.TEXT_NODE ? node.parentElement : node)
+    .closest?.("[data-message-text]");
+  if (!body || !body.contains(selection.focusNode)) return;
+
+  function offset(end, index) {
+    const range = document.createRange();
+    range.selectNodeContents(body);
+    range.setEnd(end, index);
+    return range.toString().length;
+  }
+  const anchor = offset(node, selection.anchorOffset);
+  const focus = offset(selection.focusNode, selection.focusOffset);
+  return () => {
+    const next = [...container.querySelectorAll("[data-message-text]")]
+      .find(item => item.dataset.messageText === body.dataset.messageText);
+    if (!next || next.textContent !== body.textContent) return;
+    function point(index) {
+      const walker = document.createTreeWalker(next, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        if (index <= text.length) return [text, index];
+        index -= text.length;
+      }
+      return [next, next.childNodes.length];
+    }
+    selection.setBaseAndExtent(...point(anchor), ...point(focus));
+  };
+};
+
 // Only the trusted presenter handles clipboard writes. Copy the original
 // Markdown, never an article's rendered tags, delivery metadata or controls.
 window.gentMessageActions = (api, { scope, refresh }) => {

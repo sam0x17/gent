@@ -168,7 +168,7 @@ window.gentMenu = (() => {
     const text =
       field && !field.disabled && (field.selectionStart != null || ["email", "number"].includes(field.type));
     const binding = bound(event);
-    if (binding && !text && (!selected || target.closest("button:not(.post-text)"))) {
+    if (binding && !text && (!selected || target.closest("button"))) {
       event.preventDefault();
       show(binding.trigger, binding.items(), event);
       return;

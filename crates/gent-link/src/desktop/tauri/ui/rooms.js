@@ -14,6 +14,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage }) => {
       el("small", delivered + " of " + copies.length + " delivered"));
     if (failed) heading.append(el("small", failed + " failed", "attention"));
     const body = el("div", null, "post-text");
+    body.dataset.messageText = first.id;
     body.append(api.tags.text(first.text, byTag));
     content.append(heading, body);
     for (const file of first.attachments) content.append(attachment(file));

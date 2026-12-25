@@ -288,6 +288,7 @@ window.gentCenter = (() => {
   }
   function paintDock() {
     if (dock.hidden) return;
+    const restoreSelection = window.gentMessageSelection(dock);
     const y = dock.scrollTop;
     dock.replaceChildren();
     if (current === "inbox" || (chat && inbox().threadOpen())) inbox().inspector(dock);
@@ -306,6 +307,7 @@ window.gentCenter = (() => {
       recent(dock);
     }
     dock.scrollTop = y;
+    restoreSelection?.();
   }
   function recent(container, except) {
     const rows = boardRows

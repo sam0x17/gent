@@ -447,6 +447,45 @@ async function desktopUpdates(page) {
   console.log("About update offer, exact install request, progress, stale release and retry passed");
 }
 
+// Derive hit points from layout, then exercise the real pointer and keyboard.
+// Programmatic selection alone succeeds even when the UI intercepts a drag.
+async function dragCopy(page, node, fragment) {
+  await page.locator('#refresh[aria-busy="false"]').waitFor();
+  await node.scrollIntoViewIfNeeded();
+  const [first, last, expected] = await node.evaluate((el, fragment) => {
+    const value = el.textContent;
+    const start = fragment ? value.indexOf(fragment) : 0;
+    if (start < 0) throw Error("Missing selection target");
+    const end = start + (fragment || value.slice(0, 5)).length;
+    function point(at, right) {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      while (walker.nextNode()) {
+        const text = walker.currentNode;
+        if (at < text.length) {
+          const range = document.createRange();
+          range.setStart(text, at);
+          range.setEnd(text, at + 1);
+          const rect = range.getBoundingClientRect();
+          return [right ? rect.right - 0.75 : rect.left + 0.75, rect.top + rect.height / 2];
+        }
+        at -= text.length;
+      }
+      throw Error("Missing selection endpoint");
+    }
+    return [point(start, false), point(end - 1, true), value.slice(start, end)];
+  }, fragment);
+  const before = await page.locator(".compose-bar textarea").getAttribute("placeholder");
+  await page.mouse.move(...first);
+  await page.mouse.down();
+  await page.mouse.move(...last, {steps:12});
+  await page.mouse.up();
+  assert.equal(await page.evaluate(() => getSelection().toString()), expected);
+  await page.keyboard.press("Control+c");
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
+  assert.equal(await page.locator(".compose-bar textarea").getAttribute("placeholder"), before);
+  return [first[0] + 6, first[1]];
+}
+
 async function desktopMenus(page) {
   const menu = page.getByRole("menu");
   const items = menu.getByRole("menuitem");
@@ -508,12 +547,15 @@ async function desktopMenus(page) {
   await menu.getByText("Copy message ID").click();
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
     await message.evaluate(el => el.closest("article").dataset.id));
-  const selected = await message.evaluate(el => {
-    const selection = getSelection();
-    selection.selectAllChildren(el);
-    const rect = selection.getRangeAt(0).getBoundingClientRect();
-    return [rect.x + 5, rect.y + rect.height / 2];
+  const plain = page.locator(".feed .post-text").filter({hasText:"Service restored."});
+  await dragCopy(page, plain, "restored");
+  const selected = await dragCopy(page, message, "See #incidents and");
+  await page.evaluate(async () => {
+    const result = await window.fixtureInbox({action:{kind:"tag",name:"refresh-test",settings:{}}});
+    if (result.error) throw Error(result.error);
+    await window.gentInbox.load();
   });
+  assert.equal(await page.evaluate(() => getSelection().toString()), "See #incidents and");
   await page.mouse.click(...selected, {button:"right"});
   assert.equal(await menu.count(), 0);
   assert.equal(await page.evaluate(() => window.editMode), "selection");
@@ -851,6 +893,7 @@ async function directMessages(page) {
   await post.first().waitFor();
   assert.equal(await post.count(),1);
   assert.equal(await post.locator(".attachment").count(),1);
+  await dragCopy(page, post.locator(".post-text"), "Directory");
   await page.getByRole("button",{name:"Replies in #qa"}).click();
   await page.locator('#side-list .side-option[aria-current="true"]').filter({hasText:"qa"}).waitFor();
   await post.waitFor();
@@ -997,6 +1040,7 @@ async function desktop() {
   await input.fill("Keep this draft");
   await page.locator(".post-tools").getByRole("button", { name: "Thread", exact: true }).click();
   await page.locator("#dock .thread-item").first().waitFor();
+  await dragCopy(page, page.locator("#dock .thread-item p").filter({hasText:"Skipping tests."}), "Skipping");
   await page.getByRole("button", { name: "Close thread" }).click();
   await page.locator("#dock .compact-board").waitFor();
   assert.equal(await page.locator(".compact-board b").count(), 0);
@@ -1077,6 +1121,7 @@ async function desktop() {
   await page.locator(".feed .post").first().waitFor();
   await page.getByRole("button", { name: "Control Center", exact: true }).click();
   await page.locator("#dock .quick-row").first().waitFor();
+  await dragCopy(page, page.locator("#dock .quick-row p").first());
   await page.locator(".chat-heading").getByRole("button", { name: "Inbox settings" }).click();
   await checkInboxSettings(page, 2);
   await page.emulateMedia({ colorScheme: "light" });

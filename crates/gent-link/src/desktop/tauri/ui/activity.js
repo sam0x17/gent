@@ -371,25 +371,19 @@ window.gentActivity = (api) => {
     if (api.status(m)) heading.append(el("small", api.status(m), m.needs_input ? "attention" : ""));
     if (m.reply_to) {
       const p = byId.get(m.reply_to);
-      const quote = button(
-        p ? (p.user ? "You" : p.name) + "  " + p.text.slice(0, 100) : "In reply to " + m.reply_to.slice(0, 8),
-        () => select(m, true),
-        "quote",
-      );
+      const summary = p ? (p.user ? "You" : p.name) + "  " + p.text.slice(0, 100)
+        : "In reply to " + m.reply_to.slice(0, 8);
+      const quote = api.selectable(el("div", summary, "quote"), () => select(m, true));
+      quote.dataset.messageText = "quote:" + m.id;
       quote.prepend(icon("corner-up-left", 14));
       content.append(quote);
     }
     const body = api.tags.text(m.text, byTag);
-    // Preserve native keyboard activation for plain messages. Linked
-    // messages have separate focus targets for hashtags and Reply.
-    const linked = body.childElementCount > 0;
-    const text = el(linked ? "div" : "button", null, "post-text");
-    if (linked) text.tabIndex = 0;
-    else text.type = "button";
+    // A message containing links must not hide those links under a button role.
+    const text = api.selectable(el("div", null, "post-text"), () => select(m),
+      body.childElementCount ? null : "button");
+    text.dataset.messageText = m.id;
     text.append(body);
-    text.onclick = (e) => {
-      if (e.target === text && getSelection()?.isCollapsed !== false) select(m).catch(fail);
-    };
     content.append(heading, text);
     for (const f of m.attachments) content.append(attachment(f));
     choices(m, content);
@@ -668,6 +662,7 @@ window.gentActivity = (api) => {
       );
       rows.append(blank);
     }
+    const restoreSelection = window.gentMessageSelection(feed);
     feed.replaceChildren(rows);
     root.classList.add("activity");
     chatHeading(center().chat());
@@ -697,14 +692,20 @@ window.gentActivity = (api) => {
     }
     center().drawSide();
     center().paintDock();
+    restoreSelection?.();
   }
   function dockMessage(m, style, action, heading) {
     const card = el("div", null, style);
     const open = button("", action, "open-message");
     open.append(heading);
     const text = el("p");
+    text.dataset.messageText = style + ":" + m.id;
     text.append(api.tags.text(m.text, byTag));
     card.append(open, text);
+    card.onclick = (event) => {
+      if (event.target.closest("button,.ib-inline") || !getSelection()?.isCollapsed) return;
+      open.click();
+    };
     bindMessage(card, [m], () => [
       { title: style === "quick-row" ? "Open thread" : needsForm(m) ? "Answer" : "Reply", run: () => open.click() },
     ], open);

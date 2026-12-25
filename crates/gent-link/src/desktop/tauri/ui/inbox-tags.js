@@ -1,6 +1,6 @@
 // Shared by Desktop and the paired Inbox. Hashtags are local filters.
 // No message text, tag names or colors are interpreted as markup.
-window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state, directory, bindTag, confirmDelete, deleted }) => {
+window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, call, fail, state, directory, bindTag, confirmDelete, deleted }) => {
   const label = (name) => "#" + name;
   const enabled = (c) => (c?.chat_tag ? !c.chat_tag.disabled : !!c?.tags?.length);
   const color = (name) => state()?.tags[name]?.color || "blue";
@@ -14,7 +14,8 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
   const valid = (name) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(name) && name.length <= 64;
   const hint = (s) => el("p", s, "muted");
   function token(name, tone, action, inline = false) {
-    const node = action ? button(label(name), action) : el("span", label(name));
+    const node = inline ? selectable(el("span", label(name)), action, "link")
+      : action ? button(label(name), action) : el("span", label(name));
     node.className = inline ? "ib-inline" : "ib-token";
     node.dataset.color = tone || "blue";
     return node;

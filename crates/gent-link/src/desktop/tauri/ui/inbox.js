@@ -59,6 +59,27 @@ window.gentInbox = (() => {
     };
     return b;
   };
+  // WebKit treats native buttons as atomic controls, even with user-select:
+  // text. Keep message content in the text flow and expose its action to
+  // keyboard and assistive technology separately from pointer selection.
+  function selectable(node, run, role = "button") {
+    node.tabIndex = 0;
+    if (role) node.setAttribute("role", role);
+    node.onclick = async (event) => {
+      if (event.target !== node || (event.detail && !getSelection()?.isCollapsed)) return;
+      try {
+        await run();
+      } catch (e) {
+        fail(e);
+      }
+    };
+    node.onkeydown = (event) => {
+      if (event.target !== node || !["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      if (!event.repeat) node.click();
+    };
+    return node;
+  }
   function labeled(title, control, cls = "field") {
     const l = el("label", title, cls);
     l.append(control);
@@ -187,6 +208,7 @@ window.gentInbox = (() => {
   const tags = window.gentInboxTags({
     el,
     button,
+    selectable,
     labeled,
     line,
     group,
@@ -1157,6 +1179,7 @@ window.gentInbox = (() => {
         submit,
         group,
         button,
+        selectable,
         when,
         status,
         pageThrough,

@@ -22,7 +22,11 @@ the conversation going, even after disconnecting the chat.
 
 ## Message actions
 
-Right-click a message in Desktop, or focus it and press **Shift+F10**.
+To copy just part of a message, drag over the text and press **⌘C** on
+macOS or **Ctrl+C** on Linux. A selection can include an inline hashtag.
+
+For whole-message actions, right-click outside the selection in Desktop
+or focus the message and press **Shift+F10**.
 Choose **Copy as Markdown** to copy the original text without the sender,
 timestamp or delivery controls. You can also copy the message ID, open its
 thread, change tags, mark it read or reply.

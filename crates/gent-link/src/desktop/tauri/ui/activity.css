@@ -93,7 +93,10 @@
 .chat-heading .muted {font-size:12px}
 .chat-heading button {margin-left:auto;flex:none;font-size:12px}
 @media(max-height:600px) {.chat-heading {display:none}}
-#inbox .post-text {-webkit-user-select:text;user-select:text}
+#inbox :is(.post-text,.quote),#dock :is(.quick-row,.thread-item) p {
+  cursor:text;-webkit-user-select:text;user-select:text;
+}
+#inbox .quote svg {pointer-events:none}
 .quick-question {margin-top:16px;background:var(--rail);border:var(--line);border-radius:14px;padding:6px 8px}
 .quick-question .quick-row:has(.attention) {border:0;background:none;padding:6px;margin:0}
 .quick-question .quick-row p {display:block;overflow:visible}
