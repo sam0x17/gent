@@ -345,13 +345,25 @@ The five-minute window starts with the preparation ID and includes acceptance. A
 
 ### How native entry works
 
-Codex needs a visible request reference and active tool call in one foreground window. Claude Code needs the foreground parent terminal. Ambiguous, small, unsupported or disconnected clients use manual entry. A shared Codex server can retain another tmux server’s socket. Gent never chooses the most recently used pane as a fallback. Reconnect the native MCP server after an upgrade if the new tool is missing.
+Codex needs the final 12 characters of the request ID and the active tool call visible in one foreground window. Gent recognizes the compact call and the expanded layout with the tool on the row immediately below “Calling”. Claude Code needs the foreground parent terminal. Ambiguous, small, unsupported or disconnected clients use manual entry. A shared Codex server can retain another tmux server’s socket. Gent never chooses the most recently used pane as a fallback. Reconnect the native MCP server after an upgrade if the new tool is missing.
 
 For automatic GNU Screen entry, use a singly attached Linux PTY at least 72 columns by 15 rows. Gent checks the foreground process, client and window twice. Screen 4 uses the fixed Screen header of its window process to identify the window. Screen 5 reports the TTY directly. To match the public reference, Gent checks the visible pages of eligible foreground Codex windows in anonymous memory. It never requests scrollback or saves those pages. Claude Code needs no page check. If process metadata is unavailable, use manual entry. In Screen, press Ctrl-A then C for a shell and run `gent secret enter`.
 
 `gent_secret_request` takes a fresh UUIDv7 from `gent_request_ids` and a public `purpose` of 1–48 characters using ASCII letters, digits, spaces and `._/-`. Repeat identical arguments for status. One live request per chat expires five minutes after UUID issuance. Changing the registration, purpose or target invalidates a retry. An interrupted claim can stay in `entering` until expiry. A retry cannot open a second prompt or recreate a deleted file. After explicit submission a disconnect cannot recall the result.
 
 Version 1 returns `created`, `request_id`, `chat_id`, `registration_generation`, `node_id`, `node_name`, `expires_at` (Unix seconds), `state` and `next_action`. Only `pending` includes the manual command. Only `installed` includes `path` and `message_id`. Stop on `cancelled`, `expired` or `failed`. A receipt records past delivery. It does not check continued file existence or whether a third party accepts the key.
+
+If automatic entry falls back, the first `pending` response includes a `fallback_reason`. It contains only a category. Gent does not store it or repeat the launch on a status check.
+
+| Reason | Meaning |
+| --- | --- |
+| `active_call_not_visible`, `request_reference_not_visible` | Gent could see only part of the required Codex display. |
+| `no_matching_terminal`, `ambiguous_terminal`, `terminal_changed` | Gent could not identify one stable foreground client. |
+| `screen_window_unverified`, `screen_page_unavailable` | Gent could not verify the Screen window, single display or visible page. |
+| `terminal_too_small` | The prompt needs at least 72 columns and 15 rows. |
+| `lookup_timed_out`, `launch_failed`, `prompt_not_claimed` | Discovery timed out, the helper could not launch, or the request remained pending after launch. |
+
+Use the same pending request for manual entry. If the prompt already opened, continue there.
 
 Native hosts such as Quip can offer their own foreground handoff on a fresh `created=true`, `pending` response from their trusted chat-scoped server. Verify the current attachment, local host and `gent_identity` binding. Suspend normal input, then directly launch the configured Gent executable with the following arguments.
 

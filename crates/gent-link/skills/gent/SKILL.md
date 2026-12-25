@@ -63,7 +63,7 @@ At the destination use `gent_secret_accept` with the same `request_id` on delive
 
 Only after a direct user offer, get a UUIDv7 from `gent_request_ids`. In Codex, immediately before calling the tool, show a progress message like “Opening Gent Secrets 123456789abc. Paste only in the private prompt.” Substitute the last 12 characters of the request ID. This helps Gent find the correct tmux pane or GNU Screen window on Linux.
 
-Call `gent_secret_request` with that `request_id` and a short public `purpose` such as `Staging API key`. Keep the value out of all messages and arguments. Only the user may operate the prompt. For `pending`, show the exact node and command for the user to run in a separate terminal there. For `entering`, wait by repeating the identical call. Use the same arguments after reconnect. Stop on cancellation, expiry or failure.
+Call `gent_secret_request` with that `request_id` and a short public `purpose` such as `Staging API key`. Keep the value out of all messages and arguments. Only the user may operate the prompt. For `pending`, briefly explain `fallback_reason` when present and show the exact node and command for the user to run in a separate terminal there. Keep the same request. For `entering`, wait by repeating the identical call. Use the same arguments after reconnect. Stop on cancellation, expiry or failure.
 
 Only `installed` confirms a private file. Supply its path to the intended application without reading or displaying the contents. The file persists on that node until removed. Never run the entry command yourself or automate the prompt.
 

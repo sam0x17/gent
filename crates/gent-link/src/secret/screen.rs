@@ -1,6 +1,7 @@
 //! GNU Screen has no popup. Open an ephemeral window in the uniquely
 //! identified foreground session. A shared Codex server's STY and WINDOW
 //! can belong to a different client and are never used to choose a target.
+use super::PromptFallback as Fallback;
 use crate::integration::Host;
 use rustix::{
     fs::{MemfdFlags, Mode, OFlags, memfd_create, open},
@@ -127,7 +128,7 @@ fn process_row(line: &str) -> Option<Process<'_>> {
     })
 }
 
-fn usable_tty(tty: &str) -> Option<()> {
+fn usable_tty(tty: &str) -> Option<bool> {
     tty.strip_prefix("pts/")?.parse::<u32>().ok()?;
     let fd = open(
         format!("/dev/{tty}"),
@@ -136,7 +137,7 @@ fn usable_tty(tty: &str) -> Option<()> {
     )
     .ok()?;
     let size = termios::tcgetwinsize(fd).ok()?;
-    (size.ws_col >= 72 && size.ws_row >= 15).then_some(())
+    Some(size.ws_col >= 72 && size.ws_row >= 15)
 }
 
 async fn focused(
@@ -192,7 +193,6 @@ async fn focused(
         } else if tty.strip_prefix("/dev/") != Some(p.tty) {
             continue;
         }
-        usable_tty(p.tty)?;
         if target.is_some() {
             return None;
         }
@@ -227,13 +227,52 @@ fn safe_path(path: &Path) -> bool {
         })
 }
 
-fn matches_call(bytes: &[u8], reference: &[u8]) -> bool {
-    [b"Calling gent.gent_secret_request".as_slice(), reference]
-        .iter()
-        .all(|needle| bytes.windows(needle.len()).any(|w| w == *needle))
+fn matches_call(bytes: &[u8], reference: &[u8]) -> Result<(), Fallback> {
+    fn tool(line: &[u8]) -> bool {
+        line.strip_prefix(b"gent.gent_secret_request")
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(b"("))
+    }
+
+    // Codex moves long invocations onto the next line. GNU Screen 4
+    // hardcopy can emit just the low byte of the alternating •/◦ indicator
+    // and the └ branch. Compact mode has a ▸ or tool count prefix.
+    // Require adjacent rows. A completed call or a different tool with
+    // the same arguments is not an active request.
+    let mut calling = false;
+    let active = bytes.split(|&b| b == b'\n').any(|row| {
+        let line = row.trim_ascii();
+        let header = line
+            .strip_prefix("• ".as_bytes())
+            .or_else(|| line.strip_prefix("◦ ".as_bytes()))
+            .or_else(|| line.strip_prefix(b"\" "))
+            .or_else(|| line.strip_prefix(b"\xe6 "))
+            .unwrap_or(line);
+        let branch = line
+            .strip_prefix("└ ".as_bytes())
+            .or_else(|| line.strip_prefix(b"\x14 "));
+        // Keep the existing inline match independent of the indicator.
+        let inline = line
+            .windows(b"Calling ".len())
+            .enumerate()
+            .any(|(i, word)| {
+                word == b"Calling "
+                    && (i == 0 || line[i - 1] == b' ')
+                    && tool(&line[i + word.len()..])
+            });
+        let matched = inline || (calling && branch.is_some_and(tool));
+        calling = header == b"Calling";
+        matched
+    });
+    let referenced = bytes.windows(reference.len()).any(|w| w == reference);
+    match (active, referenced) {
+        (true, true) => Ok(()),
+        (true, false) => Err(Fallback::RequestReferenceNotVisible),
+        (false, true) => Err(Fallback::ActiveCallNotVisible),
+        (false, false) => Err(Fallback::NoMatchingTerminal),
+    }
 }
 
-async fn visible(target: &Target, id: &str) -> Option<bool> {
+async fn visible(target: &Target, id: &str) -> Option<Result<(), Fallback>> {
     // Screen has no equivalent to tmux's match-only #{C:}. Check only
     // the visible foreground Codex page in anonymous memory, before entry.
     // The private alias disappears before the fd can be reused, even when
@@ -278,49 +317,86 @@ async fn visible(target: &Target, id: &str) -> Option<bool> {
     Some(matches_call(&bytes, &id.as_bytes()[24..]))
 }
 
-async fn target(host: Host, id: &str) -> Option<Target> {
-    let sessions = query(screen().arg("-ls")).await?;
+async fn target(host: Host, id: &str) -> Result<Target, Fallback> {
+    let sessions = query(screen().arg("-ls"))
+        .await
+        .ok_or(Fallback::NoMatchingTerminal)?;
     let attached: Vec<_> = sessions
         .lines()
         .filter(|line| line.ends_with("(Attached)"))
         .collect();
-    if attached.is_empty() || attached.len() > 32 {
-        return None;
+    if attached.is_empty() {
+        return Err(Fallback::NoMatchingTerminal);
     }
-    let rows = query(Command::new("/bin/ps").args([
-        "-u",
-        &process::getuid().as_raw().to_string(),
-        "-o",
-        "pid=,ppid=,sid=,pgid=,tpgid=,tty=,comm=",
-    ]))
-    .await?;
+    if attached.len() > 32 {
+        return Err(Fallback::AmbiguousTerminal);
+    }
+    let rows = query(
+        Command::new("/bin/ps")
+            .args([
+                "-u",
+                &process::getuid().as_raw().to_string(),
+                "-o",
+                "pid=,ppid=,sid=,pgid=,tpgid=,tty=,comm=",
+            ])
+            .kill_on_drop(true)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .await
+    .ok_or(Fallback::ScreenWindowUnverified)?;
     let processes: Vec<_> = rows.lines().filter_map(process_row).collect();
     let mut found = None;
+    let mut reason = Fallback::ScreenWindowUnverified;
     for line in attached {
-        let session = line.split_whitespace().next()?;
-        let server = session.split_once('.')?.0.parse().ok()?;
+        let session = line
+            .split_whitespace()
+            .next()
+            .ok_or(Fallback::ScreenWindowUnverified)?;
+        let server = session
+            .split_once('.')
+            .and_then(|(pid, _)| pid.parse().ok())
+            .ok_or(Fallback::ScreenWindowUnverified)?;
         let Some(candidate) = focused(session, server, &processes, host).await else {
             continue;
         };
-        if host == Host::Codex && !visible(&candidate, id).await? {
+        match usable_tty(&candidate.tty) {
+            Some(true) => {}
+            Some(false) => {
+                reason = Fallback::TerminalTooSmall;
+                continue;
+            }
+            None => continue,
+        }
+        if host == Host::Codex
+            && let Err(missing) = visible(&candidate, id)
+                .await
+                .ok_or(Fallback::ScreenPageUnavailable)?
+        {
+            // An idle client must not mask a failure on the requesting client.
+            if missing != Fallback::NoMatchingTerminal
+                && reason != Fallback::RequestReferenceNotVisible
+            {
+                reason = missing;
+            }
             continue;
         }
         if found.is_some() {
-            return None;
+            return Err(Fallback::AmbiguousTerminal);
         }
         found = Some(candidate);
     }
-    found
+    found.ok_or(reason)
 }
 
-async fn start(home: &Path, host: Host, id: &str) -> Option<()> {
-    let exe = std::env::current_exe().ok()?;
+async fn start(home: &Path, host: Host, id: &str) -> Result<(), Fallback> {
+    let exe = std::env::current_exe().map_err(|_| Fallback::LaunchFailed)?;
     if !safe_path(home) || !safe_path(&exe) {
-        return None;
+        return Err(Fallback::LaunchFailed);
     }
     let t = target(host, id).await?;
     if target(host, id).await? != t {
-        return None;
+        return Err(Fallback::TerminalChanged);
     }
     // Direct execution in a new PTY. The requester controls no command,
     // window title, session selector or path. Never inject terminal input.
@@ -347,16 +423,15 @@ async fn start(home: &Path, host: Host, id: &str) -> Option<()> {
         ])
         .status()
         .await
-        .ok()?
-        .success()
+        .is_ok_and(|status| status.success())
         .then_some(())
+        .ok_or(Fallback::LaunchFailed)
 }
 
-pub(super) async fn launch(home: &Path, host: Host, id: &str) -> bool {
-    matches!(
-        tokio::time::timeout(Duration::from_secs(3), start(home, host, id)).await,
-        Ok(Some(()))
-    )
+pub(super) async fn launch(home: &Path, host: Host, id: &str) -> Result<(), Fallback> {
+    tokio::time::timeout(Duration::from_secs(3), start(home, host, id))
+        .await
+        .unwrap_or(Err(Fallback::LookupTimedOut))
 }
 
 #[cfg(test)]
@@ -376,13 +451,48 @@ mod tests {
 
     #[test]
     fn active_call_and_request_must_both_be_visible() {
-        let page = b"Gent Secrets 123456abcdef\nCalling gent.gent_secret_request";
-        assert!(matches_call(page, b"123456abcdef"));
-        assert!(!matches_call(page, b"987654abcdef"));
-        assert!(!matches_call(
-            b"123456abcdef Called gent.gent_secret_request",
-            b"123456abcdef"
-        ));
+        let reference = b"123456abcdef";
+        assert_eq!(
+            matches_call(b"Idle", reference),
+            Err(Fallback::NoMatchingTerminal)
+        );
+        for page in [
+            "◦ Calling gent.gent_secret_request({})\n123456abcdef",
+            "◦ Calling\n  └ gent.gent_secret_request({})\n123456abcdef",
+            "Gent Secrets 123456abcdef\nCalling gent.gent_secret_request",
+            "Gent Secrets 123456abcdef\n    ▸ Calling gent.gent_secret_request",
+            "Gent Secrets 123456abcdef\n  2 tool calls · Calling gent.gent_secret_request",
+            "• Calling gent.gent_secret_request({})\n123456abcdef",
+            "Opening Gent Secrets 123456abcdef\r\n• Calling\r\n  └ gent.gent_secret_request({",
+            "Opening Gent Secrets 123456abcdef\n\" Calling\n  \x14 gent.gent_secret_request({",
+        ] {
+            assert_eq!(matches_call(page.as_bytes(), reference), Ok(()));
+            assert_eq!(
+                matches_call(page.as_bytes(), b"987654abcdef"),
+                Err(Fallback::RequestReferenceNotVisible)
+            );
+        }
+        assert_eq!(
+            matches_call(
+                b"123456abcdef\n\xe6 Calling\n  \x14 gent.gent_secret_request({",
+                reference
+            ),
+            Ok(())
+        );
+        for page in [
+            "Called gent.gent_secret_request",
+            "• Called\n  └ gent.gent_secret_request({})",
+            "• Calling\n  └ gent.gent_secret_request_status({})",
+            "• Calling\n  └ gent.gent_identity({})\n  └ gent.gent_secret_request({})",
+            "• Calling\n\n  └ gent.gent_secret_request({})",
+            "• Calling\n  └ another.gent_secret_request({})",
+            "• Calling\n  gent.gent_secret_request({})",
+        ] {
+            assert_eq!(
+                matches_call(format!("123456abcdef\n{page}").as_bytes(), reference),
+                Err(Fallback::ActiveCallNotVisible)
+            );
+        }
     }
 
     #[test]

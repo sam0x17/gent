@@ -65,6 +65,34 @@ def refused(command):
         assert output
 
 
+def codex_fallback(base, home):
+    # No multiplexer executables or sockets from the developer's session.
+    tools = home / "empty-bin"
+    tools.mkdir(mode=0o700)
+    command = [
+        "env",
+        "-i",
+        f"HOME={home}",
+        f"PATH={tools}",
+        *base,
+        "mcp",
+        "serve",
+        "--host",
+        "codex",
+    ]
+    meta = {"threadId": str(uuid.uuid4()), "sessionId": "fixture"}
+    with closing(Client(command, client_name="codex-mcp-client")) as client:
+        client.call("gent_register", {"provider": "codex", "name": "demo"}, meta=meta)
+        args = {"request_id": client.request_id(meta=meta), "purpose": "Demo"}
+        first = client.call(TOOL, args, meta=meta)[0]
+        assert first["created"] and first["state"] == "pending"
+        assert first["command"] == "gent secret enter " + args["request_id"]
+        assert first.pop("fallback_reason") == "no_matching_terminal"
+        assert client.call(TOOL, args, meta=meta)[0] == dict(first, created=False)
+        stored = home / "secret-requests" / args["request_id"]
+        assert "fallback_reason" not in json.loads(stored.read_bytes())
+
+
 def direct(connect, home, enter):
     # Both endpoint roles run on one private node. The network test exercises
     # the same two signed messages across separately enrolled nodes.
@@ -176,6 +204,7 @@ def exercise(base, home):
             client.call(TOOL, invalid, error=True)
         req = client.call(TOOL, args)[0]
         assert req["state"] == "pending" and req["version"] == 1 and req["created"]
+        assert "fallback_reason" not in req
         assert (
             req["chat_id"] == info["agent"]["id"]
             and req["node_id"] == info["agent"]["node_id"]
@@ -284,6 +313,7 @@ def exercise(base, home):
         refused(enter + [abandoned["request_id"]])
         assert not list((home / "secrets").iterdir())
     direct(connect, home, enter)
+    codex_fallback(base, home)
     for file in home.rglob("*"):
         if file.is_file():
             assert MARKER not in file.read_bytes(), (

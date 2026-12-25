@@ -1,7 +1,7 @@
 //! A host-bound request carries public metadata only. The terminal helper
 //! seals to a fresh local identity or to a verified receiver's one-use key.
 pub(crate) mod receiver;
-use super::{files, open, seal_bytes, terminal, tmux};
+use super::{PromptFallback, files, open, seal_bytes, terminal, tmux};
 use crate::{integration::Host, managed_file, node_home};
 use age::x25519;
 use anyhow::{Context, Result, ensure};
@@ -210,7 +210,12 @@ impl Record {
     fn output(&self, home: &Path) -> PathBuf {
         home.join("secrets").join(&self.request_id)
     }
-    fn status(&self, home: &Path, created: bool) -> Result<Value> {
+    fn status(
+        &self,
+        home: &Path,
+        created: bool,
+        fallback: Option<PromptFallback>,
+    ) -> Result<Value> {
         let state = self.current(now()?);
         let mut status = json!({"version":1,"created":created,"request_id":self.request_id,"chat_id":self.chat_id,
             "registration_generation":self.registration_generation,"node_id":self.node_id,
@@ -233,6 +238,9 @@ impl Record {
                 );
             }
             State::Pending => {
+                if let Some(reason) = fallback {
+                    status["fallback_reason"] = json!(reason);
+                }
                 status["command"] = json!(format!("gent secret enter {}", self.request_id));
                 status["next_action"] = json!(
                     "Have the user run command in a separate trusted terminal on node_name. Never run it for them. Check status with identical arguments."
@@ -300,14 +308,21 @@ fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
     Ok((record, true))
 }
 
-async fn launch(home: &Path, host: Host, id: &str) -> bool {
-    if tmux::launch(home, host, id).await {
-        return true;
-    }
+async fn launch(home: &Path, host: Host, id: &str) -> Result<(), PromptFallback> {
+    let result = tmux::launch(home, host, id).await;
     #[cfg(target_os = "linux")]
-    return super::screen::launch(home, host, id).await;
-    #[cfg(not(target_os = "linux"))]
-    false
+    if matches!(
+        result,
+        Err(PromptFallback::NoMatchingTerminal
+            | PromptFallback::ActiveCallNotVisible
+            | PromptFallback::RequestReferenceNotVisible)
+    ) {
+        match super::screen::launch(home, host, id).await {
+            Err(PromptFallback::NoMatchingTerminal) => {}
+            other => return other,
+        }
+    }
+    result
 }
 
 pub(crate) async fn request(
@@ -391,7 +406,12 @@ pub(crate) async fn request(
             message_id: None,
         },
     )?;
-    let popup = new && host != Host::Quip && launch(home, host, &record.request_id).await;
+    let popup = new && host != Host::Quip;
+    if popup && let Err(reason) = launch(home, host, &record.request_id).await {
+        // The manual helper may already have claimed the request during
+        // discovery. Only the original pending response carries a reason.
+        return Record::load(&dir, &record.request_id)?.status(home, new, Some(reason));
+    }
     if popup || record.current(now()?) == State::Entering {
         let start = tokio::time::Instant::now();
         loop {
@@ -401,11 +421,15 @@ pub(crate) async fn request(
                 || start.elapsed() >= Duration::from_secs(20)
                 || (updated.state == State::Pending && start.elapsed() >= Duration::from_secs(2))
             {
-                return updated.status(home, new);
+                return updated.status(
+                    home,
+                    new,
+                    popup.then_some(PromptFallback::PromptNotClaimed),
+                );
             }
         }
     }
-    record.status(home, new)
+    record.status(home, new, None)
 }
 
 // The menu is a snapshot. Never wait for terminal input under requests.lock,

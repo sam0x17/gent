@@ -8,6 +8,26 @@ mod terminal;
 mod tests;
 mod tmux;
 
+// Only these public categories may cross MCP. Never return process, session,
+// display, command output or page data from terminal discovery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum PromptFallback {
+    NoMatchingTerminal,
+    TerminalTooSmall,
+    AmbiguousTerminal,
+    TerminalChanged,
+    ActiveCallNotVisible,
+    RequestReferenceNotVisible,
+    LookupTimedOut,
+    LaunchFailed,
+    PromptNotClaimed,
+    #[cfg(target_os = "linux")]
+    ScreenWindowUnverified,
+    #[cfg(target_os = "linux")]
+    ScreenPageUnavailable,
+}
+
 use age::{
     armor::{ArmoredReader, ArmoredWriter, Format},
     secrecy::ExposeSecret,
