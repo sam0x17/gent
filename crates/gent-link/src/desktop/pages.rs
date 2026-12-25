@@ -288,7 +288,7 @@ impl Pages {
                 if cfg!(target_os = "macos")
                     && let Err(error) = crate::service::boot::verify(home).await
                 {
-                    reply["notice"] = json!(format!("Startup at boot: {error}"));
+                    reply["boot_error"] = json!(error.to_string());
                 }
                 Ok(reply)
             }

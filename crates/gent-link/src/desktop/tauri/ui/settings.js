@@ -22,6 +22,11 @@ window.gentSettings = (() => {
   });
   const channelNotice = el("p",null,"muted");
   const feedback = byId("settings-notice");
+  const bootWarning = el("div", null, "preference");
+  const bootProblem = el("span", null, "muted");
+  const repair = button("Retry boot setup", () => perform("set", {key:"boot", enabled:values.boot}));
+  bootWarning.append(bootProblem, repair);
+  let changingBoot = false;
   let channelView = {}, channelBusy = false, values = null, busy = null, draft = false, enrolled;
   let requestFocus;
   function sync() {
@@ -30,6 +35,9 @@ window.gentSettings = (() => {
       if (!busy) box.checked = values?.[key] === true;
       box.disabled = !!busy || typeof values?.[key] !== "boolean";
     }
+    bootWarning.hidden = !bootProblem.textContent || typeof values?.boot !== "boolean";
+    switches.get("boot").indeterminate = !bootWarning.hidden;
+    repair.disabled = !!busy;
     edit.disabled = !!busy || !values || enrolled === false;
     for (const id of ["discard","save","publish","config-text"]) byId(id).disabled = !!busy;
     editor.hidden = !draft; form.hidden = draft;
@@ -38,6 +46,7 @@ window.gentSettings = (() => {
     if (busy) return;
     requestFocus = document.activeElement;
     if (op === "settings") window.gentUI.checking("settings",true);
+    changingBoot = op === "set" && fields.key === "boot";
     busy = op; sync(); notice("settings-notice","");
     if (op === "set") switches.get(fields.key).closest(".preference").after(feedback);
     else if (op === "settings") form.before(feedback);
@@ -72,6 +81,7 @@ window.gentSettings = (() => {
       if (hint) label.append(el("span",hint,"muted"));
       box.addEventListener("change",() => perform("set",{key,enabled:box.checked}));
       switches.set(key,box); row.append(label,box); card.append(row);
+      if (key === "boot") card.append(bootWarning);
       if (key === "updates") {
         const section=el("div",null,"preference"), label=el("label","Cluster release channel");
         channel.id="release-channel"; label.htmlFor=channel.id;
@@ -103,6 +113,10 @@ window.gentSettings = (() => {
     busy = null;
     if (operation === "settings" && reply.error) values = null;
     if (reply.values) values = reply.values;
+    if (operation === "settings" || (changingBoot && !reply.error)) {
+      bootProblem.textContent = reply.boot_error || "";
+    }
+    changingBoot = false;
     if (typeof reply.document === "string") { draft = true; text.value = reply.document; }
     else if (!reply.error && (reply.saved || !reply.values)) { draft = false; text.value = ""; }
     sync();
