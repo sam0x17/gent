@@ -359,6 +359,13 @@ pub(crate) fn gent_bridge(
         "send" if crate::popout::is_window(window.label()) => {
             crate::popout::send(&window, value).map(|()| None)
         }
+        "seal_entry"
+            if window.label() == MAIN
+                && window.is_visible().unwrap_or(false)
+                && window.is_focused().unwrap_or(false) =>
+        {
+            crate::private_entry::seal(value).map(Some)
+        }
         "send" if window.label() == MAIN => protocol::send(value).map(|()| None),
         "release_board" => {
             window

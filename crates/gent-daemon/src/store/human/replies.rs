@@ -52,6 +52,10 @@ impl StoreSession<'_> {
             );
             return Ok(json!({"message_id":mid,"duplicate":true,"thread":old.thread}));
         }
+        ensure!(
+            !parent.private_entry(),
+            "use Gent Secrets private entry for this request"
+        );
         ensure!(!parent.deleted, "message was deleted, refresh the thread");
         ensure!(text.len() <= 32768 && !text.contains('\0'), "invalid reply");
         let closed = self.human_doc(&format!("closed/{message_id}"))?.is_some();
@@ -96,6 +100,7 @@ impl StoreSession<'_> {
         )?;
         let msg = self.message(&mid)?;
         let reply = Entry {
+            card: None,
             deleted: false,
             id: mid,
             thread: parent.thread.clone(),
@@ -164,6 +169,7 @@ impl StoreSession<'_> {
             text.push('…');
         }
         let doc = Doc::Entry(Box::new(Entry {
+            card: None,
             deleted: false,
             id: m.id.clone(),
             thread: parent.thread,

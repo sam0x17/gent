@@ -875,6 +875,9 @@ pub enum ConfigurationEdit {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerOp {
+    SecretEntry {
+        action: Box<secret_handoff::EntryAction>,
+    },
     SecretTransfer {
         transfer: Box<secret_handoff::Transfer>,
     },

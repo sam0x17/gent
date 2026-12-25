@@ -19,6 +19,7 @@ from desktop_board_windows_fixture import exercise_board_windows
 from desktop_directory_fixture import exercise_nodes, exercise_chats
 from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, visible_windows, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
+from desktop_private_entry_fixture import exercise_private_entry
 from desktop_tray_fixture import TrayHost
 from desktop_machine_fixture import exercise as exercise_machine, exercise_progress
 from desktop_tray_stall_fixture import exercise_linux as exercise_tray_stall
@@ -384,6 +385,7 @@ def exercise(cli, home, env, publisher, agent, nodes, tray):
         click(process, pyatspi.ROLE_PAGE_TAB, "Chats")
         exercise_chats(process, cli, env, home, agent)
         exercise_inbox(process, cli, env, publisher, agent)
+        exercise_private_entry(process, cli, home, env)
         check_panels(process, home)
         settings = wait_for(process, lambda: find(pyatspi.ROLE_PAGE_TAB, "Settings"), "WebKit Settings tab")
         assert settings.queryAction().doAction(0)

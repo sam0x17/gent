@@ -33,7 +33,9 @@ pub const CHAT_PROFILE_CAPABILITY: u8 = 20;
 pub const CHAT_VOLUME_CAPABILITY: u8 = 21;
 // V22 distinguishes deleted Inbox entries from legacy redacted placeholders.
 pub const INBOX_DELETE_CAPABILITY: u8 = 22;
-pub const CURRENT_CAPABILITY: u8 = INBOX_DELETE_CAPABILITY;
+// V23 carries authenticated, value-free Gent Secrets cards and sealed answers.
+pub const SECRET_ENTRY_CAPABILITY: u8 = 23;
+pub const CURRENT_CAPABILITY: u8 = SECRET_ENTRY_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -56,6 +58,7 @@ pub const NEGOTIATED: &[u8] = &[
     CHAT_PROFILE_CAPABILITY,
     CHAT_VOLUME_CAPABILITY,
     INBOX_DELETE_CAPABILITY,
+    SECRET_ENTRY_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

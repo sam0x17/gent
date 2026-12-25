@@ -1,5 +1,6 @@
 //! A host-bound request carries public metadata only. The terminal helper
 //! seals to a fresh local identity or to a verified receiver's one-use key.
+mod desktop;
 pub(crate) mod receiver;
 use super::{PromptFallback, files, open, seal_bytes, terminal, tmux};
 use crate::{integration::Host, managed_file, node_home};
@@ -58,17 +59,7 @@ struct Input {
     purpose: String,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-enum State {
-    Pending,
-    Entering,
-    Installed,
-    Sent,
-    Cancelled,
-    Failed,
-    Expired,
-}
+use gent_protocol::secret_handoff::EntryState as State;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +75,10 @@ struct Record {
     purpose: String,
     expires_at: u64,
     state: State,
+    // A terminal may be open while Desktop offers the same prompt. Only
+    // one delivery can clear this flag and take the final claim.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    terminal_open: bool,
     message_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     ready: Option<Ready>,
@@ -243,12 +238,12 @@ impl Record {
                 }
                 status["command"] = json!(format!("gent secret enter {}", self.request_id));
                 status["next_action"] = json!(
-                    "Have the user run command in a separate trusted terminal on node_name. Never run it for them. Check status with identical arguments."
+                    "Ask the user to use private entry in Gent Desktop Inbox if available, or run command in a separate trusted terminal on node_name. Never ask for the value in chat. Never run it for them. Check status with identical arguments."
                 );
             }
             State::Entering => {
                 status["next_action"] = json!(
-                    "Wait by repeating gent_secret_request with identical arguments. Never create a second request."
+                    "The user can use the open private terminal or Enter privately in Gent Desktop Inbox if still offered. Check status with identical arguments. Never create a second request."
                 )
             }
             _ => {
@@ -403,9 +398,15 @@ pub(crate) async fn request(
             host,
             expires_at,
             state: State::Pending,
+            terminal_open: false,
             message_id: None,
         },
     )?;
+    // Desktop is an additional route. An older daemon or a node that
+    // cannot participate in Inbox must still support private terminal entry.
+    if desktop::available(&record, now()?) {
+        let _ = desktop::watch(home, &dir, &record, new).await;
+    }
     let popup = new && host != Host::Quip;
     if popup && let Err(reason) = launch(home, host, &record.request_id).await {
         // The manual helper may already have claimed the request during
@@ -429,7 +430,7 @@ pub(crate) async fn request(
             }
         }
     }
-    record.status(home, new, None)
+    Record::load(&dir, &record.request_id)?.status(home, new, None)
 }
 
 // The menu is a snapshot. Never wait for terminal input under requests.lock,
@@ -501,7 +502,7 @@ pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
             }
         },
     };
-    let mut record = {
+    let record = {
         let _lock = managed_file::lock(&dir.join("requests.lock"))?;
         let mut record = select(&dir, &id, &args)?;
         ensure!(
@@ -513,11 +514,76 @@ pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
         config::private_dir(&home.join("secrets"))?;
         ensure!(!record.output(home).try_exists()?, "output already exists");
         record.state = State::Entering;
+        record.terminal_open = true;
         record.save(&dir)?;
         record
     };
-    let result = submit(home, &record, attached).await;
-    record.state = match &result {
+    let input = async {
+        verify_target(home, &record).await?;
+        terminal::prompt(
+            record.choice(),
+            &record.node_name,
+            record.expires_at,
+            attached,
+            || Ok(Record::load(&dir, &id)?.terminal_open),
+        )
+    }
+    .await;
+    let mut record = claim(&dir, &record, true)?;
+    desktop::update(home, &record).await;
+    let result = async {
+        let Some(bytes) = input? else { return Ok(None) };
+        let key = record.ready.is_none().then(x25519::Identity::generate);
+        let recipient = match &record.ready {
+            Some(ready) => super::parse_recipient(&ready.public_key)?,
+            None => key.as_ref().context("no local recipient")?.to_public(),
+        };
+        let armor = String::from_utf8(seal_bytes(&recipient, &bytes)?)?;
+        drop(bytes);
+        deliver(home, &record, armor, key.as_ref()).await.map(Some)
+    }
+    .await;
+    finish(home, &dir, &mut record, &result).await?;
+    if result?.is_none() {
+        eprintln!("Gent secret request cancelled.");
+    } else if record.ready.is_some() {
+        eprintln!("Gent accepted the encrypted transfer. Destination installation is unconfirmed.");
+    } else {
+        eprintln!("Gent saved a new private file for this chat.");
+    }
+    Ok(())
+}
+
+fn claim(dir: &Path, expected: &Record, terminal: bool) -> Result<Record> {
+    let _lock = managed_file::lock(&dir.join("requests.lock"))?;
+    let mut record = Record::load(dir, &expected.request_id)?;
+    ensure!(
+        record.cluster_id == expected.cluster_id
+            && record.node_id == expected.node_id
+            && record.node_name == expected.node_name
+            && record.host == expected.host
+            && record.chat_id == expected.chat_id
+            && record.chat_name == expected.chat_name
+            && record.registration_generation == expected.registration_generation
+            && record.purpose == expected.purpose
+            && record.ready == expected.ready
+            && ((record.state == State::Pending && !terminal)
+                || (record.state == State::Entering && record.terminal_open)),
+        "private request already handled or changed"
+    );
+    record.terminal_open = false;
+    record.state = State::Entering;
+    record.save(dir)?;
+    Ok(record)
+}
+
+async fn finish(
+    home: &Path,
+    dir: &Path,
+    record: &mut Record,
+    result: &Result<Option<String>>,
+) -> Result<()> {
+    record.state = match result {
         Ok(Some(message)) => {
             record.message_id = Some(message.clone());
             if record.ready.is_some() {
@@ -530,22 +596,36 @@ pub(crate) async fn enter(home: &Path, args: Args) -> Result<()> {
         Err(_) if now()? >= record.expires_at => State::Expired,
         Err(_) => State::Failed,
     };
-    record.save(&dir)?;
-    if result?.is_none() {
-        eprintln!("Gent secret request cancelled.");
-    } else if record.ready.is_some() {
-        eprintln!("Gent accepted the encrypted transfer. Destination installation is unconfirmed.");
-    } else {
-        eprintln!("Gent saved a new private file for this chat.");
-    }
+    record.save(dir)?;
+    desktop::update(home, record).await;
     Ok(())
 }
 
-async fn submit(
-    home: &Path,
-    record: &Record,
-    attached: impl Fn() -> Result<()>,
-) -> Result<Option<String>> {
+fn direct(record: &Record, ready: &Ready, step: Step) -> OwnerOp {
+    transfer(
+        &record.request_id,
+        &record.purpose,
+        &record.chat_id,
+        &ready.recipient.chat_id,
+        record.registration_generation,
+        step,
+    )
+}
+
+async fn verify_target(home: &Path, record: &Record) -> Result<()> {
+    ensure!(now()? < record.expires_at, "secret request expired");
+    ensure!(
+        gent_daemon::machine::paused(home)?.is_none(),
+        "Gent is passive on this machine"
+    );
+    let cfg = node_home::inspect(home)?;
+    ensure!(
+        cfg.cluster.id == record.cluster_id
+            && cfg.node.id == record.node_id
+            && cfg.node.name == record.node_name
+            && !record.output(home).try_exists()?,
+        "secret request unavailable"
+    );
     let target = crate::owner(
         home,
         OwnerOp::Agent {
@@ -560,40 +640,27 @@ async fn submit(
             && target["registration_generation"] == record.registration_generation,
         "chat registration changed"
     );
-    let direct = |ready: &Ready, step| {
-        transfer(
-            &record.request_id,
-            &record.purpose,
-            &record.chat_id,
-            &ready.recipient.chat_id,
-            record.registration_generation,
-            step,
-        )
-    };
     if let Some(ready) = &record.ready {
-        let current: Ready =
-            serde_json::from_value(crate::owner(home, direct(ready, Step::Inspect)).await?)?;
+        let current: Ready = serde_json::from_value(
+            crate::owner(home, direct(record, ready, Step::Inspect)).await?,
+        )?;
         ensure!(current == *ready, "secret transfer changed before entry");
     }
-    let Some(bytes) = terminal::prompt(
-        record.choice(),
-        &record.node_name,
-        record.expires_at,
-        attached,
-    )?
-    else {
-        return Ok(None);
-    };
-    ensure!(now()? < record.expires_at, "secret request expired");
+    Ok(())
+}
+
+async fn deliver(
+    home: &Path,
+    record: &Record,
+    armor: String,
+    key: Option<&x25519::Identity>,
+) -> Result<String> {
+    verify_target(home, record).await?;
     if let Some(ready) = &record.ready {
-        let armor = String::from_utf8(seal_bytes(
-            &super::parse_recipient(&ready.public_key)?,
-            &bytes,
-        )?)?;
-        drop(bytes);
         let sent = crate::owner(
             home,
             direct(
+                record,
                 ready,
                 Step::Send {
                     expected: Box::new(ready.clone()),
@@ -602,16 +669,12 @@ async fn submit(
             ),
         )
         .await?;
-        return Ok(Some(
-            sent["message_id"]
-                .as_str()
-                .context("missing transfer receipt")?
-                .to_owned(),
-        ));
+        return Ok(sent["message_id"]
+            .as_str()
+            .context("missing transfer receipt")?
+            .to_owned());
     }
-    let key = x25519::Identity::generate();
-    let armor = String::from_utf8(seal_bytes(&key.to_public(), &bytes)?)?;
-    drop(bytes);
+    let key = key.context("missing local identity")?;
     // Keep the private identity in this helper only. Even local daemon IPC
     // carries standard age armor, and the owner transaction checks delivery.
     let operation = OwnerOp::SecretDeliver {
@@ -629,10 +692,10 @@ async fn submit(
     let envelope = receipt["armor"]
         .as_str()
         .context("missing sealed handoff")?;
-    let value = open(&key, envelope.as_bytes())
+    let value = open(key, envelope.as_bytes())
         .map_err(|_| anyhow::anyhow!("cannot open sealed handoff"))?;
     ensure!(now()? < record.expires_at, "secret request expired");
     config::private_dir(&home.join("secrets"))?;
     files::publish(&record.output(home), |file| file.write_all(&value))?;
-    Ok(Some(id.to_owned()))
+    Ok(id.to_owned())
 }

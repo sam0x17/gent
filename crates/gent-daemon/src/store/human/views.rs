@@ -30,7 +30,7 @@ impl StoreSession<'_> {
         )
     }
     pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
-        let mut stmt=self.db.prepare("SELECT doc FROM human_items m WHERE k GLOB 'm/*' AND deleted=0 AND json_extract(doc,'$.chat')=?1 AND json_extract(doc,'$.question')
+        let mut stmt=self.db.prepare("SELECT doc FROM human_items m WHERE k GLOB 'm/*' AND deleted=0 AND json_extract(doc,'$.chat')=?1 AND json_extract(doc,'$.question') AND json_extract(doc,'$.fingerprint') NOT LIKE 'secret:%'
         AND NOT EXISTS(SELECT 1 FROM human_items c WHERE c.k='closed/'||json_extract(m.doc,'$.id'))
         UNION ALL SELECT entry FROM human_held WHERE chat=?1 LIMIT ?2")?;
         let mut entries = Vec::new();
@@ -83,7 +83,9 @@ impl StoreSession<'_> {
         let catalog = self.tag_catalog()?;
         let mut query = self.db.prepare(
             "SELECT json_extract(m.doc,'$.chat'), json_extract(coalesce(t.doc,m.doc),'$.tags'),
-                    c.k IS NULL AND json_extract(m.doc,'$.question'), r.k IS NULL
+                    c.k IS NULL AND json_extract(m.doc,'$.question') AND
+                     (m.card IS NULL OR (json_extract(m.doc,'$.at')>?1 AND NOT EXISTS
+                       (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3)))), r.k IS NULL
              FROM human_items m
              LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
              LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
@@ -91,7 +93,9 @@ impl StoreSession<'_> {
              WHERE m.k GLOB 'm/*' AND m.deleted=0 AND NOT json_extract(m.doc,'$.user')
                AND (r.k IS NULL OR (c.k IS NULL AND json_extract(m.doc,'$.question')))",
         )?;
-        let mut rows = query.query([])?;
+        let mut rows = query.query([
+            self.timestamp - gent_protocol::secret_handoff::ENTRY_LIFETIME_SECONDS as i64
+        ])?;
         let (mut pending, mut unread) = (0, 0);
         let mut tags = BTreeMap::<String, usize>::new();
         let mut chats = BTreeMap::<String, usize>::new();
@@ -158,7 +162,7 @@ impl StoreSession<'_> {
             ensure!(filter == explicit, "chat and tag filters disagree");
         }
         let chat = chat.or(tag_chat);
-        let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL
+        let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card
          FROM human_items m
          LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
          LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
@@ -167,7 +171,9 @@ impl StoreSession<'_> {
            AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)
            AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
                (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND x.deleted=0 AND t.value=?3))
-           AND (?4=0 OR (c.k IS NULL AND json_extract(m.doc,'$.question')))
+           AND (?4=0 OR (c.k IS NULL AND json_extract(m.doc,'$.question') AND
+                (m.card IS NULL OR (json_extract(m.doc,'$.at')>?9 AND NOT EXISTS
+                   (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3))))))
            AND (?5 IS NULL OR json_extract(m.doc,'$.chat')=?5)
            AND (?6=0 OR (r.k IS NULL AND NOT json_extract(m.doc,'$.user')))
            AND (?7='' OR instr(lower(json_extract(m.doc,'$.text')),lower(?7))>0
@@ -184,7 +190,8 @@ impl StoreSession<'_> {
             chat,
             unread,
             search,
-            channel
+            channel,
+            self.timestamp - gent_protocol::secret_handoff::ENTRY_LIFETIME_SECONDS as i64
         ])?;
         let mut messages = vec![];
         let mut next = None;
@@ -192,7 +199,8 @@ impl StoreSession<'_> {
         let mut last = 0i64;
         while let Some(row) = rows.next()? {
             let body: String = row.get(1)?;
-            bytes += body.len();
+            let card: Option<String> = row.get(5)?;
+            bytes += body.len() + card.as_ref().map_or(0, String::len);
             if messages.len() == 64 || bytes > MAX_FRAME_BYTES / 3 {
                 next = Some(last);
                 break;
@@ -218,7 +226,17 @@ impl StoreSession<'_> {
             } else {
                 false
             };
+            e.card = card;
+            let secret = if e.private_entry() {
+                let displayed = self.card_view(&mut e)?;
+                e.question = displayed["state"] == "pending" && displayed["submitted"] != true;
+                Some(displayed)
+            } else {
+                None
+            };
+            e.card = None;
             let alert = !e.user
+                && (secret.is_none() || e.question)
                 && inbox::notify(
                     e.tags.iter().filter_map(|t| catalog.shared.get(t)),
                     e.question,
@@ -244,6 +262,9 @@ impl StoreSession<'_> {
                 view["chat_tag"] = json!(tag.name);
             }
             let obj = view.as_object_mut().context("invalid message")?;
+            if let Some(secret) = secret {
+                obj.insert("secret_entry".into(), secret);
+            }
             obj.remove("fingerprint");
             obj.remove("type");
             obj.insert("seq".into(), json!(last));

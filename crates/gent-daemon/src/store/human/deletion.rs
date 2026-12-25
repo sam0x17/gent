@@ -5,6 +5,7 @@ use super::*;
 
 impl Entry {
     pub(super) fn redact(&mut self) {
+        self.card = None;
         self.question = false;
         self.text = "Message deleted".into();
         self.tags.clear();

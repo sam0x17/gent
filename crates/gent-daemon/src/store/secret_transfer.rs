@@ -12,7 +12,7 @@ const MIME: &str = "application/x-gent-secret-transfer";
 const PART: &str = "transfer.gent";
 
 impl StoreSession<'_> {
-    fn secret_endpoint(&self, agent: &Agent) -> Result<Endpoint> {
+    pub(super) fn secret_endpoint(&self, agent: &Agent) -> Result<Endpoint> {
         let node = self
             .state
             .state()

@@ -15,8 +15,10 @@ use linux_tray as platform;
 use macos as platform;
 #[cfg(target_os = "macos")]
 mod macos;
+mod private_entry;
 mod protection;
 mod protocol;
+mod recipient;
 mod shell;
 mod tray_sizes;
 

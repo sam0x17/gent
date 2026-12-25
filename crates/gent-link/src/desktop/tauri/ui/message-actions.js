@@ -74,7 +74,8 @@ window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
         detail: multiple
           ? "Remove these copies from your Inbox on all devices? Messages already sent to chats and their replies will stay in place."
           : "This removes the message from your Inbox on all devices. Replies are kept.",
-        note: m.needs_input ? "This also clears the request for input without sending an answer."
+        note: m.secret_entry && m.needs_input ? "This removes private entry from Inbox. The terminal request can still be used until it expires."
+          : m.needs_input ? "This also clears the request for input without sending an answer."
           : m.user ? "Deleting from Inbox does not recall a sent message." : null,
         async remove() {
           if (scope() !== inbox) throw Error("Inbox changed. Review the message again.");

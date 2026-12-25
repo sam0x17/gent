@@ -22,6 +22,7 @@
     ready: () => call('ready'),
     hourCycle: () => call('hour_cycle'),
     editMenu: __GENT_APPKIT__ ? mode => call('edit_menu', mode) : null,
+    sealEntry: (recipient, input) => call("seal_entry", [recipient, input]),
     send: value => call('send', value),
     open: url => call('open', url),
     board: (html, interactive = false) => window.__TAURI_INTERNALS__.invoke('gent_board', {key, value: {html, interactive}}),

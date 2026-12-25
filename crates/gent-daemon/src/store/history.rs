@@ -139,6 +139,7 @@ fn clean(db: &Connection, timestamp: i64, dry_run: bool) -> Result<Value> {
         .query_map([timestamp - RETENTION], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     if !dry_run {
+        db.execute("DELETE FROM secret_answers WHERE expires<=?1", [timestamp])?;
         for id in &attachments {
             db.execute("DELETE FROM relay_attachments WHERE id=?1", [id])?;
         }

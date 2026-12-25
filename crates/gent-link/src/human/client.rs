@@ -1,6 +1,7 @@
 //! Bounded, path-free API shared by the desktop and paired web client.
 use super::*;
 use base64::{Engine, engine::general_purpose::STANDARD};
+use gent_protocol::secret_handoff::EntryAction;
 use serde::Deserialize;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::Mutex;
@@ -14,6 +15,14 @@ pub(crate) enum Envelope {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Directory,
+    SecretReview {
+        id: Uuid,
+    },
+    SecretSubmit {
+        id: Uuid,
+        binding: String,
+        armor: String,
+    },
     DesktopCursor {
         inbox: String,
         through: Option<u64>,
@@ -63,6 +72,18 @@ impl Client {
                 desktop_cursor(&self.home, &inbox, through)
             }
             Request::Previews { enabled } => previews(&self.home, enabled).map(Value::Bool),
+            Request::SecretReview { id } => {
+                self.private_entry(EntryAction::Review { id: id.to_string() })
+                    .await
+            }
+            Request::SecretSubmit { id, binding, armor } => {
+                self.private_entry(EntryAction::Submit {
+                    id: id.to_string(),
+                    binding,
+                    armor,
+                })
+                .await
+            }
             _ => self.run(request).await,
         };
         match reply {
@@ -70,8 +91,23 @@ impl Client {
             Err(error) => json!({"page":"inbox","ticket":ticket,"error":error.to_string()}),
         }
     }
+    async fn private_entry(&self, action: EntryAction) -> Result<Value> {
+        crate::owner(
+            &self.home,
+            OwnerOp::SecretEntry {
+                action: Box::new(action),
+            },
+        )
+        .await
+        .map_err(|_| {
+            anyhow::anyhow!("Private request unavailable. Refresh Inbox and check its status.")
+        })
+    }
     pub(super) async fn run(&self, request: Request) -> Result<Value> {
         match request {
+            Request::SecretReview { .. } | Request::SecretSubmit { .. } => {
+                anyhow::bail!("private entry requires Gent Desktop")
+            }
             Request::DesktopCursor { .. } | Request::Notice { .. } | Request::Previews { .. } => {
                 anyhow::bail!("native alerts unavailable")
             }
@@ -184,6 +220,31 @@ fn desktop_cursor(home: &Path, inbox: &str, through: Option<u64>) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn web_client_cannot_review_or_submit_private_answers() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let paired = Client::new(dir.path());
+        let id = Uuid::new_v4();
+        for request in [
+            Request::SecretReview { id },
+            Request::SecretSubmit {
+                id,
+                binding: "test".into(),
+                armor: "test".into(),
+            },
+        ] {
+            assert_eq!(
+                paired.run(request).await.unwrap_err().to_string(),
+                "private entry requires Gent Desktop"
+            );
+        }
+        assert!(
+            serde_json::from_value::<Request>(json!({"secret_submit":{"id":id,"value":"test"}}))
+                .is_err()
+        );
+        Ok(())
+    }
+
     #[tokio::test]
     async fn desktop_alert_position_survives_reopen_without_muting_other_devices() -> Result<()> {
         let dir = tempfile::tempdir()?;

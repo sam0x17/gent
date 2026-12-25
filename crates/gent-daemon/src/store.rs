@@ -449,6 +449,17 @@ impl Store {
             {
                 !projection_pending
             }
+            Request::Owner {
+                action: OwnerOp::SecretEntry { action },
+                ..
+            } if matches!(
+                **action,
+                gent_protocol::secret_handoff::EntryAction::Review { .. }
+                    | gent_protocol::secret_handoff::EntryAction::Collect { .. }
+            ) =>
+            {
+                !projection_pending
+            }
             // The suspension preflight only reads signed membership and local authority,
             // even if an earlier configuration still needs filesystem projection.
             Request::Owner {
@@ -1021,6 +1032,7 @@ impl StoreSession<'_> {
     fn owner(&mut self, action: OwnerOp, health: &crate::sync::health::Health) -> Result<Value> {
         match action {
             OwnerOp::HumanInbox { action } => self.human_owner(*action),
+            OwnerOp::SecretEntry { action } => self.secret_entry(*action),
             OwnerOp::SecretTransfer { transfer } => self.secret_transfer(*transfer),
             OwnerOp::SecretDeliver {
                 recipient,

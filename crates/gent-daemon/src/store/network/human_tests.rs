@@ -1432,3 +1432,140 @@ async fn direct_chat_replies_follow_the_chat_tag_without_enrolling() -> Result<(
     assert_eq!(owner(&mut p, 0, Action::Settings)?["chats"], json!({}));
     Ok(())
 }
+
+#[tokio::test]
+async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment() -> Result<()> {
+    use gent_protocol::secret_handoff::{Endpoint, EntryAction as Op, EntryState, Ready};
+    let mut p = cluster().await?;
+    let request_id = Uuid::now_v7().to_string();
+    let key = age::x25519::Identity::generate();
+    let who = p.agent(1, AgentOp::Identity)?;
+    let local = Endpoint {
+        chat_id: p.agents[1].clone(),
+        node_id: p.stores[1].config.node.id.clone(),
+        node_name: p.stores[1].config.node.name.clone(),
+        chat_name: who["agent"]["name"].as_str().unwrap().into(),
+        generation: who["registration_generation"].as_u64().unwrap(),
+    };
+    let ready = Ready {
+        cluster_id: p.stores[1].config.cluster.id.clone(),
+        request_id: request_id.clone(),
+        purpose: "Synthetic test".into(),
+        collector: local.clone(),
+        recipient: local.clone(),
+        public_key: key.to_public().to_string(),
+    };
+    let op = |action| OwnerOp::SecretEntry {
+        action: Box::new(action),
+    };
+    let publish = op(Op::Publish {
+        ready: ready.clone(),
+    });
+    assert!(p.owner(0, publish.clone()).is_err());
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=22", [])?;
+    }
+    let card = p.owner(1, publish.clone())?;
+    let id = card["id"].as_str().unwrap().to_owned();
+    assert_eq!(p.owner(1, publish)?, card);
+    p.pump();
+    assert_eq!(list(&mut p, 0)?, json!([]), "no text reply on legacy peers");
+    renew(&mut p)?;
+    assert_eq!(p.agent(1, AgentOp::UserContext)?["enrolled"], false);
+    assert!(p.agent(1, AgentOp::UserContext)?.get("pending").is_none());
+    let items = list(&mut p, 0)?;
+    assert_eq!(items[0]["secret_entry"]["state"], "pending");
+    assert!(items[0]["chat_tag"].is_string());
+    assert_eq!(items[0]["needs_input"], true);
+    assert!(!items.to_string().contains(&ready.public_key));
+    assert!(
+        owner(
+            &mut p,
+            0,
+            Action::Reply {
+                message_id: id.clone(),
+                request_id: Uuid::now_v7().to_string(),
+                text: "never route private answers here".into(),
+                answers: BTreeMap::new(),
+                files: BTreeMap::new(),
+                attachments: vec![]
+            }
+        )
+        .is_err()
+    );
+    assert!(
+        p.agent(
+            1,
+            AgentOp::UserResolve {
+                message_id: id.clone(),
+                withdraw: false
+            }
+        )
+        .is_err()
+    );
+    let review = op(Op::Review { id: id.clone() });
+    let stored: String = p.stores[0].db.query_row(
+        "SELECT card FROM human_items WHERE card IS NOT NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    p.stores[0].db.execute(
+        "UPDATE human_items SET card='invalid' WHERE card IS NOT NULL",
+        [],
+    )?;
+    assert!(p.owner(0, review.clone()).is_err());
+    assert_eq!(list(&mut p, 0)?[0]["secret_entry"]["state"], "unavailable");
+    p.stores[0].db.execute(
+        "UPDATE human_items SET card=?1 WHERE card IS NOT NULL",
+        [stored],
+    )?;
+    let verified = p.owner(0, review.clone())?;
+    assert_eq!(verified["ready"], json!(ready));
+    let synthetic = b"synthetic-fixture";
+    let armor = age::encrypt_and_armor(&key.to_public(), synthetic)?;
+    let submit = |binding: String| {
+        op(Op::Submit {
+            id: id.clone(),
+            binding,
+            armor: armor.clone(),
+        })
+    };
+    assert!(p.owner(0, submit("wrong".into())).is_err());
+    let entry = submit(verified["binding"].as_str().unwrap().to_owned());
+    assert_eq!(p.owner(0, entry.clone())?, json!({"submitted":true}));
+    assert!(p.owner(0, entry).is_err());
+    let submitted = list(&mut p, 0)?;
+    assert_eq!(submitted[0]["secret_entry"]["submitted"], true);
+    assert_eq!(submitted[0]["needs_input"], false);
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
+    p.pump();
+    let collect = op(Op::Collect { ready });
+    assert!(p.owner(0, collect.clone()).is_err());
+    assert_eq!(p.owner(1, collect.clone())?, armor);
+    let state = |state| {
+        op(Op::State {
+            chat: local.chat_id.clone(),
+            request_id: request_id.clone(),
+            state,
+        })
+    };
+    assert!(p.owner(0, state(EntryState::Installed)).is_err());
+    p.owner(1, state(EntryState::Entering))?;
+    assert!(p.owner(1, collect)?.is_null());
+    p.owner(1, state(EntryState::Installed))?;
+    p.pump();
+    assert!(p.owner(0, review).is_err());
+    for i in 0..2 {
+        let rows = list(&mut p, i)?;
+        assert_eq!(rows.as_array().unwrap().len(), 1);
+        let m = &rows[0];
+        assert_eq!(m["id"], id);
+        assert_eq!(m["needs_input"], false);
+        assert_eq!(m["read"], true);
+        assert_eq!(m["secret_entry"]["state"], "installed");
+        assert!(m["text"].as_str().unwrap().contains("••••••••"));
+        assert!(!m.to_string().contains("synthetic-fixture"));
+        assert!(!m.to_string().contains("AGE ENCRYPTED"));
+    }
+    Ok(())
+}

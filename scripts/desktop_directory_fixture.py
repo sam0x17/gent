@@ -48,14 +48,18 @@ def cancel(process, verb):
     wait_for(process, lambda: not find(pyatspi.ROLE_DIALOG, verb, exact=True), "cancelled " + verb)
 
 
-def submit_name(process, dialog, kind, old, name):
-    entry = find(pyatspi.ROLE_ENTRY, "New " + kind + " name", root=dialog)
-    assert entry.queryText().getText(0, -1) == old
+def focus_desktop():
     # AT-SPI can activate a background window's controls; XTest sends typing to X11's focused window.
     window, = subprocess.check_output(
         ["xdotool", "search", "--onlyvisible", "--name", "^Gent Desktop$"], text=True).splitlines()
     subprocess.run(["xdotool", "windowactivate", "--sync", window, "windowfocus", "--sync", window],
                    check=True, timeout=5)
+
+
+def submit_name(process, dialog, kind, old, name):
+    entry = find(pyatspi.ROLE_ENTRY, "New " + kind + " name", root=dialog)
+    assert entry.queryText().getText(0, -1) == old
+    focus_desktop()
     assert entry.queryComponent().grabFocus()
     wait_for(process, lambda: entry.getState().contains(pyatspi.STATE_FOCUSED), "focused rename field")
     subprocess.run(["xdotool", "key", "ctrl+a"], check=True)
@@ -84,6 +88,9 @@ def keyboard_menu(process, remote):
     trigger = wait_for(process, lambda: find(None, f"More actions for {remote['name']} ({remote['id']})",
                                               exact=True, showing=False), "remote node menu trigger")
     trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    # After closing a tray menu and resizing, the active window may
+    # still lack X11 keyboard focus even when the AX control has focus.
+    focus_desktop()
     assert trigger.queryComponent().grabFocus()
     wait_for(process, lambda: trigger.getState().contains(pyatspi.STATE_FOCUSED), "node menu trigger focused")
     subprocess.run(["xdotool", "key", "Down"], check=True)

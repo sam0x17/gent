@@ -11,6 +11,7 @@ mod placement;
 mod replication;
 mod replies;
 mod rooms;
+mod secrets;
 mod tags;
 mod views;
 
@@ -43,6 +44,8 @@ struct Entry {
     fields: Vec<Field>,
     reply_to: Option<String>,
     fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submission: Option<String>,
     attachments: Vec<FileDescriptor>,
@@ -216,6 +219,21 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         INSERT OR IGNORE INTO human_usage VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS human_usage_add AFTER INSERT ON human_items BEGIN UPDATE human_usage SET bytes=bytes+length(CAST(NEW.doc AS BLOB)); END;
         CREATE TRIGGER IF NOT EXISTS human_usage_drop AFTER DELETE ON human_items BEGIN UPDATE human_usage SET bytes=bytes-length(CAST(OLD.doc AS BLOB)); END;")?;
+    // Keep signed card metadata out of every older projection. Even an
+    // offline rollback can still display the public, masked history.
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='card'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE human_items ADD COLUMN card TEXT;")?;
+    }
+    db.execute_batch("CREATE TABLE IF NOT EXISTS secret_answers (
+        id TEXT PRIMARY KEY, expires INTEGER NOT NULL, armor TEXT);
+        CREATE INDEX IF NOT EXISTS secret_expiry ON secret_answers(expires);
+        CREATE TRIGGER IF NOT EXISTS human_card_add AFTER INSERT ON human_items WHEN NEW.card IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.card); END;
+        CREATE TRIGGER IF NOT EXISTS human_card_drop AFTER DELETE ON human_items WHEN OLD.card IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes-length(OLD.card); END;")?;
     // Keep the base document readable by a rolled-back V17 binary.
     if !db
         .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='style'")?
@@ -252,6 +270,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE VIEW IF NOT EXISTS human_latest AS
         SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.deleted=1 THEN json_set(c.doc,'$.deleted',json('true')) ELSE c.doc END AS doc
         FROM human_current c JOIN human_items m ON c.seq=m.seq;
+        CREATE VIEW IF NOT EXISTS human_cards AS
+        SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.card IS NULL THEN c.doc ELSE json_set(c.doc,'$.card',m.card) END AS doc
+        FROM human_latest c JOIN human_items m ON c.seq=m.seq;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_add AFTER INSERT ON human_items WHEN NEW.lifetime IS NOT NULL
             BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.lifetime); END;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_drop AFTER DELETE ON human_items WHEN OLD.lifetime IS NOT NULL
@@ -263,7 +284,7 @@ impl StoreSession<'_> {
     fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
         let body: Option<String> = self
             .db
-            .query_row("SELECT doc FROM human_latest WHERE k=?1", [key], |r| {
+            .query_row("SELECT doc FROM human_cards WHERE k=?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -329,8 +350,8 @@ impl StoreSession<'_> {
         let current: Option<(i64, String, i64, u8, bool)> = self
             .db
             .query_row(
-                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0),
-                 2*(lifetime IS NOT NULL)+(style IS NOT NULL),deleted FROM human_items WHERE k=?1",
+                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0)+coalesce(length(card),0),
+                 4*(card IS NOT NULL)+2*(lifetime IS NOT NULL)+(style IS NOT NULL),deleted FROM human_items WHERE k=?1",
                 [&k],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -353,8 +374,14 @@ impl StoreSession<'_> {
             Doc::Tag { lifetime, .. } => lifetime.take().map(|v| json!({"lifetime":v}).to_string()),
             _ => None,
         };
-        let (doc, style) = tags::split_style(doc);
-        let detail = 2 * u8::from(lifetime.is_some()) + u8::from(style.is_some());
+        let (mut doc, style) = tags::split_style(doc);
+        let card = match &mut doc {
+            Doc::Entry(entry) => entry.card.take(),
+            _ => None,
+        };
+        let detail = 4 * u8::from(card.is_some())
+            + 2 * u8::from(lifetime.is_some())
+            + u8::from(style.is_some());
         // A delayed copy, even at a higher clock, cannot resurrect a message.
         if !answer_wins
             && current.as_ref().is_some_and(|(c, o, _, styled, removed)| {
@@ -377,7 +404,11 @@ impl StoreSession<'_> {
             return Ok(false);
         }
         let body = serde_json::to_string(&doc)?;
-        ensure!(body.len() <= MAX_RECORD, "inbox record too large");
+        let card_bytes = card.as_ref().map_or(0, String::len);
+        ensure!(
+            body.len() + card_bytes <= MAX_RECORD,
+            "inbox record too large"
+        );
         let used: i64 = self
             .db
             .query_row("SELECT bytes FROM human_usage", [], |r| r.get(0))?;
@@ -391,6 +422,7 @@ impl StoreSession<'_> {
         };
         if used - current.as_ref().map_or(0, |r| r.2)
             + (body.len()
+                + card_bytes
                 + style.as_ref().map_or(0, String::len)
                 + lifetime.as_ref().map_or(0, String::len)) as i64
             > limit
@@ -403,13 +435,17 @@ impl StoreSession<'_> {
             self.db.execute("UPDATE human_peers SET cursor=0 WHERE peer IN (SELECT n.peer FROM network_events n JOIN human_outbox o ON o.event=n.id WHERE o.away<>?1)",[enabled])?;
             self.db.execute("UPDATE network_events SET cancelled=1 WHERE id IN (SELECT event FROM human_outbox WHERE away<>?1)",[enabled])?;
         }
+        if deleted || matches!(&doc,Doc::Entry(e) if e.private_entry() && !e.question) {
+            self.db
+                .execute("DELETE FROM secret_answers WHERE id=?1", [&k[2..]])?;
+        }
         if current.is_some() {
             self.db
                 .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
         }
         self.db.execute(
-            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-            params![k, clock, origin, body, style, lifetime, deleted],
+            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted,card) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![k, clock, origin, body, style, lifetime, deleted, card],
         )?;
         Ok(true)
     }
@@ -485,7 +521,7 @@ impl StoreSession<'_> {
                 if item.deleted {
                     return Ok(json!({"duplicate":true,"resolved":true}));
                 }
-                ensure!(item.question, UNAVAILABLE);
+                ensure!(item.question && !item.private_entry(), UNAVAILABLE);
                 if let Some(status) = self.human_doc(&format!("closed/{message_id}"))? {
                     return Ok(json!({"duplicate":true,"status":status}));
                 }
@@ -599,6 +635,7 @@ impl StoreSession<'_> {
                     );
                 }
                 let doc = Doc::Entry(Box::new(Entry {
+                    card: None,
                     deleted: false,
                     id: mid.clone(),
                     thread: thread.clone(),

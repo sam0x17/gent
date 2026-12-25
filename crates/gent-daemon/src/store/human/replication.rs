@@ -7,7 +7,7 @@ use crate::messages::{
     Event,
     wire::{
         INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY,
-        INBOX_TAGS_CAPABILITY,
+        INBOX_TAGS_CAPABILITY, SECRET_ENTRY_CAPABILITY,
     },
 };
 
@@ -47,6 +47,7 @@ impl StoreSession<'_> {
         let availability = self.config.availability()?.effective();
         // Keep the existing 0/1 projections readable by V17 and V18.
         let projection = match self.wire_version(peer)? {
+            SECRET_ENTRY_CAPABILITY.. => 4u8,
             INBOX_DELETE_CAPABILITY.. => 3u8,
             INBOX_TAG_LIFETIME_CAPABILITY.. => 2u8,
             INBOX_TAGS_CAPABILITY.. => 1,
@@ -60,28 +61,42 @@ impl StoreSession<'_> {
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
-        // Replay once when a peer gains richer tag metadata. The same-clock merge
-        // enriches old settings without duplicating messages or alerts.
-        if previous.is_some_and(|level| level < projection)
-            && (previous != Some(2)
-                || self
-                    .db
-                    .prepare_cached("SELECT 1 FROM human_items WHERE deleted=1")?
-                    .exists([])?)
+        // A peer gaining signed prompts needs any cards from before its
+        // cursor, just as a peer gaining deletion support needs tombstones.
+        if let Some(old) = previous.filter(|&level| level < projection)
+            && (old < 2
+                || (old == 2
+                    && self
+                        .db
+                        .prepare_cached("SELECT 1 FROM human_items WHERE deleted=1")?
+                        .exists([])?)
+                || (projection == 4
+                    && self
+                        .db
+                        .prepare_cached("SELECT 1 FROM human_items WHERE card IS NOT NULL")?
+                        .exists([])?))
         {
             cursor = 0;
         }
         let mut records = Vec::new();
         let mut bytes = 0;
-        let mut q = self.db.prepare(if projection == 3 {
-            "SELECT seq,clock,origin,doc FROM human_latest WHERE seq>?1 ORDER BY seq LIMIT 65"
-        } else if projection == 2 {
-            "SELECT seq,clock,origin,doc FROM human_current WHERE seq>?1 ORDER BY seq LIMIT 65"
-        } else if projection == 1 {
-            "SELECT seq,clock,origin,doc FROM human_records WHERE seq>?1 ORDER BY seq LIMIT 65"
+        // An old UI would offer an ordinary text reply on a private request.
+        // Keep these rows local until that peer can handle the signed card.
+        let source = match projection {
+            4 => "human_cards",
+            3 => "human_latest",
+            2 => "human_current",
+            1 => "human_records",
+            _ => "human_items",
+        };
+        let filter = if projection == 4 {
+            ""
         } else {
-            "SELECT seq,clock,origin,doc FROM human_items WHERE seq>?1 ORDER BY seq LIMIT 65"
-        })?;
+            "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.card IS NOT NULL)"
+        };
+        let mut q = self.db.prepare_cached(&format!(
+            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} ORDER BY seq LIMIT 65"
+        ))?;
         let mut rows = q.query([cursor])?;
         while let Some(r) = rows.next()? {
             let doc: String = r.get(3)?;
@@ -142,6 +157,9 @@ impl StoreSession<'_> {
         if !self.inbox_link_allowed(peer) {
             return Ok(());
         }
+        if value.get("secret_response").is_some() {
+            return self.receive_secret_response(peer, value);
+        }
         let Ok(batch) = serde_json::from_value::<Batch>(value) else {
             return Ok(());
         };
@@ -155,6 +173,7 @@ impl StoreSession<'_> {
         for (clock, origin, doc) in batch.records {
             if !(1..=MAX_REGISTRATION_GENERATION as i64).contains(&clock)
                 || id(&origin).is_err()
+                || matches!(&doc, Doc::Entry(e) if e.card.is_some() && self.verify_card(e).is_err())
                 || doc.key().is_err()
                 || serde_json::to_vec(&doc)?.len() > MAX_RECORD
             {

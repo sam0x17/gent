@@ -327,6 +327,16 @@ All support `--json`. Cleanup runs automatically at startup and every 15 minutes
 
 Tell a registered native chat “I have a staging API key for you. Request it through Gent Secrets.” Keep the key out of the conversation.
 
+### Enter through Gent Desktop
+
+Open **Inbox** or the requesting chat’s tag and choose **Enter privately** on the Gent Secrets message. Check the public reference, purpose, requesting chat, and destination chat and node. If you expected this request, type or paste a single line of printable ASCII up to 32 KiB into the password field. Choose **Save privately** for this chat or **Encrypt and send** for a prepared destination. Never use an ordinary reply. Closing the Desktop prompt clears the field and leaves an unanswered request available until expiry.
+
+A native chat can request private entry even when it has no Inbox subscription. Gent creates a chat tag if needed and leaves normal update settings alone. The account Inbox keeps the public request and its outcome. A completed message shows **••••••••** regardless of input length. The paired web Inbox shows status only. System notifications use a generic description.
+
+Desktop seals the value on the machine where you enter it. The requester and Desktop must be on updated native nodes with Inbox administration access. If the requesting MCP process disconnects, reconnect it and have the chat repeat the same status call within five minutes. The requester keeps a local one-use identity in a private file for reconnects, removes it on claim or expiry and clears abandoned expired keys on the next local request. A prepared transfer uses the destination’s key throughout. An open terminal prompt ignores further input after a Desktop claim. Press Esc to dismiss it.
+
+### Enter through a terminal
+
 1. In tmux, look for a **Gent Secrets** popup. In GNU Screen on Linux, Gent opens a temporary **Gent Secrets** window and returns to your chat when the helper exits. Run the multiplexer on the same machine as the chat. Verify the purpose, chat, node and public reference. The chat supplies the purpose. If the destination is unexpected, press Esc.
 2. If no popup appears, open a separate terminal on the named Gent node. Over SSH this can be a second pane on the same server. Run `gent secret enter`. A single pending request opens immediately. For several requests, check the purpose, chat, host and public reference, type the number and press Enter. Esc leaves the menu without claiming a request. Use `gent secret enter REQUEST_ID` to open a specific request. Use the same Gent home as the requesting chat.
 3. Type or paste only in the masked field. Use a single printable ASCII line up to 32 KiB. Press Enter to encrypt and send, Ctrl-U to clear, or Esc or Ctrl-C to cancel. For multiline or binary data, use the file flow below.

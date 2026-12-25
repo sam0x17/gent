@@ -137,3 +137,13 @@
 .outgoing-row button {font-size:12px;padding:3px 7px;min-height:26px}
 [data-answer-for][aria-busy=true] {opacity:.55}
 .ib-saving:not(:empty) {color:var(--muted);padding:4px clamp(14px,2vw,32px);font-size:12px}
+
+.private-line {display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:7px 0;color:var(--muted);font-size:12px}
+.private-line .private-open {color:var(--accent);background:var(--wash);border:1px solid var(--edge);font-weight:600}
+.private-line .private-open:hover {background:var(--tint)}
+.private-prompt[open] {display:grid;gap:10px;padding:24px;overflow-wrap:anywhere;font-size:14px}
+.private-prompt small {color:var(--muted);font-variant-numeric:tabular-nums}
+.private-prompt p,.private-prompt h2 {margin:0;line-height:1.45}
+.private-prompt input {width:100%;min-width:0;font-size:16px;letter-spacing:2px;padding:10px}
+.private-prompt .actions {margin-top:4px}
+.private-prompt .error {color:var(--error)}

@@ -478,6 +478,7 @@ window.gentInbox = (() => {
   // Validate synchronously before taking the draft out of the composer.
   // The returned operation owns its fields, attachments and exact retry ID.
   function submission(m, mode, choice, d) {
+    if (m.secret_entry) throw Error("Use private entry in Gent Desktop.");
     const answers = Object.create(null);
     if (mode === "choice") answers[m.fields[0].id] = choice;
     if (mode === "form") {
@@ -647,6 +648,9 @@ window.gentInbox = (() => {
     card.append(chips);
   }
   const status = (m) =>
+    m.secret_entry?.submitted ? "Awaiting confirmation" :
+    m.secret_entry?.state === "expired" ? "Expired" :
+    m.secret_entry?.state === "entering" ? "In progress" :
     m.needs_input
       ? "Needs input"
       : m.resolution === "answered_in_chat"
@@ -696,6 +700,11 @@ window.gentInbox = (() => {
     if (m.attachments.length)
       card.append(muted("Delivery confirms the message only. File download is unconfirmed."));
     if (status(m)) card.append(el("p", status(m), "ib-state"));
+    if (m.secret_entry) {
+      if (m.secret_entry.submitted) card.append(muted("••••••••"));
+      else if (m.needs_input) card.append(muted("Use private entry in Gent Desktop or your trusted terminal."));
+      return card;
+    }
     if (active === m.id) {
       tagsFor(m, card);
       composer(card, m);
@@ -990,6 +999,7 @@ window.gentInbox = (() => {
     return chars.length <= limit ? text : chars.slice(0, limit - 1).join("").trimEnd() + "…";
   }
   function notification(m) {
+    if (m.secret_entry) return { title: "Gent Secrets", body: "Open Gent Desktop to review a private request." };
     const sender = previewLine(m.name, 56) || "Gent Inbox";
     const kind = m.needs_input ? "Needs input" : m.reply_to ? "Reply" : "Update";
     const text = previewLine(m.text, 200);
@@ -1162,6 +1172,7 @@ window.gentInbox = (() => {
       const info = await call("revision");
       checkScope(info.inbox);
       await checkDeletions(info);
+      const expired = desktop?.expired();
       if (desktop && desktopVisible) void desktop.sync(info);
       if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
       else await changes(info);
@@ -1174,7 +1185,7 @@ window.gentInbox = (() => {
         profileRevision = info.profile_revision;
       }
       if (view === "settings" && (mobile || desktopVisible)) await refreshHosts();
-      if (view === "list" && !root.hidden && config?.revision !== info.revision && !sending && !refreshing)
+      if (view === "list" && !root.hidden && (expired || config?.revision !== info.revision) && !sending && !refreshing)
         await load();
     } catch (e) {
       if (!root.hidden && !config) fail(e);

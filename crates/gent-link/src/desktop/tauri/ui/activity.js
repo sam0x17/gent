@@ -5,6 +5,7 @@ window.gentActivity = (api) => {
   const { icon, tool, avatar, badge } = window.gentIcons;
   const { root, call, button, fail, reload } = api;
   const center = () => window.gentCenter;
+  const secrets = window.gentPrivateEntry(api, invalidate);
   const bindMessage = window.gentMessageActions(api, {
     scope: () => settings?.inbox || overview?.inbox,
     mark: m => mark(m, true),
@@ -165,6 +166,7 @@ window.gentActivity = (api) => {
     void api.refresh();
   }
   function forgetMessages(ids) {
+    secrets.removed(ids);
     deletionVersion++;
     generation++;
     lastRevision = undefined;
@@ -288,9 +290,9 @@ window.gentActivity = (api) => {
         ),
       );
       b.title = who ? [name, who.node, who.id].join(" · ") : name;
-      if (tone) b.dataset.color = tone;
+      if (tag) b.dataset.color = tone || "blue";
       if (tag) bindTag(b, name, who?.id);
-      b.append(who && !tone ? avatar(who.id) : icon(glyph), el("span", name), badge(n));
+      b.append(icon(glyph), el("span", name), badge(n));
       side.append(b);
     };
     filter("Needs input", "pending", true, totals.pending, "circle-help");
@@ -372,10 +374,11 @@ window.gentActivity = (api) => {
       redraw();
     }
     if (!showThread) center().overlayOff();
-    if (!needsForm(m)) input.focus({ preventScroll: true });
+    if (!m.secret_entry && !needsForm(m)) input.focus({ preventScroll: true });
     mark(m).catch(fail);
   }
   function choices(m, node) {
+    if (m.secret_entry) return secrets.control(m, node);
     if (!standalone(m)) return;
     const choices = api.group();
     choices.classList.add("inline-choices");
@@ -495,9 +498,10 @@ window.gentActivity = (api) => {
     });
     edit.prepend(icon("tag", 13));
     const reply = button(needsForm(m) ? "Answer" : "Reply", () => select(m));
-    foot.append(edit, reply);
+    foot.append(edit);
+    if (!m.secret_entry) foot.append(reply);
     bindMessage(row, [m], () => [
-      { title: reply.textContent, run: () => reply.click() },
+      ...(m.secret_entry ? [] : [{ title: reply.textContent, run: () => reply.click() }]),
       { title: "Open thread", run: () => discussion.click() },
       { title: "Edit message tags…", run: () => edit.click() },
     ], target);
@@ -522,6 +526,19 @@ window.gentActivity = (api) => {
     }
     if (r && !r.direct && (!r.names.length || !r.route.expected)) {
       compose.append(el("p", "No active chats assigned to #" + r.route.tag + ". You can still reply to individual messages.", "muted"));
+      return;
+    }
+    if (m?.secret_entry) {
+      if (editing) api.tagsFor(m, compose);
+      const note = el("div", null, "reply-caption");
+      note.append(el("span", "Gent Secrets · Private requests never accept chat replies."),
+        tool("x", "Close private request", () => {
+          selected = "";
+          fromPanel = conversation = thread = null;
+          editing = false;
+          redraw();
+        }));
+      compose.append(note);
       return;
     }
     const draftId = (m || r).id;
@@ -675,6 +692,8 @@ window.gentActivity = (api) => {
       settings?.revision === config.revision &&
       settings.incomplete === config.incomplete &&
       JSON.stringify([next, opened]) === JSON.stringify([sourcePage, sourceThread]);
+    secrets.reconcile(next.messages);
+    if (opened) secrets.reconcile(opened.messages);
     remember(key(), next);
     if (opened) remember(conversation, opened);
     if (unchanged) return;
@@ -818,7 +837,7 @@ window.gentActivity = (api) => {
       open.click();
     };
     bindMessage(card, [m], () => [
-      { title: style === "quick-row" ? "Open thread" : needsForm(m) ? "Answer" : "Reply", run: () => open.click() },
+      { title: style === "quick-row" || m.secret_entry ? "Open thread" : needsForm(m) ? "Answer" : "Reply", run: () => open.click() },
     ], open);
     return card;
   }
@@ -870,6 +889,11 @@ window.gentActivity = (api) => {
     center().recent(dock, linked?.agent);
     if (!dock.childElementCount)
       dock.append(el("h2", "Dashboards"), el("p", "No visible dashboards.", "muted"));
+  }
+  function expired() {
+    const due = m => m.secret_entry?.state === "pending" && m.secret_entry.expires_at * 1000 <= Date.now();
+    if (quickRows.some(due)) lastRevision = null;
+    return page?.messages.some(due) || thread?.messages.some(due);
   }
   async function sync(info) {
     if (overview && overview.inbox === info.inbox && lastRevision === info.revision) return;
@@ -987,6 +1011,7 @@ window.gentActivity = (api) => {
   }
   return {
     bindTag,
+    expired,
     invalidate,
     forgetMessages,
     tagDeleted(name, chat) {

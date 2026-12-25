@@ -522,6 +522,23 @@ async function desktopMenus(page) {
   await items.first().click();
   await idle();
   assert.deepEqual(await page.locator(".feed .post-text").allTextContents(), ["Service restored."]);
+  // A selected shared tag and an unselected chat tag keep their own
+  // hashtag colors when the system theme changes.
+  for (const [scheme, incident, builder] of [
+    ["light", "rgb(164, 65, 19)", "rgb(3, 107, 123)"],
+    ["dark", "rgb(255, 153, 97)", "rgb(104, 211, 226)"],
+  ]) {
+    await page.emulateMedia({colorScheme:scheme});
+    await page.waitForFunction(value => document.documentElement.dataset.theme === value, scheme);
+    for (const [name, color] of [["incidents", incident], ["builder", builder]]) {
+      const row = page.locator("#side-list .side-option").filter({hasText:name});
+      const colors = await row.evaluate(b => [
+        getComputedStyle(b.querySelector("svg line")).stroke,
+        getComputedStyle(b.querySelector("span:not(.badge)")).color,
+      ]);
+      assert.deepEqual(colors, [color, color], name + " in " + scheme);
+    }
+  }
   await page.locator("#side-list .side-option").filter({hasText:"incidents"}).click({button:"right"});
   assert.deepEqual(await items.allTextContents(), ["Show messages", "Edit tag…", "Delete tag…"]);
   await page.locator("#breadcrumb").click();

@@ -191,6 +191,17 @@ def exercise(base, home):
             client_name="quip",
         )
 
+    def inbox_card(req, state):
+        messages = json.loads(subprocess.check_output([*base, "--json", "inbox", "list"]))["messages"]
+        card, = [m for m in messages if m.get("secret_entry", {}).get("request_id") == req["request_id"]]
+        assert card["secret_entry"]["state"] == state and card["chat_tag"]
+        assert MARKER not in json.dumps(card).encode()
+        assert all(k not in card["secret_entry"] for k in ("path", "armor", "public_key"))
+        assert card["needs_input"] == (state == "pending")
+        if state in ("sent", "installed"):
+            assert "••••••••" in card["text"] and card["read"]
+        return card["id"]
+
     enter = base + ["secret", "enter"]
     with closing(connect()) as client:
         info = client.call("gent_register", {"provider": "quip", "name": "fixture"})[0]
@@ -204,6 +215,8 @@ def exercise(base, home):
             client.call(TOOL, invalid, error=True)
         req = client.call(TOOL, args)[0]
         assert req["state"] == "pending" and req["version"] == 1 and req["created"]
+        pending = inbox_card(args, "pending")
+        assert not client.call("gent_user_context")[0]["enrolled"]
         assert "fallback_reason" not in req
         assert (
             req["chat_id"] == info["agent"]["id"]
@@ -258,6 +271,7 @@ def exercise(base, home):
                     os.write(fd, MARKER + b"\x03")
                     read()
             assert other.call(TOOL, second)[0]["state"] == "cancelled"
+            inbox_card(second, "cancelled")
             refused(enter + [second["request_id"]])
 
     with closing(connect()) as client:
@@ -292,6 +306,8 @@ def exercise(base, home):
             read()
         done, result = client.call(TOOL, args)
         assert done["state"] == "installed" and done["message_id"]
+        assert inbox_card(args, "installed") == pending
+        assert not (home / "secret-entry-keys" / args["request_id"]).exists()
         assert MARKER not in json.dumps(result).encode() and "BEGIN AGE" not in str(
             result
         )

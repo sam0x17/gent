@@ -320,4 +320,7 @@ body[data-mobile] .toolbar {
 .ib-thread-tile { padding-bottom:8px }
 .ib-thread-tile>button { width:100% }
 .ib-thread-tile>.actions { padding-inline:12px }
-#side-list .side-option[data-color] svg { color:var(--tag-tone) }
+/* Keep the hashtag together in its assigned tone, including when
+   selected. Counts retain their separate notification colors. */
+#side-list .side-option[data-color] { color:var(--tag-tone,var(--text)) }
+#side-list .side-option[data-color] > svg { stroke:currentColor;stroke-width:2 }

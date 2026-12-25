@@ -145,6 +145,7 @@ impl StoreSession<'_> {
             }
             let msg = self.message(&mid)?;
             self.human_put(Doc::Entry(Box::new(Entry {
+                card: None,
                 deleted: false,
                 id: mid.clone(),
                 thread: mid.clone(),

@@ -215,6 +215,7 @@ pub(super) fn prompt(
     node: &str,
     expires_at: u64,
     attached: impl Fn() -> Result<()>,
+    still_open: impl Fn() -> Result<bool>,
 ) -> Result<Option<Zeroizing<Vec<u8>>>> {
     attached()?;
     let _guard = Raw::start()?;
@@ -262,8 +263,11 @@ pub(super) fn prompt(
     let mut buffer = Zeroizing::new([0u8; 1024]);
     let mut hint = "Paste or type a single-line key";
     let mut previous = "";
+    let mut handled = false;
     loop {
-        let display = if field.invalid {
+        let display = if handled {
+            "Handled elsewhere. Input discarded. Esc to close"
+        } else if field.invalid {
             "Invalid input. Ctrl-U to clear"
         } else if field.value.is_empty() {
             hint
@@ -282,6 +286,12 @@ pub(super) fn prompt(
         // Avoid an additional buffered copy in the process-wide stdin reader.
         let n = rustix::io::read(&input, &mut buffer[..])?;
         attached()?;
+        // Never return to the shell automatically when another client
+        // answers. The user could still be pasting into this terminal.
+        if !handled && !still_open()? {
+            handled = true;
+            field.value.zeroize();
+        }
         if n == 0 {
             if field.escape == 1 && !field.paste {
                 return Ok(None);
@@ -297,6 +307,7 @@ pub(super) fn prompt(
             match field.feed(byte) {
                 Event::Wait => {}
                 Event::Cancel => return Ok(None),
+                Event::Submit | Event::Invalid if handled => field.value.zeroize(),
                 Event::Submit if index + 1 == n => return Ok(Some(field.value)),
                 Event::Submit => field.invalid = true,
                 Event::Invalid => hint = "Use a nonempty printable ASCII key, up to 32 KiB",
