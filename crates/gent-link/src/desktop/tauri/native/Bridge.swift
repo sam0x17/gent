@@ -8,7 +8,7 @@ import OSLog
 private final class NotificationPresentation: NSObject, UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification,
                                 withCompletionHandler reply: @escaping (UNNotificationPresentationOptions) -> Void) {
-        reply([.banner, .list])
+        reply([.banner, .list, .badge])
     }
 }
 
@@ -553,8 +553,10 @@ public typealias NativeReply = @convention(c) (UnsafePointer<UInt8>?, Int) -> Vo
         }
     }
     let notifications = NativeNotifications(center: center, tile: { label in
-        NSApp.dockTile.badgeLabel = label
-        NSApp.dockTile.display()
+        let dock = NSApp.dockTile
+        dock.badgeLabel = label
+        dock.display()
+        return (dock.badgeLabel ?? "") == (label ?? "")
     }, send: send)
     delivery = notifications
     notifications.prepare()

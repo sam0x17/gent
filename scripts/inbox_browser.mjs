@@ -365,11 +365,25 @@ async function macNotifications(page) {
     dispatchEvent(new Event("focus"));
   });
   await card.getByText(/Banners on.*Dock badge on/).waitFor();
+  await card.getByText(/Waiting for the Inbox count/).waitFor();
+  for (const [count, applied, hint] of [
+    [1, false, /didn’t confirm the Dock label/],
+    [1, true, /set the Dock label to 1\./],
+    [105, true, /set the Dock label to 99\+/],
+    [0, true, /Dock badge is clear/],
+  ]) {
+    await page.evaluate(([inbox_count,tile_applied]) => {
+      Object.assign(window.permissionState, {inbox_count,tile_applied});
+    }, [count, applied]);
+    await card.getByRole("button", {name:"Check again",exact:true}).click();
+    await card.getByText(new RegExp("Inbox count " + count + "$")).waitFor();
+    await card.getByText(hint).waitFor();
+  }
   await page.evaluate(() => { window.permissionState.authorization="denied"; });
-  await card.getByText("Check again").click();
+  await card.getByRole("button", {name:"Check again",exact:true}).click();
   assert.equal(await request.isVisible(),false);
   await card.getByText(/Allow Notifications and Badge application icon/).waitFor();
-  assert.deepEqual(await page.evaluate(() => window.permissionActions),["check","request","open","check","check"]);
+  assert.deepEqual(await page.evaluate(() => window.permissionActions),["check","request","open",...Array(6).fill("check")]);
   console.log("macOS permission request, existing alerts, badge settings, denial and focus refresh passed");
 }
 
@@ -377,6 +391,20 @@ async function startup(page) {
   await page.locator("#tab-settings").click();
   const boot = page.locator("#pref-boot"), login = page.locator("#pref-login");
   await login.waitFor();
+  const original = page.viewportSize();
+  for (const width of [460, 1440]) {
+    await page.setViewportSize({ width, height: 780 });
+    const aligned = await page.evaluate(() => {
+      const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+      const card = bounds("#settings .card");
+      const label = bounds('label[for="appearance"]');
+      const select = bounds("#appearance");
+      return label.left === bounds("#preferences h2").left &&
+        label.left - card.left >= 12 && card.right - select.right === label.left - card.left;
+    });
+    assert.ok(aligned, "Appearance must match Settings card padding at " + width);
+  }
+  await page.setViewportSize(original);
   assert.equal(await boot.isVisible(), false);
   await page.evaluate(() => {
     const send = window.gent.send;

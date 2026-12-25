@@ -9,7 +9,10 @@ final class Center: NotificationCenterClient {
     var permitBadge = true
     var counts: [Int] = []
     var finish: (@Sendable (Error?) -> Void)?
+    var holdAccess = false
+    var pendingAccess: [@Sendable (UNAuthorizationStatus, Bool, Bool) -> Void] = []
     func access(_ reply: @escaping @Sendable (UNAuthorizationStatus, Bool, Bool) -> Void) {
+        if holdAccess { pendingAccess.append(reply); return }
         reply(status, status == .authorized, permitBadge)
     }
     func writeBadge(_ count: Int, reply: @escaping @Sendable (Error?) -> Void) {
@@ -144,47 +147,81 @@ MainActor.assumeIsolated {
     let upgrade = Center(.authorized)
     var labels: [String?] = []
     var reports: [[String:Any]] = []
-    let dock = NativeNotifications(center: upgrade, tile: { labels.append($0) }) { reports.append($0) }
+    var confirmsTile = true
+    let dock = NativeNotifications(center: upgrade, tile: { label in
+        labels.append(label)
+        return confirmsTile
+    }) { reports.append($0) }
     dock.prepare()
     dock.badge(3)
-    precondition(upgrade.counts.isEmpty && upgrade.permissionRequests == 1)
+    // A valid existing grant works even if registration never completes.
+    until { upgrade.counts == [3] && labels == ["3"] }
+    precondition(upgrade.permissionRequests == 1)
     upgrade.permission!(true,nil)
-    until { upgrade.counts == [3] }
     dock.badge(4)
+    until { labels.last == "4" }
     dock.badge(0)
+    until { labels.last == .some(nil) }
+    // The notification service still has the first request. Both newer
+    // labels reached AppKit, including the clear.
+    precondition(upgrade.counts == [3])
+    let cleared = labels.count
     upgrade.complete()
     until { upgrade.counts == [3,0] }
-    precondition(labels.isEmpty)
+    precondition(labels.count == cleared)
     upgrade.complete()
-    until { labels == [nil] }
+    until { labels.count > cleared }
+    precondition(labels.last == .some(nil))
     dock.badge(105)
+    until { upgrade.counts == [3,0,105] && labels.last == "99+" }
+    let beforeFailure = labels.count
     upgrade.complete(error)
-    until { labels == [nil,"99+"] }
+    until { labels.count > beforeFailure }
+    precondition(labels.last == "99+")
     dock.badge(105)
-    upgrade.complete()
-    until { labels == [nil,"99+","99+"] }
+    until { upgrade.counts == [3,0,105,105] }
     upgrade.permitBadge = false
     dock.settings(request:true)
-    until { labels.count == 4 && reports.count == 1 }
-    precondition(labels[3] == nil && reports[0]["badges"] as? Bool == false)
+    until { reports.count == 1 }
+    precondition(labels.last == .some(nil) && reports[0]["badges"] as? Bool == false)
     precondition(reports[0]["alerts"] as? Bool == true && upgrade.permissionRequests == 1)
+    // The old write completing after revocation cannot restore the label.
+    upgrade.complete()
     upgrade.permitBadge = true
     dock.settings(request:false)
-    until { upgrade.counts == [3,0,105,105,105] }
+    until { upgrade.counts == [3,0,105,105,105] && reports.count == 2 }
+    precondition(labels.last == "99+" && reports[1]["badges"] as? Bool == true)
+    precondition(reports[1]["inbox_count"] as? Int == 105 && reports[1]["tile_applied"] as? Bool == true)
+    confirmsTile = false
+    dock.settings(request:false)
+    until { reports.count == 3 }
+    precondition(reports[2]["tile_applied"] as? Bool == false)
     upgrade.complete()
-    until { labels.count == 5 && reports.count == 2 }
-    precondition(labels[4] == "99+" && reports[1]["badges"] as? Bool == true)
     let denied = Center(.denied)
     let blocked = NativeNotifications(center: denied) { reports.append($0) }
     blocked.prepare()
     blocked.badge(1)
     blocked.settings(request:true)
-    until { reports.count == 3 }
+    until { reports.count == 4 }
     precondition(denied.permissionRequests == 0 && denied.counts.isEmpty)
     precondition(reports.last!["authorization"] as? String == "denied")
     let undecided = Center(.notDetermined)
     NativeNotifications(center: undecided) { _ in }.settings(request:true)
     precondition(undecided.permissionRequests == 1)
+    let delayed = Center(.authorized)
+    delayed.holdAccess = true
+    var applied: [String?] = []
+    let changing = NativeNotifications(center: delayed, tile: { applied.append($0); return true }) { _ in }
+    changing.badge(6)
+    changing.badge(0)
+    precondition(delayed.pendingAccess.count == 2)
+    delayed.pendingAccess[1](.denied, false, false)
+    delayed.pendingAccess[0](.authorized, true, true)
+    delayed.holdAccess = false
+    changing.settings(request:false)
+    until { applied.count >= 2 }
+    precondition(applied == [nil, nil] && delayed.counts == [0])
+    delayed.complete()
     print("Native Dock registration, serialized count, clear, retry and permission controls passed")
 }
 

@@ -147,12 +147,14 @@ extension UNUserNotificationCenter: NotificationCenterClient {
     typealias Send = ([String: Any]) -> Void
     private let permission: NotificationPermission?
     private let send: Send
-    private let tile: (String?) -> Void
+    private let tile: (String?) -> Bool
     private var latest: Int?
+    private var accessVersion = 0
+    private var reportAccess = false
+    private var requested: Int?
     private var writing = false
-    private var prepared = false
 
-    init(center: NotificationCenterClient?, tile: @escaping (String?) -> Void = { _ in },
+    init(center: NotificationCenterClient?, tile: @escaping (String?) -> Bool = { _ in false },
          send: @escaping Send) {
         self.permission = center.map(NotificationPermission.init)
         self.tile = tile
@@ -161,41 +163,65 @@ extension UNUserNotificationCenter: NotificationCenterClient {
 
     func prepare() {
         permission?.check(prepare: true, completion: { _ in
-            DispatchQueue.main.async {
-                self.prepared = true
-                self.refreshBadge()
-            }
+            DispatchQueue.main.async { self.refreshBadge() }
         })
     }
 
-    // Called only by the main thread. A count can arrive before permission
-    // is granted. Never let a slow write overwrite a more recent clear.
+    // The saved grant can already be valid while the launch registration
+    // is pending. A fresh permission check is enough to update AppKit.
     func badge(_ count: Int) {
         latest = count
         refreshBadge()
     }
 
+    private func label(_ count: Int) -> String? {
+        count == 0 ? nil : count > 99 ? "99+" : String(count)
+    }
+
     private func refreshBadge() {
-        guard let center = permission?.center, prepared, !writing, let count = latest else { return }
-        writing = true
-        center.access { status, _, badges in
-            guard (status == .authorized || status == .provisional) && badges else {
-                DispatchQueue.main.async { self.finishBadge(count, enabled: false) }
-                return
-            }
-            center.writeBadge(count) { error in
-                if error != nil {
-                    NSLog("Gent could not update the notification badge. Retrying on the next refresh.")
+        guard let center = permission?.center, latest != nil || reportAccess else { return }
+        accessVersion += 1
+        let version = accessVersion
+        center.access { status, alerts, badges in
+            DispatchQueue.main.async {
+                guard version == self.accessVersion else { return }
+                let allowed = (status == .authorized || status == .provisional) && badges
+                self.requested = allowed ? self.latest : nil
+                // A stalled UserNotifications write must never hold up a
+                // newer badge or clear on the running application's tile.
+                let applied = self.tile(self.label(self.requested ?? 0))
+                if self.reportAccess {
+                    self.reportAccess = false
+                    var fields: [String:Any] = ["page":"notification_access",
+                        "authorization":authorizationName(status), "alerts":alerts, "badges":badges]
+                    if let count = self.latest {
+                        fields["inbox_count"] = count
+                        fields["tile_applied"] = applied && allowed
+                    }
+                    self.send(fields)
                 }
-                DispatchQueue.main.async { self.finishBadge(count, enabled: true) }
+                self.writeBadge()
             }
         }
     }
 
-    private func finishBadge(_ count: Int, enabled: Bool) {
-        writing = false
-        guard count == latest else { refreshBadge(); return }
-        tile(!enabled || count == 0 ? nil : count > 99 ? "99+" : String(count))
+    private func writeBadge() {
+        guard !writing, let center = permission?.center, let count = requested else { return }
+        writing = true
+        center.writeBadge(count) { error in
+            if error != nil {
+                NSLog("Gent could not update the notification badge. Retrying on the next refresh.")
+            }
+            DispatchQueue.main.async {
+                self.writing = false
+                if self.requested != count {
+                    self.writeBadge()
+                } else if self.latest == count {
+                    // A system write can replace the compact 99+ label.
+                    _ = self.tile(self.label(count))
+                }
+            }
+        }
     }
 
     func settings(request: Bool) {
@@ -204,12 +230,9 @@ extension UNUserNotificationCenter: NotificationCenterClient {
             return
         }
         let report: @Sendable (UNAuthorizationStatus) -> Void = { _ in
-            permission.center.access { status, alerts, badges in
-                DispatchQueue.main.async {
-                    self.send(["page":"notification_access", "authorization":authorizationName(status),
-                               "alerts":alerts, "badges":badges])
-                    self.refreshBadge()
-                }
+            DispatchQueue.main.async {
+                self.reportAccess = true
+                self.refreshBadge()
             }
         }
         if request { permission.check(completion: report) }

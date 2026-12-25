@@ -35,13 +35,23 @@ window.gentMacNotifications = (() => {
       details.textContent = "Notifications " + (allowed ? "allowed" : "off")
         + "  ·  Banners " + (allowed && info.alerts ? "on" : "off")
         + "  ·  Dock badge " + (allowed && info.badges ? "on" : "off");
+      const count = info.inbox_count;
+      if (allowed && info.badges && Number.isSafeInteger(count))
+        details.textContent += "  ·  Inbox count " + count;
       hint.textContent = !allowed
         ? "In System Settings → Notifications → Gent, turn on Allow Notifications and Badge application icon."
         : !info.badges
         ? "In System Settings → Notifications → Gent, turn on Badge application icon."
-        : !info.alerts
-        ? "Choose a banner style in System Settings → Notifications → Gent."
-        : "The Dock shows open questions, or unread messages when there are no open questions.";
+        : !Number.isSafeInteger(count)
+        ? "Waiting for the Inbox count. Choose Check again in a few seconds."
+        : !info.tile_applied
+        ? "macOS didn’t confirm the Dock label. Choose Check again to reapply it."
+        : count === 0
+        ? "No open questions or unread messages. The Dock badge is clear."
+        : "Gent set the Dock label to " + (count > 99 ? "99+" : count)
+          + ". If it’s hidden, check whether Focus is hiding notification badges.";
+      if (allowed && info.badges && !info.alerts)
+        hint.textContent += " Choose a banner style in System Settings → Notifications → Gent.";
     }
   }
   async function run(action) {

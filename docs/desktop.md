@@ -32,12 +32,18 @@ If banners arrive but the Dock count is missing, open **Gent → Settings → ma
 notifications**. Gent checks banner and badge permissions separately. Choose
 **Request permission** if macOS has yet to ask. If a setting is off, choose
 **Open Notification Settings…**, select **Gent** and enable **Allow Notifications**
-and **Badge application icon**. Only macOS can change a previous denial. Return
-to Gent to refresh the count, or choose **Check again**.
+and **Badge application icon**. Only macOS can change a previous denial.
 
-The Dock count uses the native notification badge on macOS 13 and newer and the
-AppKit Dock tile on macOS 11 and 12. It refreshes while the main window is hidden.
-Gent periodically reapplies the count after a permission change or wake.
+Choose **Check again** to reapply the current count and read back the Dock
+label. A count of zero clears the badge. If Gent confirms a positive label
+but you can't see it, check whether an active Focus is hiding notification
+badges. If the **macOS notifications** section is missing after an upgrade,
+save any unsent drafts, choose **Quit Gent Desktop** from the menu bar and
+reopen Gent. Closing the window keeps the current app running.
+
+Once macOS confirms access, Gent updates the AppKit Dock tile immediately.
+On macOS 13 and newer it also updates the system notification count.
+The count refreshes while the main window is hidden and after wake.
 
 Desktop follows system appearance by default. The sun or moon switches appearance. Return to **Settings → Appearance → System** to follow the device again. The appearance, pins and column preference are saved in this local profile. Each dashboard controls the colors inside its own document.
 
