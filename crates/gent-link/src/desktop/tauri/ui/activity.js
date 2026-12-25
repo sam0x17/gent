@@ -823,7 +823,12 @@ window.gentActivity = (api) => {
   function dockMessage(m, style, action, heading) {
     const card = el("div", null, style);
     card.dataset.id = m.id;
-    const open = button("", action, "open-message");
+    // The dock repaints on unrelated updates. Only reuse the open menu's
+    // trigger when the same account, panel and message are still present.
+    const open = window.gentMenu.trigger(
+      JSON.stringify([api.scope(), style, m]),
+      () => button("", action, "open-message"),
+    );
     open.append(heading);
     const text = el("div", null, "rich-text");
     text.dataset.messageText = style + ":" + m.id;

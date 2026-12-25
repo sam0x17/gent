@@ -924,7 +924,13 @@ async function roomMessages(page) {
   await menu.getByText("Open thread").click();
   await idle();
   await page.locator(".thread-item").filter({hasText:"Private QA check"}).locator(".open-message").click({button:"right"});
+  // A dashboard refresh can rebuild the inspector between opening a menu
+  // and selecting an action. Keep the original message and keyboard focus.
+  await page.evaluate(() => window.gentCenter.paintDock());
+  assert.equal(await menu.getByText("Delete message…").isVisible(), true);
+  assert.equal(await menu.first().evaluate(item => item === document.activeElement), true);
   await menu.getByText("Delete message…").click();
+  assert.match(await dialog.innerText(), /Private QA check/);
   await dialog.getByText("Delete message", {exact:true}).click();
   await direct.waitFor({state:"detached"});
   await idle();
@@ -1373,6 +1379,12 @@ async function desktop() {
   await page.getByRole("button", { name: "Control Center", exact: true }).click();
   await page.locator("#dock .quick-row").first().waitFor();
   await dragCopy(page, page.locator("#dock .quick-row p").first());
+  await page.locator("#dock .quick-row .open-message").first().press("Shift+F10");
+  await page.evaluate(() => window.gentCenter.paintDock());
+  assert.equal(await page.getByRole("menuitem", {name:"Open thread"}).isVisible(), true);
+  // Hide the opener without an outside pointer event.
+  await page.getByRole("button", { name:"Control Center", exact:true }).evaluate(button => button.click());
+  await page.getByRole("menu").waitFor({state:"detached"});
   await inboxCog(page).click();
   await checkInboxSettings(page, 2);
   assert.equal(await page.getByLabel("Chat tag", {exact:true}).inputValue(), "builder");

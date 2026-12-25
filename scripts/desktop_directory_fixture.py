@@ -4,7 +4,7 @@ import subprocess
 
 import pyatspi
 
-from desktop_webkit_fixture import click, find, wait_for
+from desktop_webkit_fixture import click, find, pointer_click, wait_for
 from mcp_client import Client
 
 
@@ -85,12 +85,17 @@ def rename(process, cli, env, kind, target, name):
 
 
 def keyboard_menu(process, remote):
+    # After a native tray popup, activating the X11 window and focusing
+    # an accessible DOM node can still leave keyboard input outside WebKit.
+    # Give the view a real pointer focus transition before testing the keys.
+    focus_desktop()
+    field = wait_for(process, lambda: find(None, "Filter nodes", exact=True, showing=False), "node filter")
+    field.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    pointer_click(field)
+    wait_for(process, lambda: field.getState().contains(pyatspi.STATE_FOCUSED), "node filter focused")
     trigger = wait_for(process, lambda: find(None, f"More actions for {remote['name']} ({remote['id']})",
                                               exact=True, showing=False), "remote node menu trigger")
     trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-    # After closing a tray menu and resizing, the active window may
-    # still lack X11 keyboard focus even when the AX control has focus.
-    focus_desktop()
     assert trigger.queryComponent().grabFocus()
     wait_for(process, lambda: trigger.getState().contains(pyatspi.STATE_FOCUSED), "node menu trigger focused")
     subprocess.run(["xdotool", "key", "Down"], check=True)
