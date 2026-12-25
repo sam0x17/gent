@@ -38,6 +38,11 @@ def run(binary, browser=None):
             while not (home / "daemon.sock").exists():
                 assert daemon.poll() is None and time.monotonic() < deadline
                 time.sleep(0.05)
+            assert not cli("inbox", "profile")["saved"]
+            owner = cli("inbox", "profile", "--username", "test-owner", "--display-name", "Test Owner")
+            assert owner == dict(username="test-owner", display_name="Test Owner", saved=True, has_photo=False)
+            assert cli("inbox", "profile") == owner
+            assert cli("inbox", "profile", "--display-name", "")["display_name"] is None
             a, aid = chat("Builder")
             profile = a.call("gent_update_profile", {"icon": "git-branch", "color": "amber"})[0]
             assert profile["agent"]["id"] == aid

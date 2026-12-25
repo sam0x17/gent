@@ -20,6 +20,32 @@ chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
 
+## Your profile
+
+In **Gent Desktop → Settings → Your profile**, set a username, add an optional
+display name and choose **Save profile**. The name appears on your existing
+and future messages. Hover over it to see your username. This changes your
+appearance in Gent. Login, chat names, permissions and routing stay the same.
+
+Your circle uses the first letter of your username and a color picked from
+the Gent palette for your account. **Choose photo…** previews a centered crop
+of a PNG, JPEG or WebP up to 16 MiB. Only the 128 × 128 pixels sync. Choose
+**Remove photo** and save to return to the initial.
+
+Use `gent inbox profile` to check the saved names and whether you have a photo.
+You can change them from the CLI too.
+
+```sh
+gent inbox profile --username alex-37 --display-name "Alex"
+gent inbox profile --remove-photo
+```
+
+A new device suggests a local username until it receives your saved profile.
+Once saved, your profile syncs over encrypted links between native admin nodes
+supporting capability 24. Keep both devices updated. If an edit arrives while
+you are typing, **Cancel** loads the newer version. Independent changes saved
+offline converge to one complete profile after reconnection.
+
 ## Format a Desktop message
 
 Use Markdown in rooms, replies and threads. Desktop shows headings, lists,
@@ -315,7 +341,10 @@ to your home screen. Closed apps do not receive push notifications.
 ## Storage and availability
 
 The account uses native replicas on active administrator nodes in the same
-signed cluster. Local-only clusters use their cluster identity. Each node
+signed cluster. Gent encrypts native Inbox traffic end to end between those
+nodes. Direct connections and relay delivery carry the same encrypted records.
+The relay can observe traffic timing and size. Each administrator replica
+can read its local copy. Local-only clusters use their cluster identity. Each node
 prefers always-connected hosts when synchronizing, then neutral hosts, then
 occasional hosts. Use `gent node availability` to inspect that preference.
 Even an empty Inbox advertises availability. **Inbox settings** and

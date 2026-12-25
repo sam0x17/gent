@@ -1,3 +1,4 @@
+import { ownerProfile } from "./owner_profile_browser.mjs";
 import { messageFormatting } from "./message_format_browser.mjs";
 // Optional end-to-end tests run by smoke_inbox.py --browser. Install
 // playwright-core outside the repository and set NODE_PATH and CHROME.
@@ -1122,8 +1123,22 @@ async function desktop() {
             return emit({ page: "center", resized: true });
           }
           if (op === "human") {
+            // Native-only requests never go to the paired web client.
+            if (request.action?.kind === "profile")
+              return emit({page:"inbox",ticket,result:structuredClone(window.fixtureOwner)});
+            if (request.action?.kind === "set_profile") {
+              const a = request.action;
+              if (a.inbox !== window.fixtureOwner.inbox || a.expected !== window.fixtureOwner.version)
+                return emit({page:"inbox",ticket,error:"Profile changed. Reload before saving."});
+              window.fixtureOwner = {inbox:a.inbox,version:crypto.randomUUID(),profile:a.profile};
+              return emit({page:"inbox",ticket,result:structuredClone(window.fixtureOwner)});
+            }
             const value = request.desktop_cursor ? { result: { previous: 100000 } } :
               request.previews ? { result: true } : await action(request);
+            if (request.action?.kind === "revision" && value.result) {
+              window.fixtureOwner ??= {inbox:value.result.inbox,version:"",profile:{username:"test-user"}};
+              value.result.owner_version = window.fixtureOwner.version;
+            }
             emit({ page: "inbox", ticket, ...value });
           }
           if (op === "dashboard" || op === "chats") {
@@ -1296,6 +1311,7 @@ async function desktop() {
   await directMessages(page);
   await delayedActions(page);
   await messageFormatting(page, dragCopy);
+  await ownerProfile(page);
   await startup(page);
   assert.deepEqual(errors, []);
   await page.close();

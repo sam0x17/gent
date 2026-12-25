@@ -10,7 +10,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     const heading = el("div", null, "post-head");
     const delivered = copies.filter((m) => m.delivery === "delivered").length;
     const failed = copies.filter((m) => ["refused", "expired"].includes(m.delivery)).length;
-    heading.append(el("strong", "You"), api.when(first),
+    heading.append(window.gentOwner.label(), api.when(first),
       el("small", delivered + " of " + copies.length + " delivered"));
     if (failed) heading.append(el("small", failed + " failed", "attention"));
     const body = el("div", null, "post-text rich-text");

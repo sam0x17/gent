@@ -268,9 +268,9 @@ window.gentIcons = (() => {
     }
   }
   function avatar(id, own = false) {
-    const box = el("span", own ? "You" : "", "avatar");
+    const box = el("span", null, own ? "avatar own" : "avatar");
     box.setAttribute("aria-hidden", "true");
-    if (own) box.classList.add("own");
+    if (own) window.gentOwner.avatar(box);
     else applyAvatar(box, id);
     return box;
   }

@@ -854,6 +854,7 @@ window.gentInbox = (() => {
     desktop?.clearCache();
     profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
+    window.gentOwner?.clear();
     updateEditor = config = directory = active = thread = selectedChat = selectedTag = null;
     filter = "";
     manageTags = pending = false;
@@ -1173,6 +1174,7 @@ window.gentInbox = (() => {
     try {
       const info = await call("revision");
       checkScope(info.inbox);
+      if (desktop && desktopVisible) void window.gentOwner.refresh(info, call);
       await checkDeletions(info);
       const expired = desktop?.expired();
       if (desktop && desktopVisible) void desktop.sync(info);

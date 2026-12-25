@@ -19,6 +19,8 @@
   <link rel="stylesheet" href="activity.css">
   <link rel="stylesheet" href="views.css">
   <script defer src="icons.js"></script>
+  <link rel="stylesheet" href="owner-profile.css">
+  <script defer src="owner-profile.js"></script>
   <script defer src="compact.js"></script>
   <link rel="stylesheet" href="messages.css">
   <script defer src="vendor/formatting.js"></script>
@@ -159,6 +161,7 @@
       <div class="card preference"><label for="appearance">Appearance</label><select id="appearance">
         <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
       </select></div>
+      <section id="owner-profile" class="card" hidden></section>
       <div id="preferences"></div>
       <section id="editor" class="card" hidden><h2><label for="config-text">Full configuration</label></h2>
         <p class="muted">Save locally writes config.toml. Publishing also submits node and cluster names and policy to the cluster.</p>

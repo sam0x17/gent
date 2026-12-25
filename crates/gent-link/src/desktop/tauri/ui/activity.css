@@ -12,7 +12,6 @@
 .avatar[data-tone="3"] {--tone:var(--orange)}
 .avatar[data-tone="4"] {--tone:var(--rose)}
 .avatar[data-color] {--tone:var(--tag-tone)}
-.avatar.own {background:var(--text);color:var(--bg)}
 .avatar svg {width:50%;height:50%}
 .feed {overflow:auto;flex:1;min-height:0;padding:6px 0;scrollbar-width:thin}
 .feed-empty {display:grid;justify-items:center;gap:10px;padding:20vh 22px 12px;text-align:center}

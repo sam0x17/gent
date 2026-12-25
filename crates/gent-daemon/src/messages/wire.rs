@@ -35,7 +35,9 @@ pub const CHAT_VOLUME_CAPABILITY: u8 = 21;
 pub const INBOX_DELETE_CAPABILITY: u8 = 22;
 // V23 carries authenticated, value-free Gent Secrets cards and sealed answers.
 pub const SECRET_ENTRY_CAPABILITY: u8 = 23;
-pub const CURRENT_CAPABILITY: u8 = SECRET_ENTRY_CAPABILITY;
+// V24 replicates account profiles on native administrator links.
+pub const OWNER_PROFILE_CAPABILITY: u8 = 24;
+pub const CURRENT_CAPABILITY: u8 = OWNER_PROFILE_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -59,6 +61,7 @@ pub const NEGOTIATED: &[u8] = &[
     CHAT_VOLUME_CAPABILITY,
     INBOX_DELETE_CAPABILITY,
     SECRET_ENTRY_CAPABILITY,
+    OWNER_PROFILE_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

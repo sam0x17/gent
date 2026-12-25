@@ -129,8 +129,34 @@ pub struct Activity {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerProfile {
+    pub username: String,
+    pub display_name: Option<String>,
+    /// Base64 of the cropped, 128 by 128 RGBA pixels. No original image metadata.
+    pub avatar: Option<String>,
+}
+
+pub fn valid_username(name: &str) -> bool {
+    name.len() <= 40
+        && name
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    Profile,
+    SetProfile {
+        inbox: String,
+        expected: String,
+        profile: OwnerProfile,
+    },
     Settings,
     /// Explicitly refresh the availability of eligible native Inbox hosts.
     RefreshHosts,

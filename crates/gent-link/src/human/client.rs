@@ -68,6 +68,8 @@ impl Client {
     }
     pub(crate) async fn respond(&self, ticket: Uuid, request: Request) -> Value {
         let reply = match request {
+            Request::Action(Action::Profile) => profile(&self.home).await,
+            Request::Action(action @ Action::SetProfile { .. }) => call(&self.home, action).await,
             Request::DesktopCursor { inbox, through } => {
                 desktop_cursor(&self.home, &inbox, through)
             }
@@ -119,7 +121,9 @@ impl Client {
                         "icon":e.appearance.icon,"color":e.appearance.color})).collect::<Vec<_>>();
                 Ok(json!(chats))
             }
-            Request::Action(Action::Paths | Action::Import { .. }) => {
+            Request::Action(
+                Action::Paths | Action::Import { .. } | Action::Profile | Action::SetProfile { .. },
+            ) => {
                 anyhow::bail!("unsupported inbox request")
             }
             Request::Action(a) => call(&self.home, a).await,
@@ -293,6 +297,14 @@ mod tests {
     async fn untrusted_clients_cannot_import_paths_or_mix_chunks() {
         let client = Client::new(Path::new("/nonexistent"));
         assert!(client.run(Request::Action(Action::Paths)).await.is_err());
+        assert_eq!(
+            client
+                .run(Request::Action(Action::Profile))
+                .await
+                .unwrap_err()
+                .to_string(),
+            "unsupported inbox request"
+        );
         assert!(
             client
                 .run(Request::Action(Action::Import {

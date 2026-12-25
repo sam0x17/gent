@@ -441,6 +441,7 @@ impl Store {
             } if matches!(
                 **action,
                 inbox::Action::Revision
+                    | inbox::Action::Profile
                     | inbox::Action::Settings
                     | inbox::Action::List { .. }
                     | inbox::Action::Overview

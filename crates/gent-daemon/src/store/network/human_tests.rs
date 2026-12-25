@@ -1569,3 +1569,80 @@ async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment(
     }
     Ok(())
 }
+
+fn edit_profile(previous: &Value, username: &str, avatar: Option<String>) -> Action {
+    Action::SetProfile {
+        inbox: previous["inbox"].as_str().unwrap().into(),
+        expected: previous["version"].as_str().unwrap().into(),
+        profile: gent_protocol::inbox::OwnerProfile {
+            username: username.into(),
+            display_name: Some("Test Name".into()),
+            avatar,
+        },
+    }
+}
+
+#[tokio::test]
+async fn human_profile_syncs_pixels_after_upgrade_and_removal_survives_restart() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut p = cluster().await?;
+    let original = owner(&mut p, 0, Action::Profile)?;
+    assert!(original["profile"].is_null());
+    let version = owner(&mut p, 0, Action::Revision)?;
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=23", [])?;
+    }
+    let mut pixels = vec![0u8; 65536];
+    getrandom::fill(&mut pixels)?;
+    let avatar = STANDARD.encode(pixels);
+    let saved = owner(
+        &mut p,
+        0,
+        edit_profile(&original, "demo-user", Some(avatar.clone())),
+    )?;
+    assert_eq!(saved["profile"]["avatar"], avatar);
+    assert_eq!(
+        saved["version"],
+        owner(&mut p, 0, Action::Revision)?["owner_version"]
+    );
+    assert!(owner(&mut p, 0, edit_profile(&original, "stale", None)).is_err());
+    p.pump();
+    assert_eq!(owner(&mut p, 1, Action::Profile)?, original);
+    p.reopen(1);
+    renew(&mut p)?;
+    assert_eq!(owner(&mut p, 1, Action::Profile)?, saved);
+    assert_eq!(
+        owner(&mut p, 0, Action::Revision)?["revision"],
+        version["revision"]
+    );
+    assert!(list(&mut p, 1)?.as_array().unwrap().is_empty());
+    let cleared = owner(&mut p, 1, edit_profile(&saved, "demo-user", None))?;
+    p.pump();
+    p.reopen(0);
+    assert_eq!(owner(&mut p, 0, Action::Profile)?, cleared);
+    assert!(cleared["profile"]["avatar"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_profile_requires_valid_reviewed_edits_and_converges_offline() -> Result<()> {
+    let mut p = cluster().await?;
+    let original = owner(&mut p, 0, Action::Profile)?;
+    for name in ["", " joe", "@joe", "joe/name", "joe\n", "👀"] {
+        assert!(owner(&mut p, 0, edit_profile(&original, name, None)).is_err());
+    }
+    for avatar in ["https://example.org".to_string(), "z".repeat(87384)] {
+        assert!(owner(&mut p, 0, edit_profile(&original, "demo", Some(avatar))).is_err());
+    }
+    let mut wrong = original.clone();
+    wrong["inbox"] = json!(Uuid::new_v4());
+    assert!(owner(&mut p, 0, edit_profile(&wrong, "wrong", None)).is_err());
+    assert_eq!(owner(&mut p, 0, Action::Profile)?, original);
+    let a = owner(&mut p, 0, edit_profile(&original, "alice", None))?;
+    let b = owner(&mut p, 1, edit_profile(&original, "bob", None))?;
+    p.pump();
+    let final_profile = owner(&mut p, 0, Action::Profile)?;
+    assert_eq!(final_profile, owner(&mut p, 1, Action::Profile)?);
+    assert!(final_profile == a || final_profile == b);
+    Ok(())
+}

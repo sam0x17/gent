@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod deletion;
 mod forms;
+mod owner_profile;
 mod placement;
 mod replication;
 mod replies;
@@ -199,6 +200,7 @@ impl Doc {
     }
 }
 pub(super) fn schema(db: &Connection) -> Result<()> {
+    owner_profile::schema(db)?;
     db.execute_batch("CREATE TABLE IF NOT EXISTS human_items(
         seq INTEGER PRIMARY KEY AUTOINCREMENT, k TEXT UNIQUE NOT NULL, clock INTEGER NOT NULL,
         origin TEXT NOT NULL, doc TEXT NOT NULL);
@@ -681,6 +683,14 @@ impl StoreSession<'_> {
     pub(super) fn human_owner(&mut self, action: Action) -> Result<Value> {
         self.authorize_registration_admin(self.identity.node.id())?;
         let change = match action {
+            Action::Profile => return self.owner_profile(),
+            Action::SetProfile {
+                inbox,
+                expected,
+                profile,
+            } => {
+                return self.save_owner_profile(inbox, expected, profile);
+            }
             Action::Revision => {
                 let revision: i64 =
                     self.db
@@ -701,7 +711,7 @@ impl StoreSession<'_> {
                     )
                     .optional()?;
                 return Ok(
-                    json!({"revision":revision,"inbox":self.human_scope(),"profile_revision":profiles,"deleted_through":deleted_through}),
+                    json!({"revision":revision,"inbox":self.human_scope(),"profile_revision":profiles,"owner_version":self.profile_version()?,"deleted_through":deleted_through}),
                 );
             }
             Action::Deletions { after } => return self.deletions(after),

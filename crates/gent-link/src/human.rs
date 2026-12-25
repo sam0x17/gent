@@ -41,6 +41,16 @@ pub(crate) enum Command {
         #[arg(long)]
         pending: bool,
     },
+    /// Show or change your private Gent Desktop profile on this account.
+    Profile {
+        #[arg(long)]
+        username: Option<String>,
+        /// Pass an empty string to show the username instead.
+        #[arg(long)]
+        display_name: Option<String>,
+        #[arg(long)]
+        remove_photo: bool,
+    },
     /// Show chat routing, tags and inbox hosts.
     Settings,
     /// Set a chat hashtag and its automatic shared tags. Use --clear to pause new posts.
@@ -101,6 +111,25 @@ pub(crate) async fn call(home: &Path, action: Action) -> Result<Value> {
     )
     .await
 }
+// Only suggest a local username to the owner. Nothing is replicated until Save.
+async fn profile(home: &Path) -> Result<Value> {
+    let mut current = call(home, Action::Profile).await?;
+    if current["profile"].is_null() {
+        let suggested = crate::auth::desktop_account(home)
+            .ok()
+            .and_then(|s| s["login"].as_str().map(str::to_owned))
+            .filter(|s| gent_protocol::inbox::valid_username(s))
+            .or_else(|| {
+                std::env::var("USER")
+                    .ok()
+                    .filter(|s| gent_protocol::inbox::valid_username(s))
+            })
+            .unwrap_or_else(|| "you".into());
+        current["profile"] = json!({"username":suggested, "display_name":null, "avatar":null});
+    }
+    Ok(current)
+}
+
 pub(crate) async fn directory(home: &Path) -> Result<Vec<directory::Entry>> {
     Ok(serde_json::from_value(
         crate::owner(home, OwnerOp::Agents).await?,
@@ -133,6 +162,43 @@ pub(crate) async fn run(home: &Path, command: Option<Command>, request_id: &str)
             message_id,
             tags: tag,
         },
+        Command::Profile {
+            username,
+            display_name,
+            remove_photo,
+        } => {
+            let mut current = profile(home).await?;
+            if username.is_some() || display_name.is_some() || remove_photo {
+                let mut edit: gent_protocol::inbox::OwnerProfile =
+                    serde_json::from_value(current["profile"].take())?;
+                if let Some(name) = username {
+                    edit.username = name.trim().to_owned();
+                }
+                if let Some(name) = display_name {
+                    edit.display_name = (!name.trim().is_empty()).then(|| name.trim().to_owned());
+                }
+                if remove_photo {
+                    edit.avatar = None;
+                }
+                current = call(
+                    home,
+                    Action::SetProfile {
+                        inbox: current["inbox"].as_str().context("Missing account")?.into(),
+                        expected: current["version"]
+                            .as_str()
+                            .context("Missing profile version")?
+                            .into(),
+                        profile: edit,
+                    },
+                )
+                .await?;
+            }
+            let profile = &current["profile"];
+            return Ok(
+                json!({"username":profile["username"],"display_name":profile["display_name"],
+                "has_photo":profile["avatar"].is_string(),"saved":current["version"]!=""}),
+            );
+        }
         Command::Settings => {
             let settings = call(home, Action::Settings).await?;
             if settings.get("replicas").is_none() {

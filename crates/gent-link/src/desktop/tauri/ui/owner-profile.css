@@ -1,0 +1,14 @@
+.avatar.own {font:660 15px/1 Inter,sans-serif;overflow:hidden}
+.avatar.own img {display:block;width:100%;height:100%;object-fit:cover}
+.post>.avatar.own {font-size:17px}
+#owner-profile form {margin-top:16px;display:grid;grid-template-columns:auto 1fr;gap:12px 20px;align-items:center}
+#owner-profile .profile-preview {width:68px;height:68px;font-size:29px}
+#owner-profile .profile-fields {display:flex;gap:10px 16px;flex-wrap:wrap}
+#owner-profile label {display:grid;gap:6px;font-size:13px;font-weight:550;flex:1 1 150px;min-width:0}
+#owner-profile input {background:var(--bg);min-width:0;width:100%;font:400 14px Inter,sans-serif}
+#owner-profile .actions {grid-column:2;align-items:center;margin:0}
+#owner-profile [role=status] {font-size:13px;overflow-wrap:anywhere}
+@media(max-width:850px) {
+  #owner-profile form {gap:12px}
+  #owner-profile .actions {grid-column:1/-1}
+}

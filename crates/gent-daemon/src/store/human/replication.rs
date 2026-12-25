@@ -7,7 +7,7 @@ use crate::messages::{
     Event,
     wire::{
         INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY,
-        INBOX_TAGS_CAPABILITY, SECRET_ENTRY_CAPABILITY,
+        INBOX_TAGS_CAPABILITY, OWNER_PROFILE_CAPABILITY, SECRET_ENTRY_CAPABILITY,
     },
 };
 
@@ -46,7 +46,8 @@ impl StoreSession<'_> {
         }
         let availability = self.config.availability()?.effective();
         // Keep the existing 0/1 projections readable by V17 and V18.
-        let projection = match self.wire_version(peer)? {
+        let version = self.wire_version(peer)?;
+        let projection = match version {
             SECRET_ENTRY_CAPABILITY.. => 4u8,
             INBOX_DELETE_CAPABILITY.. => 3u8,
             INBOX_TAG_LIFETIME_CAPABILITY.. => 2u8,
@@ -61,6 +62,9 @@ impl StoreSession<'_> {
             [peer],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
+        if version >= OWNER_PROFILE_CAPABILITY {
+            self.sync_owner_profile(peer, &link)?;
+        }
         // A peer gaining signed prompts needs any cards from before its
         // cursor, just as a peer gaining deletion support needs tombstones.
         if let Some(old) = previous.filter(|&level| level < projection)
@@ -122,12 +126,30 @@ impl StoreSession<'_> {
             Doc::CatchAll { enabled } => Some(*enabled),
             _ => None,
         });
-        let event = Uuid::new_v4();
         let batch = serde_json::to_value(Batch {
             scope: self.human_scope(),
             availability,
             records,
         })?;
+        if !self.queue_human_batch(peer, batch, away)? {
+            return Ok(());
+        }
+        self.db.execute("INSERT INTO human_peers(peer,link,cursor) VALUES(?1,?2,?3) ON CONFLICT(peer) DO UPDATE SET link=excluded.link,cursor=excluded.cursor",params![peer,link,cursor])?;
+        self.db.execute(
+            "INSERT INTO human_advertised(peer,link,availability,styled) VALUES(?1,?2,?3,?4)
+             ON CONFLICT(peer) DO UPDATE SET link=excluded.link,availability=excluded.availability,styled=excluded.styled",
+            params![peer, link, rank(availability), projection],
+        )?;
+        Ok(())
+    }
+
+    pub(super) fn queue_human_batch(
+        &self,
+        peer: &str,
+        batch: Value,
+        away: Option<bool>,
+    ) -> Result<bool> {
+        let event = Uuid::new_v4();
         self.db.execute_batch("SAVEPOINT inbox_batch")?;
         if let Err(e) = self.queue(peer, event, Event::HumanInbox { batch }, None) {
             self.db
@@ -137,25 +159,22 @@ impl StoreSession<'_> {
             }
             self.db
                 .execute("INSERT OR IGNORE INTO presence_requests VALUES(?1)", [peer])?;
-            return Ok(());
+            return Ok(false);
         }
         self.db.execute(
             "INSERT INTO human_outbox VALUES(?1,?2)",
             params![event.to_string(), away],
         )?;
-        self.db.execute("INSERT INTO human_peers(peer,link,cursor) VALUES(?1,?2,?3) ON CONFLICT(peer) DO UPDATE SET link=excluded.link,cursor=excluded.cursor",params![peer,link,cursor])?;
-        self.db.execute(
-            "INSERT INTO human_advertised(peer,link,availability,styled) VALUES(?1,?2,?3,?4)
-             ON CONFLICT(peer) DO UPDATE SET link=excluded.link,availability=excluded.availability,styled=excluded.styled",
-            params![peer, link, rank(availability), projection],
-        )?;
         self.db.execute_batch("RELEASE inbox_batch")?;
-        Ok(())
+        Ok(true)
     }
 
     pub(in crate::store) fn receive_human(&self, peer: &str, value: Value) -> Result<()> {
         if !self.inbox_link_allowed(peer) {
             return Ok(());
+        }
+        if value.get("owner_profile").is_some() {
+            return self.receive_owner_profile(value);
         }
         if value.get("secret_response").is_some() {
             return self.receive_secret_response(peer, value);

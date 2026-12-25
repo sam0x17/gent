@@ -454,7 +454,7 @@ window.gentActivity = (api) => {
     row.dataset.active = String(m.id === selected);
     const content = el("div", null, "post-content");
     const heading = el("div", null, "post-head");
-    heading.append(el("strong", m.user ? "You" : m.name), api.when(m));
+    heading.append(m.user ? window.gentOwner.label() : el("strong", m.name), api.when(m));
     if (m.user && !m.reply_to) heading.append(el("small", m.chat_tag ? "to" : "to " + m.name));
     heading.append(...api.tags.badges(m, byTag));
     if (!m.read) heading.append(unreadDot(m));
@@ -866,7 +866,7 @@ window.gentActivity = (api) => {
         );
       for (const entry of thread.messages.slice().reverse()) {
         const who = el("span");
-        who.append(el("strong", entry.user ? "You" : entry.name), api.when(entry));
+        who.append(entry.user ? window.gentOwner.label() : el("strong", entry.name), api.when(entry));
         const b = dockMessage(entry, "thread-item", () => select(entry), who);
         b.setAttribute("aria-current", String(entry.id === selected));
         for (const f of entry.attachments) b.append(attachment(f));
@@ -967,7 +967,7 @@ window.gentActivity = (api) => {
         await mark(m);
       };
       const who = el("span", null, "post-head");
-      who.append(avatar(m.chat, m.user), el("strong", m.user ? "You" : m.name), api.when(m));
+      who.append(avatar(m.chat, m.user), m.user ? window.gentOwner.label() : el("strong", m.name), api.when(m));
       if (!m.read) who.append(unreadDot(m));
       const row = dockMessage(m, "quick-row", review, who);
       if (m.needs_input) row.append(el("small", "Needs input", "attention"));
