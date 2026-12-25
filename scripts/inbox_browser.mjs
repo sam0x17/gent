@@ -9,6 +9,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 const { chromium } = createRequire(import.meta.url)("playwright-core");
 const browser = await chromium.launch({ executablePath: process.env.CHROME });
+const inboxCog = page => page.locator(".toolbar").getByRole("button", { name: "Inbox settings", exact: true });
 
 async function paired() {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
@@ -165,7 +166,7 @@ async function resizePanels(page) {
   await page.locator("#tab-dashboard").click();
   const checkGallery = async () => {
     assert.equal(await page.locator("#sidebar:visible, #dock:visible, .panel-divider:visible").count(), 0);
-    for (const name of ["Toggle sidebar", "Control Center"])
+    for (const name of ["Toggle sidebar", "Control Center", "Inbox settings"])
       assert.equal(await page.getByRole("button", { name, exact: true }).isVisible(), false);
     assert.equal(await width("#work"), page.viewportSize().width - await width("#rail"));
     assert.equal(await page.locator("#tab-inbox .badge").isVisible(), true);
@@ -206,8 +207,11 @@ async function resizePanels(page) {
   await left.press("End");
   await right.press("End");
   assert.equal(await width("#work"), 460);
-  await page.locator("#side-list").getByRole("button", { name: "Inbox settings" }).click();
+  assert.equal(await page.locator("#side-list").getByText("Inbox settings").count(), 0);
+  await inboxCog(page).press("Enter");
   await checkInboxSettings(page, 1);
+  assert.equal(await inboxCog(page).isVisible(), false);
+  assert.equal(await page.locator("#activity-search").isVisible(), false);
   await left.press("Home");
   await right.press("Home");
   assert.equal(await width("#sidebar"), 176);
@@ -699,7 +703,7 @@ async function inboxNavigation(page) {
       return send(m);
     };
   });
-  await side("Inbox settings").click();
+  await inboxCog(page).click();
   await page.waitForFunction(() => !!window.releaseDirectory);
   await button("#quality").click({button:"right"});
   assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Show messages","Chat settings…","Delete chat tag…"]);
@@ -784,7 +788,7 @@ async function deleteTags(page) {
   assert.equal(await side("builder").count(), 0);
   assert.equal(await page.locator(".feed .ib-token").filter({hasText:"#builder"}).count(), 0);
   await page.locator(".feed .post-text").filter({hasText:"Service restored."}).waitFor();
-  await side("Inbox settings").click();
+  await inboxCog(page).click();
   await idle();
   const chat = page.getByRole("combobox",{name:"Connected chats"});
   await chat.fill("Builder");
@@ -847,6 +851,33 @@ async function roomMessages(page) {
   await open("qa");
   assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
   assert.equal(await draft.inputValue(), "");
+  await page.setViewportSize({width:460, height:560});
+  await page.locator("#sidebar").waitFor({state:"hidden"});
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  const search = page.locator("#activity-search");
+  await search.fill("no-such-message");
+  await page.getByRole("button", {name:"Clear search", exact:true}).click();
+  await idle();
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
+  await page.getByRole("button", {name:"Toggle sidebar"}).click();
+  await page.locator("#sidebar").waitFor();
+  // Opening settings during the search debounce must cancel the pending navigation.
+  await inboxCog(page).evaluate(cog => {
+    const search = document.querySelector("#activity-search");
+    search.value = "unfinished";
+    search.dispatchEvent(new Event("input"));
+    cog.click();
+  });
+  await idle();
+  await page.locator("#sidebar").waitFor({state:"hidden"});
+  assert.equal(await search.inputValue(), "");
+  assert.equal(await page.getByLabel("Chat tag", {exact:true}).inputValue(), "qa");
+  await page.locator("#go-back").click();
+  await idle();
+  assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
+  await page.setViewportSize({width:1280, height:820});
+  await page.locator("#sidebar").waitFor();
   await draft.fill("Private QA check");
   await draft.press("Enter");
   await page.locator(".post-text").filter({hasText:"Private QA check"}).waitFor();
@@ -1325,15 +1356,26 @@ async function desktop() {
     assert.deepEqual(await page.getByRole("menuitem").allTextContents(), ["Open conversation", "Inbox settings…"]);
     await page.keyboard.press("Escape");
   }
+  assert.equal(await inboxCog(page).isVisible(), false);
   await active.filter({ hasText: "Builder" }).click();
   await page.locator(".chat-heading h1").filter({ hasText: "Builder" }).waitFor();
+  await page.setViewportSize({width:801, height:610});
+  await page.locator("#sidebar").waitFor();
+  assert.equal(await page.locator("#breadcrumb strong").evaluate(title =>
+    title.offsetWidth >= title.scrollWidth &&
+    title.getBoundingClientRect().right <= document.querySelector("#search-box").getBoundingClientRect().left
+  ), true);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"chat-medium.png")});
+  await page.setViewportSize({width:1440, height:916});
   await page.locator("#side-list button").filter({ hasText: "Builder" }).last().click();
   await page.locator(".feed .post").first().waitFor();
   await page.getByRole("button", { name: "Control Center", exact: true }).click();
   await page.locator("#dock .quick-row").first().waitFor();
   await dragCopy(page, page.locator("#dock .quick-row p").first());
-  await page.locator(".chat-heading").getByRole("button", { name: "Inbox settings" }).click();
+  await inboxCog(page).click();
   await checkInboxSettings(page, 2);
+  assert.equal(await page.getByLabel("Chat tag", {exact:true}).inputValue(), "builder");
   await page.emulateMedia({ colorScheme: "light" });
   await page.waitForFunction(() => document.documentElement.dataset.theme === "light");
   await page.setViewportSize({ width: 460, height: 440 });

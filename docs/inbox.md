@@ -1,7 +1,9 @@
 # Gent Inbox
 
-One Inbox collects decisions and milestones across your account. Open
-**Inbox → Inbox settings** in Gent Desktop. Search **Connected chats** by
+One Inbox collects decisions and milestones across your account. In Gent
+Desktop, open **Inbox** and click the **Inbox settings** cog beside search.
+In a chat or its tag room, the cog opens that chat’s settings.
+Search **Connected chats** by
 name, node or ID. Selecting a result connects that chat immediately. Click
 its hashtag to change its name, color, instructions or automatic tags, then
 choose **Save chat**. You can also open **Inbox settings** from a chat's

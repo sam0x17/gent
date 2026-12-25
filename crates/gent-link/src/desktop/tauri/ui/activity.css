@@ -90,7 +90,6 @@
 .chat-heading .avatar {width:48px;height:48px}
 .chat-heading h1 {font-size:23px;margin:0 0 4px}
 .chat-heading .muted {font-size:12px}
-.chat-heading button {margin-left:auto;flex:none;font-size:12px}
 @media(max-height:600px) {.chat-heading {display:none}}
 #inbox :is(.post-text,.quote),#dock :is(.quick-row,.thread-item) .rich-text {
   cursor:text;-webkit-user-select:text;user-select:text;

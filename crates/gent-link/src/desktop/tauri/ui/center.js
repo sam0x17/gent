@@ -57,6 +57,7 @@ window.gentCenter = (() => {
     appearance.value = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     changeAppearance();
   });
+  const inboxSettings = tool("settings", "Inbox settings", () => inbox().openSettings());
   const sideButton = tool("panel-left", "Toggle sidebar", () => {
     if (narrow.matches) panel = false;
     sidebar = !sideButton.matches('[aria-pressed="true"]');
@@ -68,7 +69,6 @@ window.gentCenter = (() => {
     layout();
   });
   function layout() {
-    const feed = current === "inbox" || !!chat;
     const allowPanels = current !== "dashboard";
     sideButton.hidden = panelButton.hidden = !allowPanels;
     const showSide = allowPanels && (sidebar ?? (!narrow.matches && ["chats", "inbox"].includes(current)));
@@ -78,7 +78,6 @@ window.gentCenter = (() => {
     panels.layout();
     sideButton.setAttribute("aria-pressed", String(showSide));
     panelButton.setAttribute("aria-pressed", String(showDock));
-    byId("search-box").hidden = !feed;
     panelButton.lastElementChild.hidden = current === "inbox";
     if (showDock) paintDock();
   }
@@ -139,10 +138,10 @@ window.gentCenter = (() => {
     layout();
     counts();
   }
-  function title(name) {
+  function title(name, glyph = icons[current]) {
     const title = byId("breadcrumb");
     title.replaceChildren(
-      icon(current === "inbox" ? "hash" : icons[current], 19),
+      icon(glyph, 19),
       el("strong", name || byId("brand-page").textContent),
     );
     if (chat) title.append(button("Directory", () => navigate("chats")));
@@ -240,6 +239,8 @@ window.gentCenter = (() => {
   }
   let chatList;
   function drawSide() {
+    const feed = (current === "inbox" || !!chat) && !inbox().editor();
+    byId("search-box").hidden = inboxSettings.hidden = !feed;
     // A conversation change updates the highlight. Avoid rebuilding every
     // chat button and SVG in large directories on each navigation.
     if (current === "chats" && chatList === chats) {
@@ -253,7 +254,7 @@ window.gentCenter = (() => {
     chatList = current === "chats" ? chats : undefined;
     const y = side.scrollTop;
     side.replaceChildren();
-    title(chat?.name);
+    if (current !== "inbox") title(chat?.name);
     if (current === "inbox") inbox().navigation(side, tally);
     else if (current === "chats") {
       side.append(button("Directory", () => navigate("chats"), "side-option"));
@@ -271,8 +272,9 @@ window.gentCenter = (() => {
     side.scrollTop = y;
   }
   function overlayOff() {
-    if (!wide.matches) panel = false;
-    if (narrow.matches) sidebar = false;
+    // Closing a temporary overlay shouldn't pin the panel shut at desktop width.
+    if (!wide.matches && panel) panel = undefined;
+    if (narrow.matches && sidebar) sidebar = undefined;
     layout();
   }
   function openBoard(agent) {
@@ -380,6 +382,7 @@ window.gentCenter = (() => {
     panelButton.append(el("span", "Control Center"));
     toolbar.append(themeButton, panelButton);
     byId("search-box").prepend(icon("search", 15));
+    byId("search-box").after(inboxSettings);
     stackButton.append(icon("rows-3"), "Stack");
     stackButton.hidden = compactButton.hidden = true;
     byId("board-actions").append(stackButton, compactButton);
@@ -398,6 +401,7 @@ window.gentCenter = (() => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         if (current !== "inbox" && !chat) navigate("inbox");
+        if (inbox().editor()) inbox().home();
         search.focus();
         search.select();
       }

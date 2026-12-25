@@ -16,7 +16,7 @@
 .desktop .tool:hover:enabled,.desktop #refresh:hover,.desktop #dashboard-fullscreen:hover {color:var(--text);background:var(--quiet)}
 .desktop .tool:has(span:not([hidden])) {display:flex;gap:6px;padding-inline:10px;font-size:13px}
 .desktop .tool[aria-pressed=true] {color:var(--accent)}
-.desktop .toolbar {grid-row:1;grid-column:3 / -1;display:flex;gap:8px;padding:0 18px;background:var(--bg);min-width:0}
+.desktop .toolbar {grid-row:1;grid-column:3 / -1;display:flex;gap:8px;padding:0 18px;background:var(--bg);min-width:0;container:toolbar / inline-size}
 #breadcrumb {flex:1;min-width:0;display:flex;align-items:center;gap:10px;font-size:16px;letter-spacing:-.026em}
 #breadcrumb strong,.reply-caption span,.reply-caption strong,#cluster-status span,.side-option>span:not(.badge,.avatar) {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #breadcrumb strong {font-weight:590}
@@ -148,7 +148,7 @@ svg[role=img] polyline {fill:none;stroke:var(--blue);stroke-width:2;stroke-linej
 @media(max-width:600px) {
   #go-back { margin-right:0 }
   #breadcrumb:has(+ #search-box:not([hidden])) { display:none }
-  #search-box:not([hidden]) { flex:1;min-width:0 }
+  #search-box:not([hidden]) { flex:1;min-width:0;max-width:none }
 }
 
 /* Keep the refresh control fixed while a page checks its cached data. */
@@ -159,8 +159,17 @@ svg[role=img] polyline {fill:none;stroke:var(--blue);stroke-width:2;stroke-linej
 @media(prefers-reduced-motion:no-preference) {
   #refresh[aria-busy=true] svg {animation:checking 1.1s linear infinite}
 }
-@media(max-width:1010px) {
+/* The sidebar can leave a narrow header even in a wide window. */
+@container toolbar (max-width:930px) {
   #checking {position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+}
+@container toolbar (max-width:780px) {
+  .desktop .toolbar .tool span {display:none}
+  #breadcrumb button {display:none}
+}
+@container toolbar (max-width:560px) {
+  #breadcrumb svg {display:none}
+  #search-box {max-width:28%}
 }
 .thread-item,.quick-row {position:relative}
 #dock .open-message {border:0;background:none;padding:0;min-height:0;text-align:left;color:inherit}

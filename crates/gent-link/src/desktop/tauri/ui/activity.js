@@ -228,16 +228,17 @@ window.gentActivity = (api) => {
     center().overlayOff();
     return reload();
   }
+  function applySearch() {
+    query.search = search.value.trim();
+    depth = 1;
+    jump = true;
+    selected = conversation = fromPanel = null;
+    editing = false;
+    return reload();
+  }
   search.oninput = () => {
     clearTimeout(queryTimer);
-    queryTimer = setTimeout(() => {
-      query.search = search.value.trim();
-      depth = 1;
-      jump = true;
-      selected = conversation = fromPanel = null;
-      editing = false;
-      reload();
-    }, 220);
+    queryTimer = setTimeout(applySearch, 220);
   };
   function target(m) {
     reset();
@@ -312,16 +313,14 @@ window.gentActivity = (api) => {
       const tag = settings?.chats[a.id]?.chat_tag;
       filter(tag?.name || a.name, "chat", a.id, totals.chats?.[a.id], "hash", a, tag?.color);
     }
-    const routing = button("Inbox settings", () => api.configure(query.chat), "side-option");
-    routing.setAttribute("aria-current", String(editor === "Inbox settings"));
-    routing.prepend(icon("settings-2"));
-    side.append(routing);
-    center().title(
-      editor ||
-        settings?.chats[query.chat]?.chat_tag?.name ||
+    if (editor) center().title(editor, editor === "Tags" ? "tag" : "settings");
+    else if (query.pending) center().title("Needs input", "circle-help");
+    else if (query.unread) center().title("Unread", "bell");
+    else center().title(
+      settings?.chats[query.chat]?.chat_tag?.name ||
         agents.find((a) => a.id === query.chat)?.name ||
-        query.tag ||
-        (query.pending ? "Needs input" : query.unread ? "Unread" : "all-messages"),
+        query.tag || "all-messages",
+      "hash",
     );
   }
   function redraw() {
@@ -422,11 +421,7 @@ window.gentActivity = (api) => {
         el("h1", chat.name),
         el("span", [chat.provider, chat.node].filter(Boolean).join(" · "), "muted"),
       );
-      chatHeader.append(
-        avatar(chat.id),
-        label,
-        button("Inbox settings", () => api.configure(chat.id)),
-      );
+      chatHeader.append(avatar(chat.id), label);
     }
   }
   function byTag(name, chat) {
@@ -760,30 +755,7 @@ window.gentActivity = (api) => {
       counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
     }
     rooms.append(rows, page, feed, counts, selected, m => article(m, ids, counts), settings, ids);
-    if (!page.messages.length) {
-      const blank = el("div", null, "feed-empty");
-      blank.append(
-        icon("inbox", 36),
-        el(
-          "h2",
-          query.pending
-            ? "No questions need input"
-            : query.unread
-              ? "You’re all caught up"
-              : "No messages here",
-        ),
-        el(
-          "p",
-          query.search
-            ? "Try a different search."
-            : room()?.names.length
-              ? "Start a conversation with " + room().to + "."
-              : "Tag a chat in Inbox settings to receive its questions and updates.",
-        ),
-        button("Inbox settings", () => api.configure(query.chat)),
-      );
-      rows.push(blank);
-    }
+    if (!page.messages.length) rows.push(emptyFeed());
     const restoreSelection = window.gentMessageSelection(feed);
     const keep = new Set(rows);
     for (const row of [...feed.children]) if (!keep.has(row)) row.remove();
@@ -824,6 +796,29 @@ window.gentActivity = (api) => {
     center().drawSide();
     center().paintDock();
     if (getSelection()?.isCollapsed) restoreSelection?.();
+  }
+  function emptyFeed() {
+    const blank = el("div", null, "feed-empty");
+    if (query.search) {
+      blank.append(icon("search", 36), el("h2", "No matching messages"), button("Clear search", () => {
+        clearTimeout(queryTimer);
+        search.value = "";
+        search.focus();
+        return applySearch();
+      }));
+    } else if (query.pending) {
+      blank.append(icon("circle-help", 36), el("h2", "No questions need input"));
+    } else if (query.unread) {
+      blank.append(icon("bell", 36), el("h2", "You’re all caught up"));
+    } else {
+      const target = room();
+      blank.append(icon("inbox", 36), el("h2", "No messages here"));
+      if (target?.names.length) blank.append(el("p", "Start a conversation with " + target.to + "."));
+      else if (target) blank.append(el("p", "No connected chats have this tag."));
+      else if (!agents.some(a => api.tags.enabled(settings.chats[a.id])))
+        blank.append(el("p", "Use the Inbox settings cog above to connect a chat."));
+    }
+    return blank;
   }
   function dockMessage(m, style, action, heading) {
     const card = el("div", null, style);
@@ -1029,7 +1024,12 @@ window.gentActivity = (api) => {
     preview,
     clearCache,
     fetchPage,
-    cancelSearch: () => clearTimeout(queryTimer),
+    cancelSearch() {
+      clearTimeout(queryTimer);
+      search.value = query.search || "";
+    },
+    editor: api.editor,
+    openSettings: () => api.configure(center().chat()?.id || query.chat),
     reset,
     target,
     channel,

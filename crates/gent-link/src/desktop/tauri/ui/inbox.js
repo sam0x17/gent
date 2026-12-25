@@ -902,6 +902,7 @@ window.gentInbox = (() => {
       const cachedSettings = desktop && view === "settings" && config && directory;
       if (activity) desktop.preview(config);
       if (desktop && view === "settings") {
+        desktop.cancelSearch();
         root.classList.remove("activity");
         if (cachedSettings) {
           const cached = el("div");
@@ -1276,6 +1277,7 @@ window.gentInbox = (() => {
     manageTags = manage;
     view = "settings";
     selectTab?.();
+    window.gentCenter?.overlayOff();
     load();
   }
   return {
