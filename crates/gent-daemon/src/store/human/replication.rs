@@ -6,8 +6,9 @@ use super::{placement::rank, *};
 use crate::messages::{
     Event,
     wire::{
-        INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY,
-        INBOX_TAGS_CAPABILITY, OWNER_PROFILE_CAPABILITY, SECRET_ENTRY_CAPABILITY,
+        ENTRY_PROMPT_CAPABILITY, INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY,
+        INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY, OWNER_PROFILE_CAPABILITY,
+        SECRET_ENTRY_CAPABILITY,
     },
 };
 
@@ -48,6 +49,7 @@ impl StoreSession<'_> {
         // Keep the existing 0/1 projections readable by V17 and V18.
         let version = self.wire_version(peer)?;
         let projection = match version {
+            ENTRY_PROMPT_CAPABILITY.. => 5u8,
             SECRET_ENTRY_CAPABILITY.. => 4u8,
             INBOX_DELETE_CAPABILITY.. => 3u8,
             INBOX_TAG_LIFETIME_CAPABILITY.. => 2u8,
@@ -74,11 +76,14 @@ impl StoreSession<'_> {
                         .db
                         .prepare_cached("SELECT 1 FROM human_items WHERE deleted=1")?
                         .exists([])?)
-                || (projection == 4
+                || (projection >= 4
                     && self
                         .db
-                        .prepare_cached("SELECT 1 FROM human_items WHERE card IS NOT NULL")?
-                        .exists([])?))
+                        .prepare_cached(
+                            "SELECT 1 FROM human_items WHERE card IS NOT NULL AND
+                            (?1<4 OR json_extract(doc,'$.fingerprint') GLOB 'secret:inline:*')",
+                        )?
+                        .exists([old])?))
         {
             cursor = 0;
         }
@@ -87,16 +92,22 @@ impl StoreSession<'_> {
         // An old UI would offer an ordinary text reply on a private request.
         // Keep these rows local until that peer can handle the signed card.
         let source = match projection {
-            4 => "human_cards",
+            4.. => "human_cards",
             3 => "human_latest",
             2 => "human_current",
             1 => "human_records",
             _ => "human_items",
         };
-        let filter = if projection == 4 {
-            ""
-        } else {
-            "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.card IS NOT NULL)"
+        let filter = match projection {
+            5.. => "",
+            // Keep the complete signed prompt together. Older clients can
+            // still display ordinary prompts and completed masked receipts.
+            4 => {
+                "AND (json_extract(m.doc,'$.card') IS NULL OR json_extract(m.doc,'$.fingerprint') NOT GLOB 'secret:inline:*')"
+            }
+            _ => {
+                "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.card IS NOT NULL)"
+            }
         };
         let mut q = self.db.prepare_cached(&format!(
             "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} ORDER BY seq LIMIT 65"

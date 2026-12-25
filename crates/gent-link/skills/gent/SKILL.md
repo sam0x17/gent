@@ -61,9 +61,13 @@ At the destination use `gent_secret_accept` with the same `request_id` on delive
 
 ## Accept a secret for this chat
 
-Only after a direct user offer, get a UUIDv7 from `gent_request_ids`. In Codex, immediately before calling the tool, show a progress message like “Opening Gent Secrets 123456789abc. Paste only in the private prompt.” Substitute the last 12 characters of the request ID. This helps Gent find the correct tmux pane or GNU Screen window on Linux.
+Only with explicit user authorization, get a UUIDv7 from `gent_request_ids` for a new local request. Call `gent_secret_request` with that `request_id` and a short public `purpose` such as `Staging API key`. Keep the value out of all messages and arguments. Only the user may operate the prompt.
 
-Call `gent_secret_request` with that `request_id` and a short public `purpose` such as `Staging API key`. Keep the value out of all messages and arguments. Only the user may operate the prompt. For `pending`, point to **Enter privately** in Gent Desktop Inbox when available, even if this chat is unenrolled. Ask the user to verify the requester and destination. Never accept a chat reply as private input. Briefly explain `fallback_reason` when present and show the exact node and command as a terminal fallback. Keep the same request. For `entering`, wait by repeating the identical call. Use the same arguments after reconnect. Stop on cancellation, expiry or failure.
+For an inline Gent Desktop Inbox request, set `inbox_only=true` to skip the terminal popup. No Codex marker is needed. Optionally include a public plain-text `message` and one separate public HTTPS `url` to review above the field. Never include credentials, private links or bearer tokens. Use this tool even for unenrolled chats. Never substitute an ordinary Inbox form or reply. `inbox_published` confirms local publication only.
+
+For automatic terminal entry in Codex, immediately before the first call show a progress message like “Opening Gent Secrets 123456789abc. Paste only in the private prompt.” Substitute the last 12 characters of the request ID. This helps Gent find the correct tmux pane or GNU Screen window on Linux.
+
+For `pending`, point to the **Private entry** field in Gent Desktop Inbox when available. Ask the user to verify the requester, link and destination. Briefly explain `fallback_reason` when present and show the exact node and command as a terminal fallback. For status or reconnect, repeat the identical call with all original arguments. The request expires five minutes after ID issuance. Stop on cancellation, expiry or failure.
 
 Only `installed` confirms a private file. Supply its path to the intended application without reading or displaying the contents. The file persists on that node until removed. Never run the entry command yourself or automate the prompt.
 

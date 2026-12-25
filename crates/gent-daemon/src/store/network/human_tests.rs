@@ -1435,6 +1435,22 @@ async fn direct_chat_replies_follow_the_chat_tag_without_enrolling() -> Result<(
 
 #[tokio::test]
 async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment() -> Result<()> {
+    private_inbox_trial(None, 22).await
+}
+
+#[tokio::test]
+async fn signed_instructions_follow_upgrades_and_clear_after_claim() -> Result<()> {
+    let prompt = gent_protocol::secret_handoff::EntryPrompt {
+        message: Some("Review the staging app before continuing.".into()),
+        url: Some("https://example.org/consent?mode=test&service=staging".into()),
+    };
+    private_inbox_trial(Some(prompt), 24).await
+}
+
+async fn private_inbox_trial(
+    prompt: Option<gent_protocol::secret_handoff::EntryPrompt>,
+    legacy: u8,
+) -> Result<()> {
     use gent_protocol::secret_handoff::{Endpoint, EntryAction as Op, EntryState, Ready};
     let mut p = cluster().await?;
     let request_id = Uuid::now_v7().to_string();
@@ -1460,14 +1476,31 @@ async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment(
     };
     let publish = op(Op::Publish {
         ready: ready.clone(),
+        prompt: prompt.clone(),
     });
     assert!(p.owner(0, publish.clone()).is_err());
     for store in &p.stores {
-        store.db.execute("UPDATE wire_peers SET version=22", [])?;
+        store
+            .db
+            .execute("UPDATE wire_peers SET version=?1", [legacy])?;
     }
     let card = p.owner(1, publish.clone())?;
     let id = card["id"].as_str().unwrap().to_owned();
     assert_eq!(p.owner(1, publish)?, card);
+    if let Some(context) = &prompt {
+        let mut changed = context.clone();
+        changed.url = Some("https://example.org/changed".into());
+        assert!(
+            p.owner(
+                1,
+                op(Op::Publish {
+                    ready: ready.clone(),
+                    prompt: Some(changed)
+                })
+            )
+            .is_err()
+        );
+    }
     p.pump();
     assert_eq!(list(&mut p, 0)?, json!([]), "no text reply on legacy peers");
     renew(&mut p)?;
@@ -1478,6 +1511,7 @@ async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment(
     assert!(items[0]["chat_tag"].is_string());
     assert_eq!(items[0]["needs_input"], true);
     assert!(!items.to_string().contains(&ready.public_key));
+    assert!(!items.to_string().contains("example.org"));
     assert!(
         owner(
             &mut p,
@@ -1521,6 +1555,7 @@ async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment(
     )?;
     let verified = p.owner(0, review.clone())?;
     assert_eq!(verified["ready"], json!(ready));
+    assert_eq!(verified["prompt"], json!(prompt));
     let synthetic = b"synthetic-fixture";
     let armor = age::encrypt_and_armor(&key.to_public(), synthetic)?;
     let submit = |binding: String| {
@@ -1537,6 +1572,7 @@ async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment(
     let submitted = list(&mut p, 0)?;
     assert_eq!(submitted[0]["secret_entry"]["submitted"], true);
     assert_eq!(submitted[0]["needs_input"], false);
+    assert!(p.owner(0, review.clone()).is_err());
     assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
     p.pump();
     let collect = op(Op::Collect { ready });
@@ -1566,6 +1602,14 @@ async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment(
         assert!(m["text"].as_str().unwrap().contains("••••••••"));
         assert!(!m.to_string().contains("synthetic-fixture"));
         assert!(!m.to_string().contains("AGE ENCRYPTED"));
+        let card: String = p.stores[i].db.query_row(
+            "SELECT card FROM human_items WHERE card IS NOT NULL",
+            [],
+            |r| r.get(0),
+        )?;
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let receipt: Value = serde_json::from_slice(&STANDARD.decode(card)?)?;
+        assert!(receipt["card"].get("prompt").is_none());
     }
     Ok(())
 }

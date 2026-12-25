@@ -148,7 +148,9 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
         copies, copies.map(m => counts.get(m.thread)), parent?.name, parent?.text.slice(0, 100),
       ]);
       let entry = rendered.get(first.id);
-      if (entry?.signature !== signature) {
+      // Private controls are retired when settings detach the feed.
+      // Rebuild them on return so they get a fresh native review.
+      if (entry?.signature !== signature || (first.secret_entry && !entry.row.isConnected)) {
         const row = copies.length === 1 ? article(first) : broadcast(copies, counts, expanded, selected);
         entry = { signature, row };
       } else if (copies.length === 1) {

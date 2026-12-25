@@ -73,12 +73,52 @@ pub enum EntryState {
     Expired,
 }
 
+/// Public context for the signed Desktop request. Only native review
+/// exposes these details. The transfer and its destination are unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EntryPrompt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+impl EntryPrompt {
+    pub fn valid(&self) -> bool {
+        (self.message.is_some() || self.url.is_some())
+            && self.message.as_deref().is_none_or(|text| {
+                !text.trim().is_empty()
+                    && text.len() <= 1024
+                    && !text.chars().any(|c| {
+                        (c.is_control() && c != '\n')
+                            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+                    })
+            })
+            && self.url.as_deref().is_none_or(|raw| {
+                raw.len() <= 4096
+                    && raw
+                        .bytes()
+                        .all(|b| b.is_ascii_graphic() && !matches!(b, b'\\' | b'"' | b'<' | b'>'))
+                    && raw.strip_prefix("https://").is_some_and(|rest| {
+                        let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                        !host.is_empty() && !host.contains('@')
+                    })
+                    && url::Url::parse(raw).is_ok_and(|url| {
+                        url.has_host() && url.username().is_empty() && url.password().is_none()
+                    })
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryCard {
     pub inbox: String,
     pub ready: Ready,
     pub state: EntryState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<EntryPrompt>,
 }
 
 /// Owner operations are separate from the paired web Inbox API. Only the
@@ -88,6 +128,8 @@ pub struct EntryCard {
 pub enum EntryAction {
     Publish {
         ready: Ready,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompt: Option<EntryPrompt>,
     },
     State {
         chat: String,

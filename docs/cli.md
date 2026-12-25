@@ -329,7 +329,11 @@ Tell a registered native chat “I have a staging API key for you. Request it th
 
 ### Enter through Gent Desktop
 
-Open **Inbox** or the requesting chat’s tag and choose **Enter privately** on the Gent Secrets message. Check the public reference, purpose, requesting chat, and destination chat and node. If you expected this request, type or paste a single line of printable ASCII up to 32 KiB into the password field. Choose **Save privately** for this chat or **Encrypt and send** for a prepared destination. Never use an ordinary reply. Closing the Desktop prompt clears the field and leaves an unanswered request available until expiry.
+Ask the chat to send its private request to your Gent Desktop Inbox. For example, “For this staging refresh, put the instructions and the public review link above the private field in Inbox. Skip the terminal popup.”
+
+Open **Inbox** or the requesting chat’s tag. A verified Gent Secrets message has an inline **Private entry** section. Check the purpose and destination chat and node. Expand the destination to see the requester, IDs and public reference. If there’s a link, verify its domain and review the full address before choosing **Open in browser**. Gent never opens it automatically.
+
+Only continue if you expected the request. Type or paste a single line of printable ASCII up to 32 KiB in **Private value**. Choose **Save privately** for this chat or **Encrypt and send** for a prepared destination. Pressing Enter does not submit. Esc, **Clear**, switching apps or leaving the Inbox clears unsubmitted input. You can return until the request expires. Never put a secret in an ordinary reply.
 
 A native chat can request private entry even when it has no Inbox subscription. Gent creates a chat tag if needed and leaves normal update settings alone. The account Inbox keeps the public request and its outcome. A completed message shows **••••••••** regardless of input length. The paired web Inbox shows status only. System notifications use a generic description.
 
@@ -362,6 +366,10 @@ On Linux, Screen and tmux open the helper from the running Gent connector. An au
 For automatic GNU Screen entry, use a singly attached Linux PTY at least 72 columns by 15 rows. Gent checks the foreground process, client and window twice. Screen 4 uses the fixed Screen header of its window process to identify the window. Screen 5 reports the TTY directly. To match the public reference, Gent checks the visible pages of eligible foreground Codex windows in anonymous memory. It never requests scrollback or saves those pages. Claude Code needs no page check. If process metadata is unavailable, use manual entry. In Screen, press Ctrl-A then C for a shell and run `gent secret enter`.
 
 `gent_secret_request` takes a fresh UUIDv7 from `gent_request_ids` and a public `purpose` of 1–48 characters using ASCII letters, digits, spaces and `._/-`. Repeat identical arguments for status. One live request per chat expires five minutes after UUID issuance. Changing the registration, purpose or target invalidates a retry. An interrupted claim can stay in `entering` until expiry. A retry cannot open a second prompt or recreate a deleted file. After explicit submission a disconnect cannot recall the result.
+
+Set `inbox_only: true` to skip the automatic terminal popup and return immediately. No Codex progress marker is needed in this mode. While pending, `inbox_published` reports whether the local daemon confirmed publication. Remote delivery and user submission can still be pending. Manual terminal entry remains available.
+
+For either mode, optional `message` (plain text, up to 1,024 UTF-8 bytes) and `url` (one public HTTPS address up to 4,096 ASCII bytes) appear above the private field. Keep both public. They are tool arguments and signed request metadata replicated to native administrator nodes. Never include credentials, private links or bearer tokens. Only the native review shows this context. The completed card drops it. Repeat all arguments unchanged for status. Updated nodes support these requests starting at wire version 25.
 
 Version 1 returns `created`, `request_id`, `chat_id`, `registration_generation`, `node_id`, `node_name`, `expires_at` (Unix seconds), `state` and `next_action`. Only `pending` includes the manual command. Only `installed` includes `path` and `message_id`. Stop on `cancelled`, `expired` or `failed`. A receipt records past delivery. It does not check continued file existence or whether a third party accepts the key.
 

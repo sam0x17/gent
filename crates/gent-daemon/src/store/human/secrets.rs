@@ -26,6 +26,11 @@ fn pending(state: EntryState) -> bool {
     matches!(state, EntryState::Pending | EntryState::Entering)
 }
 
+fn fingerprint(signed: &str, inline: bool) -> String {
+    let prefix = if inline { "secret:inline:" } else { "secret:" };
+    format!("{prefix}{}", hash(signed))
+}
+
 fn caption(card: &EntryCard) -> String {
     let label = match card.state {
         EntryState::Pending => "Use private entry only. Never send the value in chat.",
@@ -78,7 +83,11 @@ impl StoreSession<'_> {
                 && e.attachments.is_empty()
                 && e.reply_to.is_none()
                 && e.at == requests::issued(&ready.request_id).context(UNAVAILABLE)?
-                && e.fingerprint == format!("secret:{}", hash(signed)),
+                && card
+                    .prompt
+                    .as_ref()
+                    .is_none_or(|p| card.state == EntryState::Pending && p.valid())
+                && e.fingerprint == fingerprint(signed, card.prompt.is_some()),
             UNAVAILABLE
         );
         Ok(card)
@@ -105,8 +114,9 @@ impl StoreSession<'_> {
     fn write_card(&self, mut e: Box<Entry>, card: EntryCard) -> Result<()> {
         e.text = caption(&card);
         e.question = card.state == EntryState::Pending;
+        let inline = card.prompt.is_some();
         let signed = STANDARD.encode(self.identity.node.sign_entry_card(card)?);
-        e.fingerprint = format!("secret:{}", hash(&signed));
+        e.fingerprint = fingerprint(&signed, inline);
         e.card = Some(signed);
         if !e.question && self.human_doc(&format!("read/{}", e.id))?.is_none() {
             self.human_put(Doc::Read { id: e.id.clone() })?;
@@ -196,14 +206,18 @@ impl StoreSession<'_> {
         let local = self.identity.node.id();
         ensure!(self.can_replicate(local), UNAVAILABLE);
         match action {
-            EntryAction::Publish { ready } => {
+            EntryAction::Publish { ready, prompt } => {
                 ensure!(ready.collector.node_id == local, UNAVAILABLE);
+                ensure!(prompt.as_ref().is_none_or(|p| p.valid()), UNAVAILABLE);
                 self.check_destination(&ready)?;
                 let chat = &ready.collector.chat_id;
                 let mid = entry_id(chat, &ready.request_id)?;
                 if let Some(old) = self.human_entry(&mid)? {
+                    let card = self.verify_card(&old)?;
                     ensure!(
-                        !old.deleted && self.verify_card(&old)?.ready == ready,
+                        card.state == EntryState::Pending
+                            && card.ready == ready
+                            && card.prompt == prompt,
                         UNAVAILABLE
                     );
                     return Ok(json!({"id":mid}));
@@ -248,6 +262,7 @@ impl StoreSession<'_> {
                         inbox: self.human_scope(),
                         ready,
                         state: EntryState::Pending,
+                        prompt,
                     },
                 )?;
                 Ok(json!({"id":mid}))
@@ -272,6 +287,7 @@ impl StoreSession<'_> {
                 }
                 ensure!(pending(card.state), UNAVAILABLE);
                 card.state = state;
+                card.prompt = None;
                 self.db.execute(
                     "DELETE FROM secret_answers WHERE id=?1 OR expires<=?2",
                     params![mid, self.timestamp],
@@ -297,7 +313,10 @@ impl StoreSession<'_> {
             EntryAction::Review { id } => {
                 let (card, binding) = self.active_prompt(&id)?;
                 ensure!(!self.submitted(&id)?, "already submitted");
-                Ok(json!({"binding":binding,"ready":card.ready,"expires_at":expires(&card.ready)?}))
+                Ok(
+                    json!({"binding":binding,"ready":card.ready,"expires_at":expires(&card.ready)?,
+                    "prompt":card.prompt}),
+                )
             }
             EntryAction::Submit { id, binding, armor } => {
                 let (card, expected) = self.active_prompt(&id)?;

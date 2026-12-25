@@ -902,6 +902,7 @@ window.gentInbox = (() => {
       const cachedSettings = desktop && view === "settings" && config && directory;
       if (activity) desktop.preview(config);
       if (desktop && view === "settings") {
+        desktop.clearPrivateEntry();
         desktop.cancelSearch();
         root.classList.remove("activity");
         if (cachedSettings) {
@@ -1285,6 +1286,7 @@ window.gentInbox = (() => {
     leave() {
       generation++;
       refreshing = false;
+      desktop.clearPrivateEntry();
       desktop.cancelSearch();
       window.gentUI.checking("inbox", false);
     },
@@ -1303,6 +1305,7 @@ window.gentInbox = (() => {
     },
     visibility: (visible, select) => {
       desktopVisible = visible;
+      if (!visible) desktop?.clearPrivateEntry();
       selectTab = select;
       if (visible && desktop) poll();
     },

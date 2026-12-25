@@ -203,10 +203,11 @@ window.gentMessageFormat = (api, byTag) => {
       }
     }
   }
-  return (m) => {
+  function format(m) {
     const result = document.createDocumentFragment();
     // Keep the signed purpose and fixed private-entry receipt literal.
-    if (m.secret_entry) result.append(m.text);
+    if (m.secret_entry) result.append(m.secret_entry.state === "pending" && !m.secret_entry.submitted
+      ? "Gent Secrets · " + m.secret_entry.purpose : m.text);
     else {
       try {
         render(result, parser.parse(m.text, {}), {remaining: 4096});
@@ -215,5 +216,6 @@ window.gentMessageFormat = (api, byTag) => {
       }
     }
     return result;
-  };
+  }
+  return { format, link };
 };

@@ -92,6 +92,28 @@ def codex_fallback(base, home):
         stored = home / "secret-requests" / args["request_id"]
         assert "fallback_reason" not in json.loads(stored.read_bytes())
 
+    # Inbox-only never attempts to find a terminal, even on the first call.
+    meta = {"threadId": str(uuid.uuid4()), "sessionId": "desktop"}
+    with closing(Client(command, client_name="codex-mcp-client")) as client:
+        client.call("gent_register", {"provider": "codex", "name": "inline"}, meta=meta)
+        args = dict(request_id=client.request_id(meta=meta), purpose="Desktop fixture",
+                    inbox_only=True, message="Review staging before continuing.",
+                    url="https://fixture.example/review?target=one%2Ftwo&mode=test")
+        first, result = client.call(TOOL, args, meta=meta)
+        assert first["created"] and first["state"] == "pending" and first["inbox_published"]
+        assert "fallback_reason" not in first
+        path = home / "secret-requests" / args["request_id"]
+        record = path.read_text()
+        assert set(json.loads(record)) == set(json.loads(stored.read_text()))
+        digest = path.with_suffix(".prompt")
+        assert digest.stat().st_mode & 0o777 == 0o600 and digest.stat().st_size == 32
+        for text in (args["message"], args["url"]):
+            assert text not in record and text not in json.dumps(result)
+        for change in (dict(url="https://example.com/"), dict(message="Other"), dict(inbox_only=False)):
+            client.call(TOOL, dict(args, **change), meta=meta, error=True)
+    with closing(Client(command, client_name="codex-mcp-client")) as client:
+        assert client.call(TOOL, args, meta=meta)[0] == dict(first, created=False)
+
 
 def direct(connect, home, enter):
     # Both endpoint roles run on one private node. The network test exercises
@@ -112,7 +134,8 @@ def direct(connect, home, enter):
         ]
         rid = recipient.request_id()
         prepare = {"request_id": rid, "collector": a, "purpose": "Demo transfer"}
-        request = {"request_id": rid, "recipient": b, "purpose": prepare["purpose"]}
+        request = dict(request_id=rid, recipient=b, purpose=prepare["purpose"],
+                       inbox_only=True, message="Confirm the test destination.")
         accept = {"request_id": rid}
         collector.call(TOOL, request, error=True)
         collector.call(TOOL, dict(request, recipient=None), error=True)
@@ -132,6 +155,7 @@ def direct(connect, home, enter):
         collector.call("gent_ack", {"message_id": notice["message_id"]})
         actual = collector.call(TOOL, request)[0]
         assert actual["state"] == "pending" and actual["recipient"]["chat_id"] == b
+        assert actual["inbox_published"]
         assert not collector.call(TOOL, request)[0]["created"]
         collector.call(
             TOOL, {"request_id": rid, "purpose": request["purpose"]}, error=True
@@ -208,6 +232,18 @@ def exercise(base, home):
         args = {"request_id": client.request_id(), "purpose": "Test API key"}
         for invalid in [
             dict(args, value="dummy"),
+            dict(args, inbox_only=1),
+            dict(args, message=None),
+            dict(args, message="  "),
+            dict(args, message="bad\u202e"),
+            dict(args, message="a" * 1025),
+            dict(args, url=None),
+            dict(args, url="http://fixture.example/"),
+            dict(args, url="https://user@fixture.example/"),
+            dict(args, url="https://fixture.example/ with spaces"),
+            dict(args, url="https://fixture.example/" + "a" * 4096),
+            dict(args, url="https:///fixture.example/"),
+            dict(args, url="file:///test"),
             dict(args, purpose="bad\nlabel"),
             dict(args, request_id=str(uuid.uuid4())),
             dict(args, request_id="00000000-0000-7000-8000-000000000001"),

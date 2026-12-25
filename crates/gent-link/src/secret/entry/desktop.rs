@@ -93,20 +93,32 @@ impl Drop for Watch {
     }
 }
 
-pub(super) async fn watch(home: &Path, dir: &Path, r: &Record, new: bool) -> Result<()> {
+pub(super) async fn watch(
+    home: &Path,
+    dir: &Path,
+    r: &Record,
+    new: bool,
+    prompt: Option<EntryPrompt>,
+) -> Result<()> {
     let path = dir.join(&r.request_id);
-    if !WATCHING.lock().expect("watch lock").insert(path.clone()) {
+    if WATCHING.lock().expect("watch lock").contains(&path) {
         return Ok(());
     }
-    let guard = Watch(path);
     let ready = destination(home, r, new)?;
     crate::owner(
         home,
         operation(EntryAction::Publish {
             ready: ready.clone(),
+            prompt,
         }),
     )
     .await?;
+    // Only a confirmed publication may satisfy a concurrent status poll.
+    // Publish itself is idempotent, but we need just one collector.
+    if !WATCHING.lock().expect("watch lock").insert(path.clone()) {
+        return Ok(());
+    }
+    let guard = Watch(path);
     let (home, dir) = (home.to_owned(), dir.to_owned());
     tokio::spawn(async move {
         let _guard = guard;

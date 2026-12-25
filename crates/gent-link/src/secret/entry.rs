@@ -7,13 +7,14 @@ use crate::{integration::Host, managed_file, node_home};
 use age::x25519;
 use anyhow::{Context, Result, ensure};
 use gent_daemon::config;
-use gent_protocol::secret_handoff::{Endpoint, Ready, Step, Transfer, valid_purpose};
+use gent_protocol::secret_handoff::{Endpoint, EntryPrompt, Ready, Step, Transfer, valid_purpose};
 use gent_protocol::{
     AgentOp, OwnerOp, Request, secret_handoff::ENTRY_LIFETIME_SECONDS as LIFETIME,
 };
 use rmcp::model::Tool;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Write,
@@ -42,11 +43,14 @@ pub struct Args {
 pub(crate) fn tool() -> Tool {
     serde_json::from_value(json!({
         "name":"gent_secret_request",
-        "description":"Only after the user explicitly offers a secret. For this chat supply a short public purpose and new UUIDv7 from gent_request_ids. For another native chat wait for gent_secret_prepare there, then supply its exact recipient chat ID, purpose and request_id. Never collect locally to forward. Never include the value. In Codex before the first call, show a short progress message with Gent Secrets and the final 12 characters of request_id so Gent can find this tmux pane or GNU Screen window. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path on this host. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
+        "description":"Only with explicit user authorization for private entry. Supply a short public purpose and new UUIDv7 from gent_request_ids. For another native chat wait for gent_secret_prepare there, then supply its exact recipient chat ID, purpose and request_id. Never collect locally to forward. Never include a secret. For an inline Gent Desktop Inbox request use inbox_only=true with optional public message and separate HTTPS url. Otherwise in Codex show Gent Secrets and the final 12 request_id characters before the first call for tmux or GNU Screen. Repeat identical arguments for status, including after reconnect. Follow next_action. Only installed returns a private file path here. Pass by path, never display or read it into chat. Never run the entry helper yourself or ask for secrets in chat.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["request_id","purpose"],"properties":{
             "request_id":{"type":"string","format":"uuid"},
             "recipient":{"type":"string","format":"uuid","description":"Only for a prepared direct transfer. Exact receiving chat ID."},
-            "purpose":{"type":"string","minLength":1,"maxLength":48,"description":"Public label such as Stripe test API key. Use letters, digits, spaces and ._/- only."}
+            "purpose":{"type":"string","minLength":1,"maxLength":48,"description":"Public label such as Stripe test API key. Use letters, digits, spaces and ._/- only."},
+            "message":{"type":"string","minLength":1,"maxLength":1024,"description":"Public plain-text instructions above the private field, up to 1024 UTF-8 bytes. Put the link in url."},
+            "url":{"type":"string","format":"uri","maxLength":4096,"description":"Optional public HTTPS link for the user to review. No credentials, bearer links, tokens or private values."},
+            "inbox_only":{"type":"boolean","description":"Post to Gent Desktop Inbox without opening a terminal popup. Returns immediately. Manual entry remains available."}
         }}
     })).expect("secret request schema")
 }
@@ -57,6 +61,10 @@ struct Input {
     recipient: Option<String>,
     request_id: String,
     purpose: String,
+    message: Option<String>,
+    url: Option<String>,
+    #[serde(default)]
+    inbox_only: bool,
 }
 
 use gent_protocol::secret_handoff::EntryState as State;
@@ -243,7 +251,7 @@ impl Record {
             }
             State::Entering => {
                 status["next_action"] = json!(
-                    "The user can use the open private terminal or Enter privately in Gent Desktop Inbox if still offered. Check status with identical arguments. Never create a second request."
+                    "The user can use the open private terminal or the private field in Gent Desktop Inbox if still offered. Check status with identical arguments. Never create a second request."
                 )
             }
             _ => {
@@ -261,20 +269,31 @@ fn records(dir: &Path, time: u64) -> Result<Vec<Record>> {
         let entry = entry?;
         let name = entry.file_name();
         let Some(id) = name.to_str() else { continue };
-        let Ok(stamp) = issued(id) else { continue };
+        let prompt = id.strip_suffix(".prompt");
+        let Ok(stamp) = issued(prompt.unwrap_or(id)) else {
+            continue;
+        };
         if stamp.saturating_add(RETAIN) < time {
             fs::remove_file(entry.path())?;
-        } else {
+        } else if prompt.is_none() {
             records.push(Record::load(dir, id)?);
         }
     }
     Ok(records)
 }
 
-fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
+fn create(dir: &Path, record: Record, prompt_hash: Option<[u8; 32]>) -> Result<(Record, bool)> {
     let _lock = managed_file::lock(&dir.join("requests.lock"))?;
     let time = now()?;
+    // Running v1 helpers scan every UUID file with deny_unknown_fields.
+    // Store only an immutable digest alongside it, under the same lock.
+    let context = dir.join(format!("{}.prompt", record.request_id));
     if dir.join(&record.request_id).try_exists()? {
+        let saved = if context.try_exists()? {
+            Some(files::read(&context, 32, true)?)
+        } else {
+            None
+        };
         let old = Record::load(dir, &record.request_id)?;
         ensure!(
             old.chat_id == record.chat_id
@@ -283,6 +302,8 @@ fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
                 && old.host == record.host
                 && old.registration_generation == record.registration_generation
                 && old.purpose == record.purpose
+                && saved.as_ref().map(|bytes| bytes.as_slice())
+                    == prompt_hash.as_ref().map(|bytes| bytes.as_slice())
                 && old.ready == record.ready,
             "secret request unavailable or changed"
         );
@@ -299,6 +320,13 @@ fn create(dir: &Path, record: Record) -> Result<(Record, bool)> {
             && matches!(r.current(time), State::Pending | State::Entering)),
         "this chat already has an active secret request, use its original arguments"
     );
+    // Publish the retry binding first. Never silently reuse an ID after
+    // interruption between the two writes.
+    if let Some(hash) = prompt_hash {
+        files::publish(&context, |file| file.write_all(&hash))?;
+    } else {
+        ensure!(!context.try_exists()?, "secret request unavailable");
+    }
     record.save(dir)?;
     Ok((record, true))
 }
@@ -330,12 +358,31 @@ pub(crate) async fn request(
         arguments.get("recipient").is_none_or(Value::is_string),
         "expected a recipient chat ID"
     );
+    ensure!(
+        ["message", "url"]
+            .iter()
+            .all(|k| arguments.get(k).is_none_or(Value::is_string)),
+        "expected public instructions and link as strings"
+    );
     let Input {
         recipient,
         request_id,
         purpose,
+        message,
+        url,
+        inbox_only,
     } = serde_json::from_value(arguments)
         .map_err(|_| anyhow::anyhow!("expected request_id and purpose"))?;
+    let prompt = (message.is_some() || url.is_some()).then_some(EntryPrompt { message, url });
+    ensure!(
+        prompt.as_ref().is_none_or(EntryPrompt::valid),
+        "use short public instructions and a valid HTTPS link without credentials"
+    );
+    let prompt_hash = if inbox_only || prompt.is_some() {
+        Some(Sha256::digest(serde_json::to_vec(&(inbox_only, &prompt))?).into())
+    } else {
+        None
+    };
     ensure!(
         valid_purpose(&purpose),
         "use a short non-sensitive purpose with letters, digits, spaces or ._/-"
@@ -401,11 +448,30 @@ pub(crate) async fn request(
             terminal_open: false,
             message_id: None,
         },
+        prompt_hash,
     )?;
     // Desktop is an additional route. An older daemon or a node that
     // cannot participate in Inbox must still support private terminal entry.
-    if desktop::available(&record, now()?) {
-        let _ = desktop::watch(home, &dir, &record, new).await;
+    let available = desktop::available(&record, now()?);
+    let published = available
+        && desktop::watch(home, &dir, &record, new, prompt)
+            .await
+            .is_ok();
+    if inbox_only {
+        let mut status = Record::load(&dir, &record.request_id)?.status(home, new, None)?;
+        if available && status["state"] == "pending" {
+            status["inbox_published"] = json!(published);
+            status["next_action"] = if published {
+                json!(
+                    "Posted to Gent Desktop Inbox. Wait for private entry. Check status with identical arguments. Never ask for the value in chat."
+                )
+            } else {
+                json!(
+                    "Inbox publication unconfirmed. Retry identical arguments or have the user run command in a trusted terminal on node_name. Never ask for the value in chat."
+                )
+            };
+        }
+        return Ok(status);
     }
     let popup = new && host != Host::Quip;
     if popup && let Err(reason) = launch(home, host, &record.request_id).await {

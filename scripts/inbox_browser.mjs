@@ -1,3 +1,4 @@
+import { privateFixture } from "./private_entry_browser.mjs";
 import { ownerProfile } from "./owner_profile_browser.mjs";
 import { messageFormatting } from "./message_format_browser.mjs";
 // Optional end-to-end tests run by smoke_inbox.py --browser. Install
@@ -1482,7 +1483,9 @@ async function alerts() {
       pending.unshift(m);
       return m;
     };
+    const entry = privateFixture();
     const handle = (req) => {
+      if (req.secret_review || req.secret_submit) return entry.handle(req);
       if (req === "directory") return [];
       if (req.notice) {
         notifications.push(req.notice);
@@ -1616,6 +1619,8 @@ async function alerts() {
       assert.equal(hidden.title, "Gent Inbox");
       assert.equal(hidden.body, "Open Gent to review a new message.");
     }
+    await page.evaluate(() => { document.hasFocus = () => true; });
+    await entry.test(page, mobile, post, () => revision++);
     assert.equal(replies.length,1);
     assert.deepEqual(errors, []);
     console.log(

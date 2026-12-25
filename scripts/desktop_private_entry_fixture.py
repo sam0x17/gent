@@ -16,7 +16,8 @@ def exercise_private_entry(process, cli, home, env):
                f"QUIP_HOME={home}", f"QUIP_CONFIG_HOME={home}", *cli, "mcp", "serve", "--host", "quip"]
 
     def prompt():
-        click(process, pyatspi.ROLE_PUSH_BUTTON, "Enter privately", exact=True, scroll=True)
+        wait_for(process, lambda: find(None, args["message"], showing=False), "signed instructions")
+        wait_for(process, lambda: find(pyatspi.ROLE_LINK, "fixture.example", showing=False), "reviewable HTTPS link")
         field = wait_for(process, lambda: find(pyatspi.ROLE_PASSWORD_TEXT, "Private value"), "masked entry")
         assert field.queryComponent().grabFocus()
         # WebKit can expose the placeholder through AT-SPI on an empty field.
@@ -25,21 +26,26 @@ def exercise_private_entry(process, cli, home, env):
 
     def card():
         data = subprocess.check_output([*cli, "--json", "inbox", "list"], env=env, timeout=15)
+        assert args["url"].encode() not in data and args["message"].encode() not in data
         entry, = [m for m in json.loads(data)["messages"] if m.get("secret_entry")]
         assert entry["secret_entry"]["request_id"] == args["request_id"]
         return entry
 
     with closing(Client(command, client_name="quip")) as client:
         client.call("gent_register", {"name": "Private fixture", "provider": "quip"})
-        args = dict(request_id=client.request_id(), purpose="Disposable fixture")
-        assert client.call("gent_secret_request", args)[0]["state"] == "pending"
+        args = dict(request_id=client.request_id(), purpose="Disposable fixture", inbox_only=True,
+                    message="Review the staging service before continuing.",
+                    url="https://fixture.example/review?site=test&mode=preview")
+        requested = client.call("gent_secret_request", args)[0]
+        assert requested["state"] == "pending" and requested["inbox_published"]
         first = card()
         assert first["needs_input"] and first["chat_tag"]
         assert not client.call("gent_user_context")[0]["enrolled"]
-        prompt()
+        field = prompt()
         subprocess.run(["xdotool", "type", "discard"], check=True)
-        click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel", exact=True)
-        wait_for(process, lambda: not find(pyatspi.ROLE_PASSWORD_TEXT, "Private value"), "cleared entry")
+        wait_for(process, lambda: field.queryText().characterCount == 7, "discardable input")
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Clear", exact=True)
+        wait_for(process, lambda: field.queryText().getText(0, -1) in ("", "Private value"), "cleared entry")
         field = prompt()
         sample = "fixture" + uuid.uuid4().hex[:12]
         subprocess.run(["xdotool", "type", sample], check=True)
@@ -56,4 +62,4 @@ def exercise_private_entry(process, cli, home, env):
         final = card()
         assert first["id"] == final["id"] and not final["needs_input"] and final["read"]
         assert sample not in json.dumps(final) and not client.call("gent_inbox")[0]
-        print("PASS private Desktop entry, dismissal, file delivery and masked Inbox history", flush=True)
+        print("PASS inline Desktop entry, clearing, file delivery and masked Inbox history", flush=True)

@@ -5,7 +5,8 @@ window.gentActivity = (api) => {
   const { icon, tool, avatar, badge } = window.gentIcons;
   const { root, call, button, fail, reload } = api;
   const center = () => window.gentCenter;
-  const secrets = window.gentPrivateEntry(api, invalidate);
+  const { format, link } = window.gentMessageFormat(api, byTag);
+  const secrets = window.gentPrivateEntry(api, invalidate, link);
   const bindMessage = window.gentMessageActions(api, {
     scope: () => settings?.inbox || overview?.inbox,
     mark: m => mark(m, true),
@@ -30,7 +31,6 @@ window.gentActivity = (api) => {
       input.focus();
     },
   });
-  const format = window.gentMessageFormat(api, byTag);
   const rooms = window.gentRooms(api, { postTools, attachment, byTag, bindMessage, format });
   const room = () => rooms.describe(settings, query, agents, center().chat());
   const search = byId("activity-search");
@@ -199,6 +199,7 @@ window.gentActivity = (api) => {
     reset();
   }
   function reset() {
+    secrets.clear();
     savedScroll = renderedKey = undefined;
     clearTimeout(queryTimer);
     search.value = "";
@@ -852,7 +853,7 @@ window.gentActivity = (api) => {
         tool("x", "Close thread", () => {
           window.gentHistory?.record();
           conversation = thread = null;
-          if (!page.messages.some((a) => a.id === selected)) selected = "";
+          if (!page?.messages.some((a) => a.id === selected)) selected = "";
           redraw();
         }),
       );
@@ -872,7 +873,7 @@ window.gentActivity = (api) => {
         for (const f of entry.attachments) b.append(attachment(f));
         dock.append(b);
       }
-      if (m && !page.messages.some((a) => a.id === m.id)) choices(m, dock);
+      if (m && page && !page.messages.some((a) => a.id === m.id)) choices(m, dock);
       return;
     }
     const publisher = m?.chat || query.chat;
@@ -1013,6 +1014,7 @@ window.gentActivity = (api) => {
   }
   return {
     bindTag,
+    clearPrivateEntry: secrets.clear,
     expired,
     invalidate,
     forgetMessages,

@@ -37,7 +37,9 @@ pub const INBOX_DELETE_CAPABILITY: u8 = 22;
 pub const SECRET_ENTRY_CAPABILITY: u8 = 23;
 // V24 replicates account profiles on native administrator links.
 pub const OWNER_PROFILE_CAPABILITY: u8 = 24;
-pub const CURRENT_CAPABILITY: u8 = OWNER_PROFILE_CAPABILITY;
+// V25 understands the signed instructions and link on a pending private request.
+pub const ENTRY_PROMPT_CAPABILITY: u8 = 25;
+pub const CURRENT_CAPABILITY: u8 = ENTRY_PROMPT_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -62,6 +64,7 @@ pub const NEGOTIATED: &[u8] = &[
     INBOX_DELETE_CAPABILITY,
     SECRET_ENTRY_CAPABILITY,
     OWNER_PROFILE_CAPABILITY,
+    ENTRY_PROMPT_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.
