@@ -39,7 +39,6 @@ mod model;
 mod notification_app;
 #[cfg(target_os = "macos")]
 pub(crate) use notification_app::repair_installed;
-#[cfg(target_os = "macos")]
 pub(crate) mod notification_delivery;
 mod pages;
 mod release_channel;
@@ -319,11 +318,11 @@ async fn serve_presenter(
     let mut about = about::Cache::default();
     let mut about_jobs = tokio::task::JoinSet::new();
     let mut update_jobs = tokio::task::JoinSet::new();
-    #[cfg(target_os = "macos")]
     let (destination, mut deliveries) = notification_delivery::channel();
-    #[cfg(not(target_os = "macos"))]
-    let destination = _icon.to_owned();
+    #[cfg(target_os = "macos")]
     let watch = crate::auth::notifications::desktop_loop(home, &destination);
+    #[cfg(not(target_os = "macos"))]
+    let watch = crate::auth::notifications::desktop_loop(home, _icon);
     tokio::pin!(watch);
     let mut jobs = tokio::task::JoinSet::new();
     let node_reviews = admin::NodeReviews::default();
@@ -336,12 +335,17 @@ async fn serve_presenter(
     let mut last_update = None;
     let mut relay_status_jobs = tokio::task::JoinSet::new();
     loop {
-        #[cfg(target_os = "macos")]
-        let next_banner = deliveries.next();
-        #[cfg(not(target_os = "macos"))]
-        let next_banner = std::future::pending();
         let message = tokio::select! {
-            banner = next_banner => banner,
+            banner = deliveries.next() => {
+                #[cfg(target_os = "linux")]
+                let banner = {
+                    let mut packet = banner;
+                    packet["notification"]["icon"] = json!(_icon);
+                    packet["notification"]["desktop_entry"] = json!(desktop_entry_id(home));
+                    packet
+                };
+                banner
+            },
             Some(result) = inbox_jobs.join_next() => result?,
             _=&mut watch=>anyhow::bail!("account notification watch stopped"),
             Some(result) = jobs.join_next() => result?,
@@ -374,7 +378,6 @@ async fn serve_presenter(
                 }
             } => {
                 let Some(line) = line? else { break };
-                #[cfg(target_os = "macos")]
                 if deliveries.receive(&line) { continue; }
                 if line.starts_with('{') {
                     if let Ok(request) = serde_json::from_str::<tray_sizes::Request>(&line) {
@@ -397,8 +400,8 @@ async fn serve_presenter(
                             let dest=destination.clone();
                             let home=home.to_owned();
                             inbox_jobs.spawn(async move {
-                                if let crate::human::client::Request::Notice{message_id}=request {
-                                    let result=crate::auth::notifications::display(&home,&dest,message_id,"Gent Inbox","Open Gent to review a new message.".into()).await;
+                                if let crate::human::client::Request::Notice{message_id,title,body}=request {
+                                    let result=dest.inbox(&home,message_id,&title,body).await;
                                     return if result.is_ok(){json!({"page":"inbox","ticket":ticket,"result":true})}else{json!({"page":"inbox","ticket":ticket,"error":"Notifications unavailable"})}
                                 }
                                 client.respond(ticket,request).await

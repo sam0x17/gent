@@ -31,7 +31,9 @@ pub const INBOX_TAG_LIFETIME_CAPABILITY: u8 = 19;
 pub const CHAT_PROFILE_CAPABILITY: u8 = 20;
 // V21 adds per-chat, bidirectional Gent counts on activity records.
 pub const CHAT_VOLUME_CAPABILITY: u8 = 21;
-pub const CURRENT_CAPABILITY: u8 = CHAT_VOLUME_CAPABILITY;
+// V22 distinguishes deleted Inbox entries from legacy redacted placeholders.
+pub const INBOX_DELETE_CAPABILITY: u8 = 22;
+pub const CURRENT_CAPABILITY: u8 = INBOX_DELETE_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -53,6 +55,7 @@ pub const NEGOTIATED: &[u8] = &[
     INBOX_TAG_LIFETIME_CAPABILITY,
     CHAT_PROFILE_CAPABILITY,
     CHAT_VOLUME_CAPABILITY,
+    INBOX_DELETE_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

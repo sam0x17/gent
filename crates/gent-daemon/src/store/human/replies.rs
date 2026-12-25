@@ -52,6 +52,7 @@ impl StoreSession<'_> {
             );
             return Ok(json!({"message_id":mid,"duplicate":true,"thread":old.thread}));
         }
+        ensure!(!parent.deleted, "message was deleted, refresh the thread");
         ensure!(text.len() <= 32768 && !text.contains('\0'), "invalid reply");
         let closed = self.human_doc(&format!("closed/{message_id}"))?.is_some();
         ensure!(
@@ -95,6 +96,7 @@ impl StoreSession<'_> {
         )?;
         let msg = self.message(&mid)?;
         let reply = Entry {
+            deleted: false,
             id: mid,
             thread: parent.thread.clone(),
             chat: parent.chat.clone(),
@@ -162,6 +164,7 @@ impl StoreSession<'_> {
             text.push('…');
         }
         let doc = Doc::Entry(Box::new(Entry {
+            deleted: false,
             id: m.id.clone(),
             thread: parent.thread,
             chat: sender.id,

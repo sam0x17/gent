@@ -52,7 +52,7 @@ Closing the window hides it in the tray. **Quit Gent Desktop** exits the compani
 
 ## Dashboard, Chats and Settings
 
-Click the Gent menu-bar icon on macOS or the tray icon on Linux to open the compact dashboard panel. You can close it or open the full window while Gent loads the boards. The panel uses the same visible boards as the full **Dashboard** tab. If the read confirms that no boards are published or all are hidden, Gent opens the tray menu.
+Click the Gent menu-bar icon on macOS or the tray icon on Linux to open the compact dashboard panel. macOS tints the monochrome icon for the menu bar. The panel, popouts and detached grids share Desktop’s light, dark or system appearance. Each dashboard controls its own content colors. You can close it or open the full window while Gent loads the boards. The panel uses the same visible boards as the full **Dashboard** tab. If the read confirms that no boards are published or all are hidden, Gent opens the tray menu.
 
 By default, the panel opens at 50% of the available work area’s width and 50% of its height. On macOS, X11 and Sway, the panel starts in the top-right corner. Drag the **Gent Dashboards** titlebar to slide it along the top edge or move it to another monitor. The panel follows the pointer on macOS and X11. On Sway it docks at the new position when you release it. Gent remembers the display and horizontal position for the next time you open the panel. Other Wayland compositors control window placement.
 
@@ -129,7 +129,19 @@ Managing triggers on another machine requires cluster administration and a reach
 
 **About** shows the version and revision running in this window. Choose **Check for updates** to compare the installed copy with the cluster’s selected release channel. When an update is available for a managed installation, choose **Install update**. You can use other pages while Gent builds and verifies the release. Keep Desktop running until installation finishes, then quit and reopen it to load the new interface.
 
-## Graphical login
+## Startup
+
+On macOS, **Settings → Startup → Start Gent at boot** is on by default.
+This starts the daemon on an SSH-only Mac through a per-user boot job.
+Turn it off for login-only startup. You can also run `gent daemon boot off`
+or `gent daemon boot on` over SSH. Check `gent daemon status` for the
+configured startup mode and any problems with the job. See
+[daemon services](local-proof.md#daemon-services) for details.
+
+**Start Gent Desktop at graphical login** controls the window and tray
+separately. You can disable Desktop while keeping the daemon available.
+
+### Graphical login
 
 Installing the daemon registers the companion for graphical login. Existing managed installations register it when the upgraded daemon starts. Linux uses an XDG autostart entry and application launcher. On macOS the Aqua LaunchAgent starts the supervisor. The supervisor installs its signed menu-bar app at `~/Applications/Gent.app` and opens that bundle through Launch Services. You can open Gent from Spotlight or Finder, even after quitting the menu-bar app. It uses the Gent executable and node home that last started the app. A headless session can run the daemon without loading a GUI.
 

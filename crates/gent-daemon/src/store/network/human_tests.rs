@@ -1175,10 +1175,162 @@ async fn room_sends_are_atomic_bound_to_membership_and_reply_per_chat() -> Resul
         assert_eq!(retry["duplicate"], true);
         assert_eq!(retry["messages"], receipt["messages"]);
     }
+    let inbox = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let delete = |ids| Action::DeleteMessages {
+        inbox: inbox.clone(),
+        message_ids: ids,
+    };
+    let ids: Vec<String> = receipt["messages"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect();
+    assert!(owner(&mut p, 0, delete(vec![ids[0].clone(), direct_id.into()])).is_err());
+    assert_eq!(owner(&mut p, 0, delete(ids.clone()))?["deleted"], 2);
+    p.pump();
+    for i in 0..2 {
+        let rows = list(&mut p, i)?;
+        let rows = rows.as_array().unwrap();
+        assert!(
+            rows.iter()
+                .any(|m| m["thread"] == mid && m["text"] == "Ready")
+        );
+        assert!(rows.iter().all(|m| !ids.iter().any(|id| m["id"] == *id)));
+        assert_eq!(owner(&mut p, i, batch.clone())?["duplicate"], true);
+    }
     let mut changed = batch;
     if let Action::Send { text, .. } = &mut changed {
         text.push('!');
     }
     assert!(owner(&mut p, 0, changed).is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn deleting_an_inbox_question_replicates_without_answer_or_resurrection() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["general"])?;
+    p.pump();
+    let question = post(true);
+    let q = p.agent(1, question.clone())?;
+    let mid = q["message_id"].as_str().unwrap().to_string();
+    let update = p.agent(1, post(false))?;
+    p.pump();
+    let scope = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let delete = |scope: String| Action::DeleteMessages {
+        inbox: scope,
+        message_ids: vec![mid.clone()],
+    };
+    assert!(owner(&mut p, 0, delete("different".into())).is_err());
+    let remove = delete(scope);
+    assert_eq!(owner(&mut p, 0, remove.clone())?["deleted"], 1);
+    assert_eq!(owner(&mut p, 0, remove.clone())?["deleted"], 0);
+    assert!(
+        owner(
+            &mut p,
+            0,
+            Action::Reply {
+                message_id: mid.clone(),
+                request_id: Uuid::now_v7().to_string(),
+                text: "late".into(),
+                answers: Default::default(),
+                files: Default::default(),
+                attachments: vec![]
+            }
+        )
+        .is_err()
+    );
+    // A stale peer sends its original body again under a higher clock.
+    p.stores[1].db.execute(
+        "UPDATE human_items SET clock=clock+500 WHERE k=?1",
+        [format!("m/{mid}")],
+    )?;
+    p.stores[1]
+        .db
+        .execute("UPDATE human_peers SET cursor=0", [])?;
+    p.agent(1, post(false))?;
+    p.pump();
+    p.reopen(1);
+    assert_eq!(p.agent(1, question)?["duplicate"], true);
+    assert_eq!(p.agent(1, AgentOp::Inbox)?, json!([]));
+    assert!(p.agent(1, AgentOp::UserContext)?.get("pending").is_none());
+    for i in 0..2 {
+        let visible = list(&mut p, i)?;
+        let rows = visible.as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["id"] == update["message_id"]));
+        assert!(rows.iter().all(|r| r["id"] != mid));
+        let totals = owner(&mut p, i, Action::Overview)?;
+        assert_eq!(totals["pending"], 0);
+        assert_eq!(totals["unread"], 2);
+        let page = owner(&mut p, i, Action::Deletions { after: 0 })?;
+        assert_eq!(page["ids"], json!([mid]));
+        assert_eq!(
+            page["through"],
+            owner(&mut p, i, Action::Revision)?["deleted_through"]
+        );
+        let after = page["through"].as_i64().unwrap();
+        assert_eq!(
+            owner(&mut p, i, Action::Deletions { after })?["ids"],
+            json!([])
+        );
+        let stored: String = p.stores[i].db.query_row(
+            "SELECT doc FROM human_latest WHERE k=?1",
+            [format!("m/{mid}")],
+            |r| r.get(0),
+        )?;
+        assert!(!stored.contains("Proceed?"));
+        assert_eq!(serde_json::from_str::<Value>(&stored)?["deleted"], true);
+        assert!(
+            owner(
+                &mut p,
+                i,
+                Action::Retag {
+                    message_id: mid.clone(),
+                    tags: vec![]
+                }
+            )
+            .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn older_peers_receive_a_read_placeholder_then_the_deletion() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 0, &["general"])?;
+    p.pump();
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=21", [])?;
+    }
+    let question = p.agent(0, post(true))?;
+    p.pump();
+    let inbox = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .into();
+    owner(
+        &mut p,
+        0,
+        Action::DeleteMessages {
+            inbox,
+            message_ids: vec![question["message_id"].as_str().unwrap().into()],
+        },
+    )?;
+    p.pump();
+    let old = list(&mut p, 1)?;
+    assert_eq!(old[0]["read"], true);
+    assert_eq!(old[0]["text"], "Message deleted");
+    assert_eq!(old[0]["needs_input"], false);
+    renew(&mut p)?;
+    assert_eq!(list(&mut p, 1)?, json!([]));
     Ok(())
 }

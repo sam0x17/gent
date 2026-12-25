@@ -151,8 +151,7 @@ async function resizePanels(page) {
   await page.mouse.up();
   assert.equal(await width("#sidebar"), side + 68);
   await right.press("Shift+ArrowRight");
-  await page.reload();
-  await page.locator(".feed .post").first().waitFor();
+  await reloadDesktop(page);
   assert.equal(await width("#sidebar"), side + 68);
   assert.equal(await width("#dock"), dock + 123);
   await start(right, -150);
@@ -315,8 +314,7 @@ async function dashboardViews(page) {
   await page.locator(".board-toggle").filter({ hasText:"East coast" }).first().click({button:"right"});
   await page.getByRole("menuitem", {name:"Remove from grid"}).click();
   assert.deepEqual(await titles(), ["West coast"]);
-  await page.reload();
-  await page.locator(".feed .post").first().waitFor();
+  await reloadDesktop(page);
   await tab.click();
   await page.locator("#grid-tabs").getByText("Coasts").click();
   await publish(6);
@@ -325,9 +323,74 @@ async function dashboardViews(page) {
   await page.locator("#grid-delete").click();
   await page.locator("#grid-delete").click();
   assert.deepEqual(await titles(), ["East coast", "West coast", "South coast"]);
+  await reloadDesktop(page);
+  console.log("Dashboard dot, static grids, search, order, display selection, restore and removal passed");
+}
+
+async function reloadDesktop(page) {
   await page.reload();
   await page.locator(".feed .post").first().waitFor();
-  console.log("Dashboard dot, static grids, search, order, display selection, restore and removal passed");
+  await page.evaluate(() => document.fonts.load("500 12px Inter").then(() => document.fonts.ready));
+}
+
+async function startup(page) {
+  await page.locator("#tab-settings").click();
+  const boot = page.locator("#pref-boot"), login = page.locator("#pref-login");
+  await login.waitFor();
+  assert.equal(await boot.isVisible(), false);
+  await page.evaluate(() => {
+    const send = window.gent.send;
+    const values = {boot:true, login:false};
+    window.gentSettings.receive({values});
+    window.gent.send = async (request) => {
+      if (request.op !== "set") return send(request);
+      (window.changes ??= []).push(request);
+      values[request.key] = request.enabled;
+      window.gentSettings.receive({values});
+    };
+  });
+  assert.ok(await boot.isChecked());
+  await boot.uncheck();
+  await boot.check();
+  assert.equal(await login.isChecked(), false);
+  assert.deepEqual(await page.evaluate(() => window.changes),
+    [false,true].map(enabled => ({op:"set",key:"boot",enabled})));
+  console.log("Separate macOS daemon boot and graphical login settings passed");
+}
+
+async function dashboardAppearance() {
+  const ui = path.resolve("crates/gent-link/src/desktop/tauri/ui");
+  for (const shell of ["tray", "grid", "popout"]) {
+    const page = await browser.newPage({colorScheme:"dark"});
+    page.setDefaultTimeout(3500);
+    const errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    await page.addInitScript(() => { window.gent = {ready: async () => {}, send: async () => {}}; });
+    await page.goto("file://" + path.join(ui, shell + ".html"));
+    const change = appearance => page.evaluate(appearance => {
+      dispatchEvent(new CustomEvent("gent-message", {detail:{appearance}}));
+    }, appearance);
+    const palette = async dark => {
+      await page.waitForFunction(t => document.documentElement.dataset.theme === t, dark ? "dark" : "light");
+      assert.equal(await page.locator("html").evaluate(el => getComputedStyle(el).backgroundColor),
+        dark ? "rgb(34, 37, 43)" : "rgb(255, 255, 255)");
+      if (shell === "tray") assert.equal(await page.locator(".brand img").getAttribute("src"),
+        dark ? "inkling-night.svg" : "inkling.svg");
+    };
+    await palette(true);
+    await change("light");
+    await palette(false);
+    await page.emulateMedia({colorScheme:"light"});
+    await change("dark");
+    await palette(true);
+    await change("system");
+    await palette(false);
+    await page.emulateMedia({colorScheme:"dark"});
+    await palette(true);
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+  console.log("Tray, grid and dashboard popout follow Desktop and system appearance");
 }
 
 async function desktopUpdates(page) {
@@ -422,8 +485,23 @@ async function desktopMenus(page) {
   await idle();
   const message = page.locator(".feed .post-text").filter({hasText:"First build finished."});
   await message.click({button:"right"});
-  assert.deepEqual(await items.allTextContents(), ["Reply", "Open thread", "Edit message tags…"]);
-  await dismiss();
+  assert.deepEqual((await items.allTextContents()).filter(label => label !== "Mark as read"),
+    ["Reply", "Open thread", "Edit message tags…", "Copy as Markdown", "Copy message ID", "Delete message…"]);
+  await menu.getByText("Delete message…").click();
+  const confirmation = page.getByRole("dialog", {name:"Delete message?"});
+  await confirmation.waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.innerText), "Cancel");
+  await page.keyboard.press("Enter");
+  await confirmation.waitFor({ state:"hidden" });
+  await message.waitFor();
+  await page.context().grantPermissions(["clipboard-read","clipboard-write"]);
+  await message.press("Shift+F10");
+  await menu.getByText("Copy as Markdown").click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),await message.textContent());
+  await message.click({button:"right"});
+  await menu.getByText("Copy message ID").click();
+  assert.equal(await page.evaluate(() => navigator.clipboard.readText()),
+    await message.evaluate(el => el.closest("article").dataset.id));
   const selected = await message.evaluate(el => {
     const selection = getSelection();
     selection.selectAllChildren(el);
@@ -680,13 +758,15 @@ async function roomMessages(page) {
     name:"room.txt",mimeType:"text/plain",buffer:Buffer.from("synthetic"),
   });
   await page.locator(".send").click();
-  const sent = page.locator(".feed .post").filter({hasText:"Room check"});
+  const sent = page.locator(".feed .post").filter({has:page.locator(".post-text").filter({hasText:"Room check"})});
   await sent.first().waitFor();
   await idle();
   assert.equal(await sent.count(),1);
   assert.equal(await sent.locator(".attachment").count(),1);
   assert.equal(await draft.inputValue(),"");
   await sent.locator("summary").click();
+  await sent.locator("details[open]").waitFor();
+  await sent.locator(".delivery").first().waitFor();
   assert.equal(await sent.locator(".delivery").count(),2);
   const builder = sent.locator(".delivery").filter({hasText:"#builder"});
   await builder.getByRole("button",{name:"Reply",exact:true}).click();
@@ -705,7 +785,28 @@ async function roomMessages(page) {
   assert.equal(await draft.getAttribute("placeholder"),"Message #builds · 2 chats…");
   await open("qa");
   assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),0);
-  console.log("Direct chat, shared tag, destination changes, drafts, attachments and scoped replies passed");
+  const menu = page.getByRole("menuitem"), dialog = page.getByRole("dialog");
+  const direct = page.locator(".post-text").filter({hasText:"Private QA check"});
+  await direct.click();
+  await direct.click({button:"right"});
+  await menu.getByText("Open thread").click();
+  await page.locator(".thread-item").filter({hasText:"Private QA check"}).locator(".open-message").click({button:"right"});
+  await menu.getByText("Delete message…").click();
+  await dialog.getByText("Delete message", {exact:true}).click();
+  await direct.waitFor({state:"detached"});
+  await idle();
+  assert.equal(await page.locator(".thread-item").count(),0);
+  assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
+  await open("all-messages");
+  await sent.locator(".post-text").click({button:"right"});
+  await menu.getByText("Delete 2 copies…").click();
+  await dialog.getByText("Delete 2 copies", {exact:true}).click();
+  await sent.waitFor({state:"detached"});
+  await idle();
+  await open("builds");
+  assert.equal(await sent.count(),0);
+  assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),1);
+  console.log("Direct chat, shared tag, drafts, attachments, scoped replies and deletion passed");
 }
 
 async function desktop() {
@@ -765,7 +866,8 @@ async function desktop() {
             return emit({ page: "center", resized: true });
           }
           if (op === "human") {
-            const value = request.desktop_cursor ? { result: { previous: 100000 } } : await action(request);
+            const value = request.desktop_cursor ? { result: { previous: 100000 } } :
+              request.previews ? { result: true } : await action(request);
             emit({ page: "inbox", ticket, ...value });
           }
           if (op === "dashboard" || op === "chats") {
@@ -927,6 +1029,7 @@ async function desktop() {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await deleteTags(page);
   await roomMessages(page);
+  await startup(page);
   assert.deepEqual(errors, []);
   await page.close();
   console.log("Control Center filters, drafts, thread, dashboard, attachment, chat and theme passed");
@@ -941,6 +1044,7 @@ async function alerts() {
       viewport: mobile ? { width: 390, height: 844 } : { width: 1160, height: 850 },
     });
     page.setDefaultTimeout(4500);
+    const notifications = [];
     const pending = [],
       replies = [],
       errors = [];
@@ -980,6 +1084,10 @@ async function alerts() {
     };
     const handle = (req) => {
       if (req === "directory") return [];
+      if (req.notice) {
+        notifications.push(req.notice);
+        return true;
+      }
       if (req.desktop_cursor) {
         const previous = cursor;
         cursor = Math.max(cursor, req.desktop_cursor.through || 0);
@@ -1070,6 +1178,45 @@ async function alerts() {
     await no.click();
     await page.getByText("Answered in chat", { exact: true }).first().waitFor();
     assert.equal(replies.length, 1);
+    await page.evaluate(() => {
+      document.hasFocus = () => false;
+      Object.defineProperty(Notification, "permission", {value:"granted"});
+      navigator.serviceWorker.getRegistration = async () => ({
+        active:true,
+        showNotification: (title, options) => window.mock({notice:{title, ...options}}),
+      });
+    });
+    const received = async (n) => {
+      for (let i = 0; i < 60 && notifications.length < n; i++) await page.waitForTimeout(50);
+      assert.equal(notifications.length,n);
+      return notifications[n-1];
+    };
+    const ask = post("Build 5\n\t ready.");
+    ask.fields[0].label = "Ship to Beta?";
+    const alert = await received(1);
+    assert.equal(alert.title, "Release · Needs input");
+    assert.equal(alert.body, "Build 5 ready. · Ship to Beta?");
+    assert.equal(alert.tag || alert.message_id, ask.id);
+    if (mobile) assert.deepEqual(alert.data, {thread:ask.thread, id:ask.id});
+    const quiet = post("Muted");
+    quiet.notify = false;
+    const answer = post("Results <ok> & done\u202e " + "🛠".repeat(300));
+    Object.assign(answer, {fields:[],question:false,needs_input:false,reply_to:ask.id});
+    const reply = await received(2);
+    assert.equal(reply.title,"Release · Reply");
+    assert.equal(Array.from(reply.body).length,200);
+    assert.match(reply.body,/^Results <ok> & done 🛠+…$/u);
+    const update = post("Done");
+    Object.assign(update, {fields:[],question:false,needs_input:false});
+    assert.equal((await received(3)).title,"Release · Update");
+    if (mobile) {
+      await page.evaluate(() => localStorage.setItem("gent-inbox-previews","false"));
+      post("Hidden");
+      const hidden = await received(4);
+      assert.equal(hidden.title, "Gent Inbox");
+      assert.equal(hidden.body, "Open Gent to review a new message.");
+    }
+    assert.equal(replies.length,1);
     assert.deepEqual(errors, []);
     console.log(
       mobile ? "Paired web" : "Desktop",
@@ -1080,6 +1227,7 @@ async function alerts() {
 }
 
 try {
+  await dashboardAppearance();
   await paired();
   await desktop();
   await alerts();

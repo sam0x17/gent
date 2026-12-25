@@ -39,7 +39,6 @@ window.gentCenter = (() => {
     changed = new Set();
   const wide = matchMedia("(min-width: 1130px)"),
     narrow = matchMedia("(max-width: 800px)");
-  const dark = matchMedia("(prefers-color-scheme: dark)");
   const appearance = byId("appearance");
   function save(edit) {
     window.gentUI.request("center", { edit }).catch(() => {});
@@ -49,10 +48,7 @@ window.gentCenter = (() => {
     save({ kind: "appearance", value: appearance.value });
   }
   function theme() {
-    const night = appearance.value === "dark" || (appearance.value === "system" && dark.matches);
-    document.documentElement.dataset.theme = night ? "dark" : "light";
-    for (const img of document.querySelectorAll(".brand img,.about-identity img"))
-      img.src = night ? "inkling-night.svg" : "inkling.svg";
+    const night = window.gentTheme.apply(appearance.value);
     themeButton.replaceChildren(icon(night ? "sun" : "moon"));
     themeButton.title = "Switch to " + (night ? "light" : "dark") + " appearance";
     themeButton.setAttribute("aria-label", themeButton.title);
@@ -392,7 +388,7 @@ window.gentCenter = (() => {
     const status = byId("cluster-status");
     status.onclick = () => navigate("status");
     appearance.onchange = changeAppearance;
-    dark.addEventListener("change", theme);
+    window.gentTheme.system.addEventListener("change", theme);
     theme();
     for (const size of [wide, narrow]) size.addEventListener("change", layout);
     window.addEventListener("keydown", (e) => {

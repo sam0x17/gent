@@ -5,7 +5,10 @@
 use super::{placement::rank, *};
 use crate::messages::{
     Event,
-    wire::{INBOX_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY},
+    wire::{
+        INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY,
+        INBOX_TAGS_CAPABILITY,
+    },
 };
 
 const MAX_BATCH: usize = 256 * 1024;
@@ -44,6 +47,7 @@ impl StoreSession<'_> {
         let availability = self.config.availability()?.effective();
         // Keep the existing 0/1 projections readable by V17 and V18.
         let projection = match self.wire_version(peer)? {
+            INBOX_DELETE_CAPABILITY.. => 3u8,
             INBOX_TAG_LIFETIME_CAPABILITY.. => 2u8,
             INBOX_TAGS_CAPABILITY.. => 1,
             _ => 0,
@@ -58,12 +62,20 @@ impl StoreSession<'_> {
         )?;
         // Replay once when a peer gains richer tag metadata. The same-clock merge
         // enriches old settings without duplicating messages or alerts.
-        if previous.is_some_and(|level| level < projection) {
+        if previous.is_some_and(|level| level < projection)
+            && (previous != Some(2)
+                || self
+                    .db
+                    .prepare_cached("SELECT 1 FROM human_items WHERE deleted=1")?
+                    .exists([])?)
+        {
             cursor = 0;
         }
         let mut records = Vec::new();
         let mut bytes = 0;
-        let mut q = self.db.prepare(if projection == 2 {
+        let mut q = self.db.prepare(if projection == 3 {
+            "SELECT seq,clock,origin,doc FROM human_latest WHERE seq>?1 ORDER BY seq LIMIT 65"
+        } else if projection == 2 {
             "SELECT seq,clock,origin,doc FROM human_current WHERE seq>?1 ORDER BY seq LIMIT 65"
         } else if projection == 1 {
             "SELECT seq,clock,origin,doc FROM human_records WHERE seq>?1 ORDER BY seq LIMIT 65"

@@ -1,6 +1,6 @@
 // Desktop room routing and grouped receipts. Every recipient retains an
 // independent exchange, including when copies arrive in different orders.
-window.gentRooms = (api, { postTools, attachment, byTag }) => {
+window.gentRooms = (api, { postTools, attachment, byTag, bindMessage }) => {
   const { el } = window.gentUI;
   const { avatar, icon } = window.gentIcons;
   function broadcast(copies, counts, expanded, selected) {
@@ -23,18 +23,31 @@ window.gentRooms = (api, { postTools, attachment, byTag }) => {
     const summary = el("summary", "Recipients and replies");
     summary.append(el("span", copies.map(m => m.chat_tag ? "#" + m.chat_tag : m.name).join(", ")));
     details.append(summary);
-    for (const m of copies) {
-      const delivery = el("article", null, "delivery");
-      delivery.dataset.id = m.id;
-      delivery.dataset.active = String(m.id === selected);
-      delivery.setAttribute("aria-label", "To " + m.name);
-      const who = el("div", null, "post-head");
-      if (!m.chat_tag) who.append(el("strong", m.name));
-      who.append(...api.tags.badges(m, byTag), el("small", api.status(m)));
-      delivery.append(who, postTools(m, counts, delivery));
-      details.append(delivery);
-    }
+    const renderRecipients = () => {
+      if (!details.open || details.childElementCount > 1) return;
+      for (const m of copies) {
+        const delivery = el("article", null, "delivery");
+        delivery.dataset.id = m.id;
+        delivery.dataset.active = String(m.id === selected);
+        delivery.setAttribute("aria-label", "To " + m.name);
+        const who = el("div", null, "post-head");
+        if (!m.chat_tag) who.append(el("strong", m.name));
+        who.append(...api.tags.badges(m, byTag), el("small", api.status(m)));
+        delivery.append(who, postTools(m, counts, delivery));
+        details.append(delivery);
+      }
+    };
+    details.ontoggle = renderRecipients;
+    renderRecipients();
     content.append(details);
+    body.tabIndex = 0;
+    bindMessage(row, copies, () => [{
+      title: "Show recipients",
+      run: () => {
+        details.open = true;
+        summary.focus();
+      },
+    }], body);
     row.append(avatar(first.chat, true), content);
     return row;
   }

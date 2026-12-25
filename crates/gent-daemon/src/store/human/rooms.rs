@@ -102,6 +102,7 @@ impl StoreSession<'_> {
             )?;
             let msg = self.message(&mid)?;
             self.human_put(Doc::Entry(Box::new(Entry {
+                deleted: false,
                 id: mid.clone(),
                 thread: mid.clone(),
                 chat: chat.clone(),

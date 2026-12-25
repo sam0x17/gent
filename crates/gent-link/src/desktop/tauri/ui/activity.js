@@ -5,7 +5,15 @@ window.gentActivity = (api) => {
   const { icon, tool, avatar, badge } = window.gentIcons;
   const { root, call, button, fail, reload } = api;
   const center = () => window.gentCenter;
-  const rooms = window.gentRooms(api, { postTools, attachment, byTag });
+  const bindMessage = window.gentMessageActions(api, {
+    scope: () => settings?.inbox || overview?.inbox,
+    async refresh() {
+      invalidate();
+      if (!root.hidden && !api.editor()) await reload();
+      await sync(await call("revision"));
+    },
+  });
+  const rooms = window.gentRooms(api, { postTools, attachment, byTag, bindMessage });
   const room = () => rooms.describe(settings, query, agents);
   const search = byId("activity-search");
   const input = el("textarea"),
@@ -90,6 +98,24 @@ window.gentActivity = (api) => {
       center().drawSide();
       center().paintDock();
     }
+  }
+  function invalidate() {
+    generation++;
+    pages.clear();
+    lastRevision = renderedKey = undefined;
+  }
+  function forgetMessages(ids) {
+    invalidate();
+    quickRows = quickRows.filter(m => !ids.has(m.id));
+    for (const source of [page, thread])
+      if (source) source.messages = source.messages.filter(m => !ids.has(m.id));
+    if (ids.has(selected)) {
+      selected = "";
+      editing = false;
+      fromPanel = null;
+    }
+    if (thread && !thread.messages.length && !thread.next) conversation = thread = null;
+    center().paintDock();
   }
   function clearCache() {
     pages.clear();
@@ -358,7 +384,7 @@ window.gentActivity = (api) => {
     // messages have separate focus targets for hashtags and Reply.
     const linked = body.childElementCount > 0;
     const text = el(linked ? "div" : "button", null, "post-text");
-    if (linked) text.tabIndex = -1;
+    if (linked) text.tabIndex = 0;
     else text.type = "button";
     text.append(body);
     text.onclick = (e) => {
@@ -367,11 +393,12 @@ window.gentActivity = (api) => {
     content.append(heading, text);
     for (const f of m.attachments) content.append(attachment(f));
     choices(m, content);
-    content.append(postTools(m, counts, text));
+    content.append(postTools(m, counts, row, text));
     row.append(avatar(m.chat, m.user), content);
     return row;
   }
-  function postTools(m, counts, target) {
+  function postTools(m, counts, row, target = row) {
+    if (target === row) row.tabIndex = 0;
     const foot = el("div", null, "post-tools");
     const replies = counts.get(m.thread) - 1;
     const discussion = button(
@@ -390,11 +417,11 @@ window.gentActivity = (api) => {
     edit.prepend(icon("tag", 13));
     const reply = button(needsForm(m) ? "Answer" : "Reply", () => select(m));
     foot.append(edit, reply);
-    window.gentMenu.bind(target, () => [
+    bindMessage(row, [m], () => [
       { title: reply.textContent, run: () => reply.click() },
       { title: "Open thread", run: () => discussion.click() },
       { title: "Edit message tags…", run: () => edit.click() },
-    ]);
+    ], target);
     return foot;
   }
   function composeReply() {
@@ -583,12 +610,17 @@ window.gentActivity = (api) => {
     const range = [input.selectionStart, input.selectionEnd];
     page = next;
     thread = opened;
+    if (!cached && opened && !opened.next && !opened.messages.length) {
+      thread = conversation = fromPanel = null;
+    }
     if (!cached && selected && !current()) {
       if (fromPanel && fromPanel.id === selected && !opened) {
         conversation = fromPanel.thread;
         return reload();
       }
       selected = "";
+      editing = false;
+      fromPanel = null;
     }
     if (selected == null && (!cached || pages.has(renderedKey)))
       selected = room() ? "" : (page.messages.find((m) => !m.user) || page.messages[0])?.id;
@@ -673,6 +705,9 @@ window.gentActivity = (api) => {
     const text = el("p");
     text.append(api.tags.text(m.text, byTag));
     card.append(open, text);
+    bindMessage(card, [m], () => [
+      { title: style === "quick-row" ? "Open thread" : needsForm(m) ? "Answer" : "Reply", run: () => open.click() },
+    ], open);
     return card;
   }
   function inspector(dock) {
@@ -845,10 +880,10 @@ window.gentActivity = (api) => {
   }
   return {
     bindTag,
+    invalidate,
+    forgetMessages,
     tagDeleted(name, chat) {
-      generation++;
-      pages.clear();
-      lastRevision = renderedKey = undefined;
+      invalidate();
       if (chat ? query.chat === chat && !center().chat() : query.tag === name) reset();
     },
     settingsChanged(config, directory) {

@@ -39,7 +39,7 @@ final class Acknowledgment {
 }
 
 let id = UUID()
-let banner = Banner(id: id, attempt: UUID(), title: "Goal resumed", body: "Example resumed.")
+let banner = Banner(id: id, attempt: UUID(), title: "Builder · Needs input", body: "Build 5 ready. · Ship to Beta?")
 let cause = NSError(domain: NSPOSIXErrorDomain, code: 1, userInfo: [NSFilePathErrorKey: "/private/fixture"])
 let error = NSError(domain: "private.fixture", code: 7, userInfo: [NSUnderlyingErrorKey: cause])
 let projected = Banner.diagnostic("permission_error", status: .notDetermined, error: error) as NSDictionary

@@ -30,7 +30,7 @@ impl StoreSession<'_> {
         )
     }
     pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
-        let mut stmt=self.db.prepare("SELECT doc FROM human_items m WHERE k GLOB 'm/*' AND json_extract(doc,'$.chat')=?1 AND json_extract(doc,'$.question')
+        let mut stmt=self.db.prepare("SELECT doc FROM human_items m WHERE k GLOB 'm/*' AND deleted=0 AND json_extract(doc,'$.chat')=?1 AND json_extract(doc,'$.question')
         AND NOT EXISTS(SELECT 1 FROM human_items c WHERE c.k='closed/'||json_extract(m.doc,'$.id'))
         UNION ALL SELECT entry FROM human_held WHERE chat=?1 LIMIT ?2")?;
         let mut entries = Vec::new();
@@ -88,7 +88,7 @@ impl StoreSession<'_> {
              LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
              LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
              LEFT JOIN human_items t ON t.k='retag/'||json_extract(m.doc,'$.id')
-             WHERE m.k GLOB 'm/*' AND NOT json_extract(m.doc,'$.user')
+             WHERE m.k GLOB 'm/*' AND m.deleted=0 AND NOT json_extract(m.doc,'$.user')
                AND (r.k IS NULL OR (c.k IS NULL AND json_extract(m.doc,'$.question')))",
         )?;
         let mut rows = query.query([])?;
@@ -116,7 +116,7 @@ impl StoreSession<'_> {
         // Keep these dates owner-only. Reading or retagging never bumps them.
         let mut activity = self.db.prepare(
             "SELECT json_extract(doc,'$.chat'), max(json_extract(doc,'$.at')) AS latest
-             FROM human_items WHERE k GLOB 'm/*' AND json_extract(doc,'$.at') BETWEEN ?1 AND ?2
+             FROM human_items WHERE k GLOB 'm/*' AND deleted=0 AND json_extract(doc,'$.at') BETWEEN ?1 AND ?2
              GROUP BY 1 ORDER BY latest DESC, 1 LIMIT 2048",
         )?;
         let recent = activity
@@ -163,10 +163,10 @@ impl StoreSession<'_> {
          LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
          LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
          LEFT JOIN human_items d ON d.k='received/'||json_extract(m.doc,'$.id')
-         WHERE m.k GLOB 'm/*' AND m.seq<?1
+         WHERE m.k GLOB 'm/*' AND m.deleted=0 AND m.seq<?1
            AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)
            AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
-               (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND t.value=?3))
+               (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND x.deleted=0 AND t.value=?3))
            AND (?4=0 OR (c.k IS NULL AND json_extract(m.doc,'$.question')))
            AND (?5 IS NULL OR json_extract(m.doc,'$.chat')=?5)
            AND (?6=0 OR (r.k IS NULL AND NOT json_extract(m.doc,'$.user')))

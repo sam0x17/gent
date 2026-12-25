@@ -155,6 +155,35 @@ window.gentInbox = (() => {
     );
     root.replaceChildren(card);
   }
+  function confirmDelete({ heading, title, summary, detail, note, remove }) {
+    const dialog = el("dialog", null, "ib-delete");
+    dialog.setAttribute("aria-labelledby", "ib-delete-title");
+    dialog.setAttribute("aria-describedby", "ib-delete-detail");
+    const label = el("h2", heading);
+    label.id = "ib-delete-title";
+    const description = el("p", detail);
+    description.id = "ib-delete-detail";
+    dialog.append(label);
+    if (summary) dialog.append(el("p", summary, "muted"));
+    dialog.append(description);
+    if (note) dialog.append(el("p", note, "muted"));
+    const cancel = button("Cancel", () => dialog.close());
+    const confirm = button(title, async () => {
+      cancel.disabled = true;
+      dialog.oncancel = (event) => event.preventDefault();
+      try {
+        await remove();
+      } finally {
+        dialog.close();
+      }
+    }, "ib-destructive");
+    cancel.autofocus = true;
+    dialog.append(group(cancel, confirm));
+    dialog.onclose = () => dialog.remove();
+    document.body.append(dialog);
+    dialog.showModal();
+    cancel.focus();
+  }
   const tags = window.gentInboxTags({
     el,
     button,
@@ -167,6 +196,7 @@ window.gentInbox = (() => {
     state: () => config,
     directory: () => directory,
     bindTag: mobile ? null : (...args) => desktop.bindTag(...args),
+    confirmDelete,
     deleted: tagDeleted,
   });
   let manageTags = false,
@@ -214,6 +244,36 @@ window.gentInbox = (() => {
     desktop?.settingsChanged(config, directory);
     if (view !== "settings" && !root.hidden) await load();
   }
+  const previewKey = "gent-inbox-previews";
+  async function previews(enabled) {
+    if (!mobile) return send({ previews: { enabled } });
+    if (enabled != null) localStorage.setItem(previewKey, String(enabled));
+    return localStorage.getItem(previewKey) !== "false";
+  }
+  function previewSetting(routing) {
+    const option = el("input");
+    option.type = "checkbox";
+    option.disabled = true;
+    previews().then((value) => {
+      option.checked = value;
+      option.disabled = false;
+    }).catch(fail);
+    option.onchange = async () => {
+      option.disabled = true;
+      try {
+        option.checked = await previews(option.checked);
+      } catch (e) {
+        option.checked = !option.checked;
+        fail(e);
+      } finally {
+        option.disabled = false;
+      }
+    };
+    routing.append(
+      labeled("Show message previews in system notifications", option, "ib-chip"),
+      muted("On this device only. Your system may show the sender and message on the lock screen."),
+    );
+  }
   function settings(panel) {
     const routing = el("div", null, "card");
     const away = el("input");
@@ -239,6 +299,7 @@ window.gentInbox = (() => {
         "muted",
       ),
     );
+    previewSetting(routing);
     panel.append(routing);
     // Do not replace a form the user started editing during a refresh.
     editingSettings = false;
@@ -713,7 +774,7 @@ window.gentInbox = (() => {
             return load();
           }),
         );
-      if (!active) active = opened.messages[0]?.id;
+      if (!opened.messages.some(m => m.id === active)) active = opened.messages[0]?.id;
       for (const m of opened.messages.slice().reverse()) detail.append(message(m, opened.messages));
       for (const m of opened.messages) {
         if (version !== generation) return;
@@ -733,7 +794,7 @@ window.gentInbox = (() => {
     window.gentUI?.checking("inbox", false);
     drafts.clear();
     desktop?.clearCache();
-    profileRevision = undefined;
+    profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
     updateEditor = config = directory = active = thread = selectedChat = selectedTag = null;
     filter = "";
@@ -861,9 +922,21 @@ window.gentInbox = (() => {
       }
     }
   }
-  // Background surfaces cannot reliably attest to unlock or truncation.
-  // They receive only a change hint. Quick actions are confined to the
-  // visible, focused presenter and revalidated on every tap.
+  // Background surfaces can truncate or show on a lock screen. Keep actions
+  // in the focused presenter and keep preview text out of click metadata.
+  function previewLine(value, limit) {
+    const text = value.replace(/[\p{Cc}\p{Bidi_Control}\s]+/gu, " ").trim();
+    const chars = Array.from(text);
+    return chars.length <= limit ? text : chars.slice(0, limit - 1).join("").trimEnd() + "…";
+  }
+  function notification(m) {
+    const sender = previewLine(m.name, 56) || "Gent Inbox";
+    const kind = m.needs_input ? "Needs input" : m.reply_to ? "Reply" : "Update";
+    const text = previewLine(m.text, 200);
+    const question = m.needs_input && m.fields.length === 1 && previewLine(m.fields[0].label, 200);
+    const body = question && question !== text ? previewLine(text + " · " + question, 200) : text;
+    return { title: sender + " · " + kind, body: body || "Open Gent to review the message." };
+  }
   const queue = [],
     memoryCursor = new Map();
   let banner,
@@ -884,6 +957,7 @@ window.gentInbox = (() => {
     const card = el("aside", null, "ib-alert");
     banner = card;
     card.dataset.messageId = m.id;
+    card.dataset.thread = m.thread;
     card.setAttribute("role", "status");
     const sender = el("strong", m.name),
       question = el("p", m.text),
@@ -940,7 +1014,7 @@ window.gentInbox = (() => {
     if (focused()) return show(m);
     if (!mobile) {
       try {
-        await send({ notice: { message_id: m.id } });
+        await send({ notice: { message_id: m.id, ...notification(m) } });
         return;
       } catch {
         /* use the presenter */
@@ -949,8 +1023,11 @@ window.gentInbox = (() => {
       try {
         const registration = await navigator.serviceWorker.getRegistration();
         if (!registration?.active) throw Error("Alerts offline");
-        await registration.showNotification("Gent Inbox", {
-          body: "Open Gent to review a new message.",
+        const preview = await previews().catch(() => false);
+        const { title, body } = preview ? notification(m) :
+          { title: "Gent Inbox", body: "Open Gent to review a new message." };
+        await registration.showNotification(title, {
+          body,
           tag: m.id,
           data: { thread: m.thread, id: m.id },
         });
@@ -996,12 +1073,33 @@ window.gentInbox = (() => {
     }
     for (const m of fresh.reverse()) if (m.seq > cursor) await alertItem(m);
   }
+  let deletionCursor;
+  function forgetMessages(ids) {
+    for (const id of ids) drafts.delete(id);
+    for (let i = queue.length - 1; i >= 0; i--)
+      if (ids.has(queue[i].id)) queue.splice(i, 1);
+    if (ids.has(banner?.dataset.messageId)) dismiss();
+    if (ids.has(active)) active = null;
+    desktop?.forgetMessages(ids);
+  }
+  async function checkDeletions(info) {
+    const target = info.deleted_through || 0;
+    // A fresh window has no queued alerts or cached history yet.
+    if (deletionCursor == null || deletionCursor > target) deletionCursor = target;
+    while (deletionCursor < target) {
+      const page = await call("deletions", { after: deletionCursor });
+      if (page.inbox !== info.inbox || scope !== info.inbox || page.through <= deletionCursor) return;
+      forgetMessages(new Set(page.ids));
+      deletionCursor = page.through;
+    }
+  }
   async function poll() {
     if (polling || sending || (!token && mobile) || (!mobile && !window.gent)) return;
     polling = true;
     try {
       const info = await call("revision");
       checkScope(info.inbox);
+      await checkDeletions(info);
       if (desktop && desktopVisible) void desktop.sync(info);
       if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
       else await changes(info);
@@ -1063,6 +1161,8 @@ window.gentInbox = (() => {
         pageThrough,
         pageThroughActivity: (query, n) => pageThrough(query, n, "activity"),
         draftFor,
+        forgetMessages,
+        confirmDelete,
         uuid,
         fail,
         quick,

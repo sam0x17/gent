@@ -35,6 +35,31 @@ pub(crate) fn channel() -> (Destination, Deliveries) {
 }
 
 impl Destination {
+    pub(super) async fn inbox(
+        &self,
+        home: &std::path::Path,
+        id: Uuid,
+        title: &str,
+        body: String,
+    ) -> Result<()> {
+        if !crate::human::client::previews(home, None).unwrap_or(false) {
+            return self
+                .display(
+                    id,
+                    "Gent Inbox",
+                    "Open Gent to review a new message.".into(),
+                )
+                .await;
+        }
+        ensure!(
+            title.len() <= 512
+                && body.len() <= 1024
+                && !title.chars().chain(body.chars()).any(char::is_control),
+            "invalid Inbox preview"
+        );
+        self.display(id, title, body).await
+    }
+
     pub(crate) async fn display(&self, id: Uuid, title: &str, body: String) -> Result<()> {
         let _serial = self.1.lock().await;
         let (result, reply) = oneshot::channel();
@@ -51,8 +76,12 @@ impl Destination {
             })
             .await?;
         ensure!(
-            tokio::time::timeout(Duration::from_secs(135), reply).await??,
-            "macOS did not accept the notification"
+            tokio::time::timeout(
+                Duration::from_secs(if cfg!(target_os = "macos") { 135 } else { 8 }),
+                reply
+            )
+            .await??,
+            "Desktop did not accept the notification"
         );
         Ok(())
     }
@@ -83,5 +112,43 @@ impl Deliveries {
             let _ = result.send(accepted);
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn inbox_previews_honor_privacy_and_keep_the_same_notification_id() {
+        let home = tempfile::tempdir().unwrap();
+        let (destination, mut deliveries) = channel();
+        for enabled in [true, false] {
+            crate::human::client::previews(home.path(), Some(enabled)).unwrap();
+            let id = Uuid::new_v4();
+            let (result, ()) = tokio::join!(
+                destination.inbox(
+                    home.path(),
+                    id,
+                    "Builder · Needs input",
+                    "Ready to ship?".into()
+                ),
+                async {
+                    let frame = deliveries.next().await;
+                    let banner = &frame["notification"];
+                    assert_eq!(banner["id"], id.to_string());
+                    if enabled {
+                        assert_eq!(banner["title"], "Builder · Needs input");
+                        assert_eq!(banner["body"], "Ready to ship?");
+                    } else {
+                        assert_eq!(banner["title"], "Gent Inbox");
+                        assert!(!frame.to_string().contains("Builder"));
+                        assert!(!frame.to_string().contains("Ready to ship?"));
+                    }
+                    assert!(deliveries.receive(&json!({"op":"notification_result","attempt":banner["attempt"],"accepted":true}).to_string()));
+                }
+            );
+            result.unwrap();
+        }
     }
 }

@@ -4,6 +4,8 @@ mod dashboard_fullscreen;
 mod displays;
 mod fullscreen_native;
 #[cfg(target_os = "linux")]
+mod linux_notifications;
+#[cfg(target_os = "linux")]
 mod linux_tray;
 mod popout;
 mod popup;
@@ -108,8 +110,10 @@ fn install_tray(app: &tauri::App) -> tauri::Result<()> {
     #[cfg(target_os = "macos")]
     {
         let tray = tauri::tray::TrayIconBuilder::new()
-            .icon(tauri::image::Image::from_bytes(include_bytes!(
-                "../icons/tray.png"
+            .icon_templated(tauri::image::Image::from_bytes(include_bytes!(
+                // Rasterized from inkling-night.svg with transparent eyes
+                // and hat gap. AppKit supplies the current menu bar tint.
+                "../icons/inklingTemplate.png"
             ))?)
             .tooltip("Gent Desktop")
             .menu(&menu)
@@ -145,6 +149,11 @@ fn menu_action(app: &AppHandle, id: &str) {
 }
 
 fn receive(app: &AppHandle, mut value: Value) {
+    if value["page"] == "center"
+        && let Some(appearance) = value["appearance"].as_str()
+    {
+        app.state::<Shell>().set_appearance(app, appearance);
+    }
     if let Some(progress) = value.get("update_progress") {
         let _ = app.state::<ProgressMenu>().show(true, progress.as_str());
     }
@@ -191,9 +200,11 @@ fn receive(app: &AppHandle, mut value: Value) {
             let _ = window.set_badge_label(label);
             return;
         }
-        #[cfg(target_os = "macos")]
         if let Some(banner) = value.get("notification") {
+            #[cfg(target_os = "macos")]
             macos::notify(banner);
+            #[cfg(target_os = "linux")]
+            linux_notifications::notify(banner);
             return;
         }
         if let Some(status) = value["state"].as_str() {

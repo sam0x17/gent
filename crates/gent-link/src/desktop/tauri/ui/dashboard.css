@@ -134,10 +134,11 @@ body:has(#tab-dashboard[aria-selected="true"]) #refresh { display: none }
 }
 .tray:not(.dashboard-fullscreen) .tray-bar { cursor: grab; -webkit-user-select: none; user-select: none; touch-action: none }
 .tray:not(.dashboard-fullscreen) .tray-bar:active { cursor: grabbing }
-.tray-bar h1 { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 15px; letter-spacing: normal }
-.tray-bar .brand { font-size: 18px; gap: 4px }
+.tray-bar h1 { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 0 8px; font-size: 15px; font-weight: 590; letter-spacing: -.026em; color:var(--muted) }
+.tray-bar .brand { font-size: 18px; gap: 4px; color:var(--text) }
 .tray-bar button { flex: none; display: grid; place-items: center; width: 32px; min-height: 32px; padding: 0; font-size: 20px; line-height: 1; background: transparent; border: 0 }
-.tray-bar button:enabled:hover { background: transparent; opacity: .75 }
+.tray-bar button { color:var(--muted) }
+.tray-bar button:enabled:hover { background:var(--quiet);color:var(--text) }
 .tray-bar button:enabled:active { opacity: .55 }
 .tray-bar button:focus-visible { outline-offset: -2px }
 @media (max-width: 250px) {

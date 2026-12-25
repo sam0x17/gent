@@ -1,0 +1,22 @@
+/* Shared shell. The paired Inbox and sandboxed dashboards use their own CSS. */
+@font-face {font-family:Inter;src:url(inter.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root {
+  color-scheme:light;
+  --bg:#fff; --surface:#f3f5f7; --quiet:#e7edf4; --text:#272b34; --chat:#383e49;
+  --rail:#e9ecf1; --sidebar:#f5f6f8; --toolbar:var(--bg); --muted:#565e6c; --border:#dee2e8;
+  --focus:#2869a1; --error:#983b2c; --accent:#0e5b9a; --blue:#1b80ca; --tint:#dcebf9; --wash:#eaf5ff; --on-accent:white;
+  --negative:#ba213b; --red:#d52b43; --dot:#d52b43; --button:#1469ad; --edge:#c6ceda;
+  --cyan:#007584; --amber:#ab5900; --orange:#b44b16; --rose:#bb3355; --line:1px solid var(--border);
+}
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --bg:#22252b; --surface:#2a2d33; --quiet:#34373d; --text:#d8dae0; --chat:#ccc;
+  --rail:#292c33; --sidebar:#1d1f24; --muted:#adb2be; --border:#383b40;
+  --accent:#6fc1fa; --blue:#5ea3ef; --tint:#333841; --wash:#2c394b;
+  --dot:#ff576a; --negative:#ff8795; --button:#276eaa; --edge:#494c55; --focus:#86bbef; --error:#ffadb6;
+  --cyan:#73cedd; --amber:#f2c34f; --orange:#e68538; --rose:#ed6c72;
+}
+
+:is(.tray,.popout,.grid-window) {letter-spacing:-.012em}
+:is(.tray,.popout,.grid-window) .board-card {background:var(--rail);border-radius:14px}
+:is(.tray,.popout,.grid-window) .board-bar {background:var(--rail)}

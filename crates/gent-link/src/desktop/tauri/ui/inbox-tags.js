@@ -1,6 +1,6 @@
 // Shared by Desktop and the paired Inbox. Hashtags are local filters.
 // No message text, tag names or colors are interpreted as markup.
-window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state, directory, bindTag, deleted }) => {
+window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, state, directory, bindTag, confirmDelete, deleted }) => {
   const label = (name) => "#" + name;
   const enabled = (c) => (c?.chat_tag ? !c.chat_tag.disabled : !!c?.tags?.length);
   const color = (name) => state()?.tags[name]?.color || "blue";
@@ -60,37 +60,20 @@ window.gentInboxTags = ({ el, button, labeled, line, group, select, call, fail, 
       title: title + "…",
       destructive: true,
       run() {
-        const dialog = el("dialog", null, "ib-delete");
-        dialog.setAttribute("aria-labelledby", "ib-delete-title");
-        dialog.setAttribute("aria-describedby", "ib-delete-detail");
-        const heading = el("h2", "Delete " + label(name) + "?");
-        heading.id = "ib-delete-title";
         const source = chat && directory()?.find((c) => c.id === chat);
-        const detail = el("p", chat
-          ? "This disconnects the chat from Inbox and clears its Inbox settings. The chat stays registered in Gent. You can still reply to existing threads."
-          : "This removes the shared tag from all messages and automatic chat settings across your account. Messages and chats are kept.");
-        detail.id = "ib-delete-detail";
-        dialog.append(heading);
-        if (chat) dialog.append(hint([source?.name, source?.node, chat.slice(0, 8)].filter(Boolean).join(" · ")));
-        dialog.append(detail);
-        if (chat && cfg.catch_all) dialog.append(hint("Catch all questions will still include this chat."));
-        const cancel = button("Cancel", () => dialog.close());
-        const remove = button(title, async () => {
-          cancel.disabled = true;
-          dialog.oncancel = (event) => event.preventDefault();
-          try {
+        confirmDelete({
+          title,
+          heading: "Delete " + label(name) + "?",
+          summary: chat && [source?.name, source?.node, chat.slice(0, 8)].filter(Boolean).join(" · "),
+          detail: chat
+            ? "This disconnects the chat from Inbox and clears its Inbox settings. The chat stays registered in Gent. You can still reply to existing threads."
+            : "This removes the shared tag from all messages and automatic chat settings across your account. Messages and chats are kept.",
+          note: chat && cfg.catch_all && "Catch all questions will still include this chat.",
+          async remove() {
             await call("delete_tag", { name, chat: chat || null, expected });
             if (state()?.inbox === cfg.inbox) await deleted(name, chat, expected);
-          } finally {
-            dialog.close();
-          }
-        }, "ib-destructive");
-        cancel.autofocus = true;
-        dialog.append(group(cancel, remove));
-        dialog.onclose = () => dialog.remove();
-        document.body.append(dialog);
-        dialog.showModal();
-        cancel.focus();
+          },
+        });
       },
     };
   }

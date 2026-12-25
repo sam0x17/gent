@@ -163,11 +163,20 @@ pub enum Action {
     Read {
         message_id: String,
     },
+    /// Remove just the reviewed message or copies of one room submission.
+    DeleteMessages {
+        inbox: String,
+        message_ids: Vec<String>,
+    },
     Retag {
         message_id: String,
         tags: Vec<String>,
     },
     Revision,
+    /// Invalidate only messages removed since the previous local sequence.
+    Deletions {
+        after: i64,
+    },
     Paths,
     Import {
         request_id: String,

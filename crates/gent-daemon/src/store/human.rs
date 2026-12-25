@@ -5,6 +5,7 @@ use super::*;
 use gent_protocol::inbox::{Action, Activity, DEFAULT_PROMPT, Enrollment, Field, Tag};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+mod deletion;
 mod forms;
 mod placement;
 mod replication;
@@ -45,6 +46,8 @@ struct Entry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     submission: Option<String>,
     attachments: Vec<FileDescriptor>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    deleted: bool,
 }
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
@@ -228,7 +231,14 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     {
         db.execute_batch("ALTER TABLE human_items ADD COLUMN lifetime TEXT;")?;
     }
-    db.execute_batch("CREATE VIEW IF NOT EXISTS human_records AS
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='deleted'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE human_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS human_deletions ON human_items(seq) WHERE deleted=1;
+        CREATE VIEW IF NOT EXISTS human_records AS
         SELECT seq,k,clock,origin,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
         FROM human_items;
         CREATE TRIGGER IF NOT EXISTS human_style_add AFTER INSERT ON human_items WHEN NEW.style IS NOT NULL
@@ -239,6 +249,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         SELECT seq,k,clock,origin,CASE WHEN lifetime IS NULL THEN doc ELSE json_patch(doc,lifetime) END AS doc
         FROM (SELECT seq,k,clock,origin,lifetime,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
               FROM human_items);
+        CREATE VIEW IF NOT EXISTS human_latest AS
+        SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.deleted=1 THEN json_set(c.doc,'$.deleted',json('true')) ELSE c.doc END AS doc
+        FROM human_current c JOIN human_items m ON c.seq=m.seq;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_add AFTER INSERT ON human_items WHEN NEW.lifetime IS NOT NULL
             BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.lifetime); END;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_drop AFTER DELETE ON human_items WHEN OLD.lifetime IS NOT NULL
@@ -250,7 +263,7 @@ impl StoreSession<'_> {
     fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
         let body: Option<String> = self
             .db
-            .query_row("SELECT doc FROM human_current WHERE k=?1", [key], |r| {
+            .query_row("SELECT doc FROM human_latest WHERE k=?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -301,14 +314,25 @@ impl StoreSession<'_> {
         Ok(())
     }
     fn merge_item(&self, mut doc: Doc, clock: i64, origin: &str) -> Result<bool> {
+        // A tombstone retains routing and retry identity, never its old content.
+        // Keep the base entry readable by older binaries on rollback.
+        let deleted = if let Doc::Entry(e) = &mut doc
+            && e.deleted
+        {
+            e.redact();
+            e.deleted = false;
+            true
+        } else {
+            false
+        };
         let k = doc.key()?;
-        let current: Option<(i64, String, i64, u8)> = self
+        let current: Option<(i64, String, i64, u8, bool)> = self
             .db
             .query_row(
                 "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0),
-                 2*(lifetime IS NOT NULL)+(style IS NOT NULL) FROM human_items WHERE k=?1",
+                 2*(lifetime IS NOT NULL)+(style IS NOT NULL),deleted FROM human_items WHERE k=?1",
                 [&k],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
         let answer_wins = matches!(
@@ -331,9 +355,10 @@ impl StoreSession<'_> {
         };
         let (doc, style) = tags::split_style(doc);
         let detail = 2 * u8::from(lifetime.is_some()) + u8::from(style.is_some());
+        // A delayed copy, even at a higher clock, cannot resurrect a message.
         if !answer_wins
-            && current.as_ref().is_some_and(|(c, o, _, styled)| {
-                (*c, o.as_str(), *styled) >= (clock, origin, detail)
+            && current.as_ref().is_some_and(|(c, o, _, styled, removed)| {
+                (*removed, *c, o.as_str(), *styled) >= (deleted, clock, origin, detail)
             })
         {
             return Ok(false);
@@ -357,7 +382,7 @@ impl StoreSession<'_> {
             .db
             .query_row("SELECT bytes FROM human_usage", [], |r| r.get(0))?;
         // Leave space for receipts and answers to questions already admitted.
-        let limit = if matches!(&doc, Doc::Entry(e) if !e.user)
+        let limit = if matches!(&doc, Doc::Entry(e) if !e.user && !deleted)
             || (clock == tags::CREATE_CLOCK && matches!(doc, Doc::Tag { .. }))
         {
             MAX_STORAGE - 8 * 1024 * 1024
@@ -383,8 +408,8 @@ impl StoreSession<'_> {
                 .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
         }
         self.db.execute(
-            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime) VALUES(?1,?2,?3,?4,?5,?6)",
-            params![k, clock, origin, body, style, lifetime],
+            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted) VALUES(?1,?2,?3,?4,?5,?6,?7)",
+            params![k, clock, origin, body, style, lifetime, deleted],
         )?;
         Ok(true)
     }
@@ -456,7 +481,11 @@ impl StoreSession<'_> {
                     .human_entry(&message_id)?
                     .or(self.human_held(&message_id)?)
                     .context(UNAVAILABLE)?;
-                ensure!(item.chat == who.id && item.question, UNAVAILABLE);
+                ensure!(item.chat == who.id, UNAVAILABLE);
+                if item.deleted {
+                    return Ok(json!({"duplicate":true,"resolved":true}));
+                }
+                ensure!(item.question, UNAVAILABLE);
                 if let Some(status) = self.human_doc(&format!("closed/{message_id}"))? {
                     return Ok(json!({"duplicate":true,"status":status}));
                 }
@@ -541,7 +570,7 @@ impl StoreSession<'_> {
                 let enroll = self.enrollment(&who.id)?;
                 let parent = if let Some(target) = &reply_to {
                     let e = self.human_entry(target)?.context(UNAVAILABLE)?;
-                    ensure!(e.chat == who.id, UNAVAILABLE);
+                    ensure!(e.chat == who.id && (!e.deleted || e.user), UNAVAILABLE);
                     Some(e)
                 } else {
                     None
@@ -570,6 +599,7 @@ impl StoreSession<'_> {
                     );
                 }
                 let doc = Doc::Entry(Box::new(Entry {
+                    deleted: false,
                     id: mid.clone(),
                     thread: thread.clone(),
                     chat: who.id.clone(),
@@ -620,6 +650,11 @@ impl StoreSession<'_> {
                         .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
                             r.get(0)
                         })?;
+                let deleted_through: i64 = self.db.query_row(
+                    "SELECT coalesce(max(seq),0) FROM human_items WHERE deleted=1",
+                    [],
+                    |r| r.get(0),
+                )?;
                 let profiles: Option<String> = self
                     .db
                     .query_row(
@@ -629,11 +664,22 @@ impl StoreSession<'_> {
                     )
                     .optional()?;
                 return Ok(
-                    json!({"revision":revision,"inbox":self.human_scope(),"profile_revision":profiles}),
+                    json!({"revision":revision,"inbox":self.human_scope(),"profile_revision":profiles,"deleted_through":deleted_through}),
                 );
             }
+            Action::Deletions { after } => return self.deletions(after),
+            Action::DeleteMessages { inbox, message_ids } => {
+                ensure!(
+                    self.human_scope() == inbox,
+                    "Inbox changed, review the messages again"
+                );
+                return self.delete_messages(&message_ids);
+            }
             Action::Retag { message_id, tags } => {
-                ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);
+                ensure!(
+                    self.human_entry(&message_id)?.is_some_and(|e| !e.deleted),
+                    UNAVAILABLE
+                );
                 let tags = self.tag_catalog()?.resolve(&tags)?;
                 Doc::Retag {
                     id: message_id,
@@ -664,7 +710,10 @@ impl StoreSession<'_> {
             } => self.delete_tag(&name, chat, &expected)?,
             Action::CatchAll { enabled } => Doc::CatchAll { enabled },
             Action::Read { message_id } => {
-                ensure!(self.human_entry(&message_id)?.is_some(), UNAVAILABLE);
+                ensure!(
+                    self.human_entry(&message_id)?.is_some_and(|e| !e.deleted),
+                    UNAVAILABLE
+                );
                 if self.human_doc(&format!("read/{message_id}"))?.is_some() {
                     return Ok(json!({"read":true}));
                 }

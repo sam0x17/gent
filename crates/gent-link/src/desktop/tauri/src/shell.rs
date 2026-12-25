@@ -16,6 +16,7 @@ pub(crate) const TRAY: &str = "tray-dashboard";
 pub(crate) struct Shell {
     main: Arc<Page>,
     tray: Arc<Page>,
+    appearance: Mutex<String>,
     pub(super) popouts: crate::popout::Windows,
 }
 
@@ -33,7 +34,25 @@ impl Shell {
         Self {
             main: Arc::new(Page::new("index.html")),
             tray: Arc::new(Page::new("tray.html")),
+            appearance: Mutex::new("system".to_owned()),
             popouts: Default::default(),
+        }
+    }
+
+    // Secondary windows can open long after the owner loaded the preferences.
+    // Forward just the appearance, never the main window's other settings.
+    pub(super) fn set_appearance(&self, app: &tauri::AppHandle, mode: &str) {
+        {
+            let mut saved = self.appearance.lock().expect("desktop appearance");
+            if *saved == mode {
+                return;
+            }
+            *saved = mode.to_owned();
+        }
+        for (label, window) in app.webview_windows() {
+            if label != MAIN {
+                self.deliver(&window, serde_json::json!({"appearance":mode}));
+            }
         }
     }
 
@@ -226,6 +245,10 @@ pub(crate) fn gent_bridge(
             let mut initial = page.initial.lock().expect("desktop queue lock");
             for message in initial.take().unwrap_or_default() {
                 page.dispatch(&window, &message);
+            }
+            if window.label() != MAIN {
+                let mode = shell.appearance.lock().expect("desktop appearance").clone();
+                page.dispatch(&window, &serde_json::json!({"appearance":mode}));
             }
             Ok(None)
         }

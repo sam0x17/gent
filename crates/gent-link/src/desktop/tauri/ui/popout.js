@@ -9,6 +9,7 @@
       .catch(() => notice("bridge-error", "Could not close dashboard window.", true));
   });
   window.addEventListener("gent-message", ({detail}) => {
+    if (detail?.appearance) return;
     if (detail?.dashboard_invalidated) {
       // Retire the iframe and outstanding controls before the new scoped read.
       dashboards.visible(false);

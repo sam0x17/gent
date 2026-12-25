@@ -18,8 +18,13 @@ pub(crate) enum Request {
         inbox: String,
         through: Option<u64>,
     },
+    Previews {
+        enabled: Option<bool>,
+    },
     Notice {
         message_id: Uuid,
+        title: String,
+        body: String,
     },
     Action(Action),
     Chunk {
@@ -57,6 +62,7 @@ impl Client {
             Request::DesktopCursor { inbox, through } => {
                 desktop_cursor(&self.home, &inbox, through)
             }
+            Request::Previews { enabled } => previews(&self.home, enabled).map(Value::Bool),
             _ => self.run(request).await,
         };
         match reply {
@@ -66,7 +72,7 @@ impl Client {
     }
     pub(super) async fn run(&self, request: Request) -> Result<Value> {
         match request {
-            Request::DesktopCursor { .. } | Request::Notice { .. } => {
+            Request::DesktopCursor { .. } | Request::Notice { .. } | Request::Previews { .. } => {
                 anyhow::bail!("native alerts unavailable")
             }
             Request::Directory => {
@@ -135,6 +141,23 @@ impl Client {
     }
 }
 
+// This preference belongs to the local profile, never the paired browser.
+pub(crate) fn previews(home: &Path, enabled: Option<bool>) -> Result<bool> {
+    let path = home.join("desktop-inbox-previews.json");
+    let file = crate::managed_file::Snapshot::read(&path)?;
+    file.private()?;
+    if let Some(value) = enabled {
+        file.write(if value { "true" } else { "false" })?;
+        return Ok(value);
+    }
+    Ok(file
+        .text
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or(true))
+}
+
 // Gent Desktop uses a private webview. Persist only the local high-water
 // mark, separately from replicated read receipts and the paired phone.
 fn desktop_cursor(home: &Path, inbox: &str, through: Option<u64>) -> Result<Value> {
@@ -184,6 +207,24 @@ mod tests {
         assert_eq!(desktop_cursor(dir.path(), "a", Some(18))?["previous"], 42);
         assert_eq!(desktop_cursor(dir.path(), "a", None)?["previous"], 42);
         assert_eq!(desktop_cursor(dir.path(), "b", None)?["previous"], 0);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn preview_choice_is_local_and_survives_reopen() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let client = Client::new(dir.path());
+        assert!(previews(dir.path(), None)?);
+        let disable = || Request::Previews {
+            enabled: Some(false),
+        };
+        assert!(client.run(disable()).await.is_err());
+        assert_eq!(
+            client.respond(Uuid::new_v4(), disable()).await["result"],
+            false
+        );
+        assert!(!previews(dir.path(), None)?);
+        assert!(previews(dir.path(), Some(true))?);
         Ok(())
     }
 

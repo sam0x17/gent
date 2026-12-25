@@ -20,6 +20,20 @@ chat marks it answered or withdraws it. Reading it never answers it. Each
 new subject starts a thread. Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
 
+## Message actions
+
+Right-click a message in Desktop, or focus it and press **Shift+F10**.
+Choose **Copy as Markdown** to copy the original text without the sender,
+timestamp or delivery controls. You can also copy the message ID, open its
+thread, change tags, mark it read or reply.
+
+**Delete message…** asks for confirmation and removes that message from
+your account Inbox as devices sync. Replies stay in place. Deleting a
+question clears its request for input without answering it. Deleting an
+outgoing message leaves its delivery to the chat intact. For a shared send,
+delete all displayed copies together or expand **Recipients and replies**
+and right-click one recipient to remove just that copy.
+
 ## Delete a tag
 
 In Desktop, right-click a hashtag in the Inbox sidebar or focus it and
@@ -102,9 +116,12 @@ you uses the question preference. Each device tracks its own alert position.
 
 A focused, visible Inbox client can show **Yes** and **No** on a notification
 when the complete sender and question fit. Changing focus, truncation and
-multi-field forms require review. OS banners carry only a change hint because
-those surfaces cannot reliably confirm unlock and full visibility. Keep the
-client running to receive alerts. A suspended browser checks again on resume.
+multi-field forms require review. System notifications show the chat name,
+message type and up to 200 characters of the message by default. Your
+operating system may display this on the lock screen. To receive a generic
+notice instead, turn off **Show message previews in system notifications**
+in **Inbox settings** on that device. Keep the client running to receive
+alerts. A suspended browser checks again on resume.
 
 ## From a terminal
 
@@ -246,7 +263,9 @@ All hashtags share the same placement.
 An enrolled administrator can manage the replicated inbox without waiting
 for an exclusive host lease. Nodes need a current encrypted link and Inbox
 capability 17 to exchange changes. Capability 18 adds chat tags and
-colors. Capability 19 adds shared tag deletion. Older nodes may still
+colors. Capability 19 adds shared tag deletion. Capability 22 adds message
+deletion. Older devices can show a read “Message deleted” placeholder until
+they upgrade and sync. Older nodes may still
 show deleted tags until they upgrade and sync. A version 17 peer sees
 the older shared tags and treats a chat with no automatic shared tags
 as disconnected. Upgrade the chat's host
