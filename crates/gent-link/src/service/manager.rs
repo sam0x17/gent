@@ -161,10 +161,7 @@ impl Manager {
                 let domain = state.domain.as_deref().unwrap();
                 let result = output("/bin/launchctl", &["print-disabled", domain], false).await?;
                 ensure!(result.status.success(), "cannot inspect launchd enablement");
-                let line = format!("\"{}\" => true", self.label);
-                state.enabled = !String::from_utf8(result.stdout)?
-                    .lines()
-                    .any(|s| s.trim().trim_end_matches(',') == line);
+                state.enabled = launchd_enabled(&String::from_utf8(result.stdout)?, &self.label);
                 Ok(state)
             }
         }
@@ -412,6 +409,25 @@ fn parse_systemd(text: &str) -> State {
         ..Default::default()
     }
 }
+fn launchd_enabled(text: &str, label: &str) -> bool {
+    let key = format!("\"{label}\"");
+    !text.lines().any(|s| {
+        s.split_once("=>").is_some_and(|(name, value)| {
+            name.trim() == key && matches!(value.trim().trim_end_matches(','), "true" | "disabled")
+        })
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn launchd_respects_both_disable_formats() {
+    for state in ["true,", "disabled"] {
+        let output = format!("  \"gent\" => {state}\n  \"gent-alt\" => enabled");
+        assert!(!launchd_enabled(&output, "gent"));
+        assert!(launchd_enabled(&output, "gent-alt"));
+    }
+}
+
 pub(crate) fn parse_launchd(text: &str) -> State {
     // launchctl print may contain inherited environment values. Extract only
     // top-level lifecycle fields; never surface or log the full output.

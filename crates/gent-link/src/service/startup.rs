@@ -19,6 +19,19 @@ pub(super) struct Startup {
     error: Option<String>,
 }
 
+impl Startup {
+    pub(super) fn boot_hook(&mut self, active: Result<bool>) {
+        match active {
+            Ok(true) => self.trigger = Trigger::Boot,
+            Ok(false) => self.trigger = Trigger::Login,
+            Err(error) => {
+                self.trigger = Trigger::Unknown;
+                self.error = Some(error.to_string());
+            }
+        }
+    }
+}
+
 fn parse_linger(value: &[u8]) -> Result<bool> {
     match value {
         b"yes\n" | b"yes" => Ok(true),

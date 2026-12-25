@@ -2,8 +2,11 @@ window.gentSettings = (() => {
   const {byId,el,button,request,notice,present} = window.gentUI;
   const form = byId("preferences"), editor = byId("editor"), text = byId("config-text");
   const groups = [
+    ["Startup", [
+      ["boot","Start Gent at boot","Start the daemon before graphical login using your macOS crontab. This keeps Gent available over SSH."],
+      ["login","Start Gent Desktop at graphical login"]]],
     ["General", [
-      ["login","Start Gent Desktop at graphical login"], ["updates","Automatically update Gent"],
+      ["updates","Automatically update Gent"],
       ["discovery","Discover and publish native chats"]]],
     ["Babysitter", [
       ["babysitter","Resume goals after provider failures"],
@@ -23,6 +26,7 @@ window.gentSettings = (() => {
   let requestFocus;
   function sync() {
     for (const [key, box] of switches) {
+      if (key === "boot") box.closest(".preference").hidden = typeof values?.boot !== "boolean";
       if (!busy) box.checked = values?.[key] === true;
       box.disabled = !!busy || typeof values?.[key] !== "boolean";
     }

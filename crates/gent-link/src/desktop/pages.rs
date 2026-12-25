@@ -40,6 +40,7 @@ enum Preference {
     Babysitter,
     OrdinaryBabysitter,
     Login,
+    Boot,
     Updates,
     Discovery,
     Direct,
@@ -60,6 +61,9 @@ fn settings(home: &Path) -> Result<Value> {
         "udp": transport.udp,
         "helper": matches!(transport.helper, Direct::Auto),
     });
+    if cfg!(target_os = "macos") {
+        values["boot"] = crate::service::boot::requested(home)?.into();
+    }
     if let Ok(enabled) = config::ordinary_babysitter_enabled(home) {
         values["ordinary_babysitter"] = enabled.into();
     }
@@ -69,6 +73,7 @@ fn settings(home: &Path) -> Result<Value> {
 async fn set(home: &Path, key: Preference, enabled: bool) -> Result<()> {
     match key {
         Preference::Login => login::set_autostart(home, enabled),
+        Preference::Boot => crate::service::boot::set(home, enabled).await,
         Preference::Updates => {
             let op = if enabled {
                 update::Command::Enable
@@ -278,7 +283,15 @@ impl Pages {
                     json!({"rows":chats(owner(home, OwnerOp::Agents).await?, members)?, "actions":super::admin::chat_actions()}),
                 )
             }
-            Request::Settings => Ok(json!({"values":settings(home)?})),
+            Request::Settings => {
+                let mut reply = json!({"values":settings(home)?});
+                if cfg!(target_os = "macos")
+                    && let Err(error) = crate::service::boot::verify(home).await
+                {
+                    reply["notice"] = json!(format!("Startup at boot: {error}"));
+                }
+                Ok(reply)
+            }
             Request::Set { key, enabled } => {
                 set(home, key, enabled).await?;
                 Ok(json!({"values":settings(home)?}))

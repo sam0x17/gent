@@ -26,6 +26,8 @@ pub(super) enum Install {
 pub(super) enum Action {
     Status,
     Install(Install),
+    Boot(bool),
+    StartAtBoot,
     Start,
     Stop,
     Restart,
@@ -38,6 +40,8 @@ impl From<DaemonCommand> for Action {
             DaemonCommand::Run => unreachable!("foreground runs do not use the service manager"),
             DaemonCommand::Status => Self::Status,
             DaemonCommand::Install { local, .. } => Self::Install(Install::Daemon { local }),
+            DaemonCommand::Boot { state } => Self::Boot(state == "on"),
+            DaemonCommand::StartAtBoot => Self::StartAtBoot,
             DaemonCommand::Start => Self::Start,
             DaemonCommand::Stop => Self::Stop,
             DaemonCommand::Restart => Self::Restart,

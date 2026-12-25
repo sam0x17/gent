@@ -1,5 +1,6 @@
 //! Per-user service lifecycle. No account/model credentials enter service files.
 pub(crate) mod adoption;
+pub(crate) mod boot;
 mod command;
 mod display;
 mod files;
@@ -148,8 +149,14 @@ impl Service {
         } else {
             (installed.is_ok() && state.available).then_some(state.enabled)
         };
-        value["service"]["startup"] =
-            json!(startup::inspect(self.manager.platform, self.manager.uid, enabled).await);
+        let mut startup = startup::inspect(self.manager.platform, self.manager.uid, enabled).await;
+        if self.supports_boot_hook()
+            && enabled == Some(true)
+            && let Ok(Some(spec)) = &installed
+        {
+            startup.boot_hook(self.boot_active(spec).await);
+        }
+        value["service"]["startup"] = json!(startup);
         if let Err(error) = installed {
             value["service"]["file_error"] = error.to_string().into();
         }
@@ -291,6 +298,17 @@ pub(crate) async fn migrate_installation(home: &Path) -> Result<()> {
         if service.upgrade_running_policy(&binary, &state)? {
             service.manager.reload().await?;
         }
+        // Installation already holds this lock and configures its own hook.
+        if service.supports_boot_hook()
+            && state.enabled
+            && state.running
+            && state.pid == Some(std::process::id())
+            && state.owned_definition(&service.path)
+            && let Ok(_lock) = service.lock()
+            && let Some(spec) = service.installed()?.filter(|s| s.binary == binary)
+        {
+            service.install_boot(&spec).await;
+        }
     }
     Ok(())
 }
@@ -321,6 +339,10 @@ async fn control(home: &Path, kind: Kind, mut action: Action) -> Result<Value> {
     let service = Service::with_kind(home, kind).await?;
     match action {
         Action::Status => return Ok(service.status().await),
+        Action::Boot(enabled) => {
+            boot::set(home, enabled).await?;
+            return Ok(service.status().await);
+        }
         Action::Logs { lines } => return service.logs(lines).await,
         _ => {}
     }
@@ -401,6 +423,14 @@ async fn control(home: &Path, kind: Kind, mut action: Action) -> Result<Value> {
         config::load(&service.home)?;
         config::read_private(&service.home.join("owner.key"))?;
     }
+    if matches!(action, Action::StartAtBoot) {
+        ensure!(service.supports_boot_hook(), "boot trigger requires macOS");
+        // This job can still be sleeping when the user disables it.
+        if !before.enabled || !boot::requested(&service.home)? || before.running {
+            return Ok(service.status().await);
+        }
+        action = Action::Start;
+    }
     service.no_foreground(&before).await?;
     if let Action::Install(Install::Gateway(options)) = &mut action {
         *options = options.for_service(&service.home).await?;
@@ -447,6 +477,7 @@ async fn control(home: &Path, kind: Kind, mut action: Action) -> Result<Value> {
                 .await
                 .context("service installation failed; inspect its service status and logs")?;
             service.wait(true).await?;
+            service.install_boot(&desired).await;
             if matches!(kind, Kind::Daemon)
                 && let Err(error) = crate::desktop::installed(&service.home)
             {
@@ -479,6 +510,9 @@ async fn control(home: &Path, kind: Kind, mut action: Action) -> Result<Value> {
             service.wait(false).await?;
         }
         Action::Uninstall => {
+            if service.supports_boot_hook() {
+                service.sync_boot(None).await?;
+            }
             service.manager.uninstall(&before).await?;
             service.wait(false).await?;
             service

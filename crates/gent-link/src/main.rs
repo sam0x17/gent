@@ -398,6 +398,14 @@ enum DaemonCommand {
     #[command(alias = "remove")]
     Uninstall,
     Start,
+    /// Start the daemon before graphical login using your macOS crontab.
+    #[command(hide = !cfg!(target_os = "macos"))]
+    Boot {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    #[command(hide = true)]
+    StartAtBoot,
     Stop,
     Restart,
     /// Show recent daemon diagnostics.
