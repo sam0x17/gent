@@ -317,7 +317,7 @@ Distinguish a mobile notification from a chat turn or user response. A notificat
 
 | Command | Behavior |
 | --- | --- |
-| `gent history` / `gent history status` | Report Gent messages, payload usage, exchanges, import retries, relay selections, and pending events. |
+| `gent history` / `gent history status` | Report message and byte limits, [automatic cleanup](local-proof.md#message-history-and-retries), exchanges, retries, relay selections and pending events. |
 | `gent history clean --dry-run` | Preview one bounded cleanup batch. |
 | `gent history clean` | Retire exchanges seven days after expiry and eligible chat retry records. |
 

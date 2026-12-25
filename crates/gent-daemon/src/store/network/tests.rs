@@ -20,6 +20,8 @@ mod directory_tests;
 mod group_administration_tests;
 #[path = "helper_tests.rs"]
 mod helper_tests;
+#[path = "history_pressure_tests.rs"]
+mod history_pressure_tests;
 #[path = "hosted_tests.rs"]
 mod hosted_tests;
 #[path = "../link_repair/tests.rs"]

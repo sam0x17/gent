@@ -90,7 +90,9 @@ def main():
             live_id = a.call('gent_send_non_blocking', live)[0]['message_id']
             assert cli('history')['messages'] == 3
             human = cli('history', structured=False)
-            assert 'Gent messages: 3 / 8192' in human
+            assert 'Gent messages: 3 / 16384' in human
+            assert 'Automatic cleanup starts at 15360 messages or 240 MiB' in human
+            assert cli('history')['automatic_lru']['messages_retired'] == 0
             assert 'Configuration edit retries:' in human and 'legacy bodies:' in human
             assert 'Peer setup jobs: 0 / 65536' in human
             assert 'Retry records retained.' in cli('history', 'clean', '--dry-run', structured=False)

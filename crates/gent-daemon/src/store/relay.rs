@@ -441,6 +441,7 @@ impl StoreSession<'_> {
         if !self.config.policy.visible(who, &target) {
             return Ok(json!({"turn_id":id,"state":"unavailable"}));
         }
+        history::touch(self.db, &root.exchange_id, self.timestamp)?;
         let (finished, cancelled, closed) = self.relay_turn_flags(id)?;
         let rejected: bool = self.db.query_row(
             "SELECT EXISTS(SELECT 1 FROM network_rejections WHERE message=?1)",

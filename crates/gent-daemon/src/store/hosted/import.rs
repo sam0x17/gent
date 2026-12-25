@@ -203,14 +203,14 @@ pub(super) fn capacity(db: &Connection) -> Result<()> {
                 WHEN 'started' THEN 16384 WHEN 'retry_approved' THEN 32768 ELSE 0 END),0) FROM work_entries)
                 +(SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM work_events)>134217728
         UNION ALL SELECT 'wake_dispatches' WHERE (SELECT COUNT(*) FROM wake_dispatches)>16384
-        UNION ALL SELECT 'messages' WHERE (SELECT COUNT(*) FROM messages)>8192
-            OR (SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM messages)>268435456
+        UNION ALL SELECT 'messages' WHERE (SELECT COUNT(*) FROM messages)>?3
+            OR (SELECT COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM messages)>?4
         UNION ALL SELECT 'file_imports' WHERE (SELECT COUNT(*) FROM file_imports)>16384
         UNION ALL SELECT 'recovered_sources' WHERE (SELECT COUNT(*) FROM recovered_sources)>256
             OR (SELECT COALESCE(SUM(bytes),0) FROM recovered_sources)>268435456
             OR (SELECT COALESCE(SUM(length(CAST(summary AS BLOB))),0) FROM recovered_sources)>2097152
         UNION ALL SELECT 'recovered_messages' WHERE (SELECT COUNT(*) FROM recovered_messages)>8192",
-        params![crate::file_objects::MAX_OBJECTS, crate::file_objects::MAX_RESERVED_BYTES],
+        params![crate::file_objects::MAX_OBJECTS, crate::file_objects::MAX_RESERVED_BYTES, crate::store::history::MAX_MESSAGES, crate::store::history::MAX_MESSAGE_BYTES],
         |r| r.get(0),
     ).optional()?;
     if let Some(table) = full {

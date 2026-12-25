@@ -1932,10 +1932,10 @@ impl StoreSession<'_> {
                     message.sender == who.id || message.recipient == who.id,
                     UNAVAILABLE
                 );
+                history::touch(self.db, &message.exchange_id, self.timestamp)?;
                 let expired = message.expires_at <= self.timestamp;
-                let authorized = !expired
-                    && self.message_authorized(&message)?
-                    && !self.message_rejected(&message.id)?;
+                let rejected = self.message_rejected(&message.id)?;
+                let authorized = !expired && !rejected && self.message_authorized(&message)?;
                 let uncertain = authorized && network::restore::uncertain(self.db, &message.id)?;
                 let state = if expired {
                     "expired"
@@ -1951,6 +1951,8 @@ impl StoreSession<'_> {
                 let mut value = json!({"message_id":message.id,"state":state,"recipient_acknowledged":message.acknowledged});
                 if state == "queued" {
                     value["detail"] = "Gent accepted the message and is awaiting the recipient acknowledgment. The recipient may already have read it. Keep the original message ID.".into();
+                } else if state == "revoked" && rejected {
+                    value["detail"] = "The recipient node declined delivery. Check permissions and gent history status on that node.".into();
                 } else if state == "indeterminate" {
                     value["detail"] = "This copy has no recipient acknowledgment for the message. The recipient may have acted before link recovery. Check the outcome using the original message ID before requesting new work.".into();
                 }
@@ -1981,6 +1983,7 @@ impl StoreSession<'_> {
         )?;
         let sender = self.get_agent(&message.sender)?;
         if changed == 1 {
+            history::touch(self.db, &message.exchange_id, self.timestamp)?;
             self.human_received(message_id)?;
             self.web_state_changed(&sender.node_id)?;
         }
@@ -2096,19 +2099,20 @@ impl StoreSession<'_> {
         let reply_to = parent.as_ref().map(|p| p.id.clone());
         let fingerprint =
             message_fingerprint(recipient_id, &text, &files, &reply_to, &relay, &file_ids)?;
-        let existing: Option<(String, String)> = self
+        let existing: Option<(String, String, String)> = self
             .db
             .query_row(
-                "SELECT id,fingerprint FROM messages WHERE sender=?1 AND request_id=?2",
+                "SELECT id,fingerprint,json_extract(payload,'$.exchange_id') FROM messages WHERE sender=?1 AND request_id=?2",
                 params![sender.id, request_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?,r.get(2)?)),
             )
             .optional()?;
-        if let Some((message_id, previous)) = existing {
+        if let Some((message_id, previous, exchange)) = existing {
             ensure!(
                 previous == fingerprint,
                 "request_id already used with different content"
             );
+            history::touch(self.db, &exchange, self.timestamp)?;
             return Ok(json!({"message_id":message_id,"duplicate":true}));
         }
         requests::admit(request_id, self.timestamp)?;
@@ -2218,7 +2222,11 @@ impl StoreSession<'_> {
             "exchange reply limit reached"
         );
         let payload = serde_json::to_string(&message)?;
-        history::message_capacity(tx, payload.len())?;
+        ensure!(
+            history::make_room(tx, timestamp, payload.len())?,
+            "message history is full of protected exchanges; automatic cleanup will resume as they expire. Check gent history status"
+        );
+        history::touch(tx, &exchange_id, timestamp)?;
         tx.execute("INSERT INTO messages(id,sender,recipient,request_id,fingerprint,payload) VALUES (?1,?2,?3,?4,?5,?6)",params![message.id,message.sender,message.recipient,request_id,fingerprint,payload])?;
         self.remember_admission(&message.id, &sender.node_id, &recipient.node_id)?;
         self.bind_attachments(&message, &attachments)?;

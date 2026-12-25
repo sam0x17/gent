@@ -171,8 +171,24 @@ pub fn print_history(value: &Value) {
             network["announcement_watermarks"],
             network["max_announcement_watermarks"]
         );
+        if let Some(lru) = value.get("automatic_lru") {
+            println!(
+                "Automatic cleanup starts at {} messages or {} MiB. Least recently used eligible exchanges go first.",
+                lru["maintenance_messages"],
+                lru["maintenance_bytes"].as_u64().unwrap_or_default() / (1024 * 1024)
+            );
+            println!(
+                "Messages retired under pressure: {}. Incoming messages refused at capacity: {}.",
+                lru["messages_retired"], lru["incoming_rejected"]
+            );
+            if lru["near_capacity"] == true {
+                println!(
+                    "Near capacity. Live exchanges and request IDs that still need retry protection stay in history."
+                );
+            }
+        }
         println!(
-            "Message history: seven days after expiry. New request IDs: UUIDv7, first use within 24 hours."
+            "Normal message retention: seven days after expiry. New request IDs: UUIDv7, first use within 24 hours."
         );
         let recovered = &value["recovered"];
         println!(

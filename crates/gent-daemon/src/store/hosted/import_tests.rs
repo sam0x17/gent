@@ -674,7 +674,7 @@ fn combined_capacity_failure_preserves_source_and_rolls_back_all_imports() {
         ),
         (
             "messages",
-            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<8192) INSERT INTO messages SELECT 'quota-'||i,(SELECT id FROM agents LIMIT 1),(SELECT id FROM agents LIMIT 1),'request-'||i,'fingerprint','{}',0 FROM n",
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<16384) INSERT INTO messages SELECT 'quota-'||i,(SELECT id FROM agents LIMIT 1),(SELECT id FROM agents LIMIT 1),'request-'||i,'fingerprint','{}',0 FROM n",
         ),
         (
             "file_imports",

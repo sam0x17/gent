@@ -70,6 +70,13 @@ fn check_cursor(db: &Connection, group: &[u8], fragment: (Uuid, usize, bool)) ->
     Ok(())
 }
 
+fn receipt_id(peer: &str, message: &str, delivered: bool) -> Uuid {
+    scoped_id(
+        b"gent/receipt-event/v1\0",
+        &[peer.as_bytes(), message.as_bytes(), &[u8::from(delivered)]],
+    )
+}
+
 impl StoreSession<'_> {
     pub(super) fn remote_ready(&self) -> Result<bool> {
         if self.config.relay.is_none() || !self.state.may_exchange_data(self.identity.node.id()) {
@@ -290,10 +297,7 @@ impl StoreSession<'_> {
         delivered: bool,
         expires: i64,
     ) -> Result<()> {
-        let id = scoped_id(
-            b"gent/receipt-event/v1\0",
-            &[peer.as_bytes(), message.as_bytes(), &[u8::from(delivered)]],
-        );
+        let id = receipt_id(peer, message, delivered);
         self.queue_receipt_event(peer, id, message, delivered, expires)
     }
     pub(super) fn queue_receipt_event(
@@ -547,6 +551,7 @@ impl StoreSession<'_> {
                     self.save_message_date(&message.recipient, "gent", message.created_at)?;
                 }
                 if changed == 1 {
+                    history::touch(self.db, &message.exchange_id, self.timestamp)?;
                     self.web_state_changed(&sender_node)?;
                 }
                 Ok(())
@@ -652,6 +657,24 @@ impl StoreSession<'_> {
                         message.exchange_id == message.id,
                         "invalid initial exchange ID"
                     );
+                }
+                // A terminal negative receipt stays terminal even if a
+                // duplicate arrives after space or permission becomes available.
+                if self.db.prepare_cached(
+                    "SELECT 1 FROM network_events WHERE id=?1 UNION ALL SELECT 1 FROM network_sent WHERE id=?1"
+                )?.exists([receipt_id(peer, &message.id, false).to_string()])? {
+                    return Ok(());
+                }
+                if !history::make_room(self.db, self.timestamp, payload.len())? {
+                    // A protected-only history must not block subsequent
+                    // receipts and control traffic behind this packet.
+                    self.db.execute(
+                        "UPDATE history_pressure SET rejected=rejected+1 WHERE singleton=1",
+                        [],
+                    )?;
+                    return self.receipt(peer, &message.id, false, message.expires_at);
+                }
+                if message.reply_to.is_none() {
                     self.db.execute(
                         "INSERT INTO exchanges VALUES(?1,?2,?3,?4,0)",
                         params![
@@ -680,7 +703,7 @@ impl StoreSession<'_> {
                     &message.relay,
                     &[],
                 )?;
-                history::message_capacity(self.db, payload.len())?;
+                history::touch(self.db, &message.exchange_id, self.timestamp)?;
                 self.db.execute("INSERT INTO messages(id,sender,recipient,request_id,fingerprint,payload) VALUES(?1,?2,?3,?4,?5,?6)",params![message.id,message.sender,message.recipient,request_id,fingerprint,payload])?;
                 self.bind_attachments(&message, &attachments)?;
                 self.remember_admission(&message.id, &sender.node, &recipient.node_id)?;

@@ -241,6 +241,6 @@ As an intermediary:
 
 As a target, use `gent_relay_next` when you need to retrieve your first unfinished relay turn, its files or its cancellation flag. Acknowledging the request does not advance the queue. Use `gent_relay_respond` with `outcome: progress` while work remains, `complete` for a final response, or `cancelled` after handling a cancellation request. Gent reserves the last of 16 response slots for a final outcome. For an isolated response-required send, call `gent_reply` with the incoming message ID. For an attached relay or cancellation, pass the original `relay.turn_id` to `gent_relay_respond`.
 
-Gent retires whole exchanges seven days after their expiry, including their relay turns and retry results. A missing old turn or message is not evidence that it never ran.
+Gent normally retires whole exchanges seven days after expiry, including relay turns and retry results. Under storage pressure, eligible expired exchanges can retire earlier in least recently used order. A missing old turn or message is not evidence that it never ran.
 
 Pending protocol state does not prove that host work has not started. After a crash or uncertain execution, reconcile with the host's conversation and work state before repeating consequential actions. Host wake delivery does not guarantee exactly-once execution of tools. Reopening a stopped host requires separately configured recovery. A final outcome is the target chat's report, not an independent execution audit.

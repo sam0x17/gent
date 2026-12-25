@@ -1,31 +1,38 @@
 //! Retire whole expired exchanges only after new requests/replays are inadmissible.
 use super::*;
 
+mod pressure;
+pub(super) use pressure::{make_room, touch};
+
 pub(super) const RETENTION: i64 = 7 * 24 * 60 * 60;
 const BATCH: usize = 8;
-const MAX_MESSAGES: u64 = 8192;
-const MAX_MESSAGE_BYTES: u64 = 256 * 1024 * 1024;
+pub(super) const MAX_MESSAGES: u64 = 16_384;
+pub(super) const MAX_MESSAGE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_IMPORTS: u64 = 16384;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch(
         "CREATE INDEX IF NOT EXISTS exchanges_retention ON exchanges(expires_at);
-        CREATE INDEX IF NOT EXISTS network_event_subject ON network_events(subject);",
+        CREATE INDEX IF NOT EXISTS network_event_subject ON network_events(subject);
+        CREATE INDEX IF NOT EXISTS message_sizes ON messages(length(CAST(payload AS BLOB)));
+        CREATE TABLE IF NOT EXISTS exchange_access (
+            exchange_id TEXT PRIMARY KEY REFERENCES exchanges(id) ON DELETE CASCADE,
+            last_used INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS history_pressure (
+            singleton INTEGER PRIMARY KEY CHECK(singleton=1), removed INTEGER NOT NULL, rejected INTEGER NOT NULL);
+        INSERT OR IGNORE INTO history_pressure VALUES(1,0,0);",
     )?;
     Ok(())
 }
 
-pub(super) fn message_capacity(db: &Connection, bytes: usize) -> Result<()> {
-    let (count, used): (u64, u64) = db.query_row(
-        "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM messages",
+fn usage(db: &Connection) -> Result<(u64, u64)> {
+    // Read the compact expression index rather than every message body.
+    Ok(db.query_row(
+        "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0)
+         FROM messages INDEXED BY message_sizes",
         [],
         |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    ensure!(
-        count < MAX_MESSAGES && used.saturating_add(bytes as u64) <= MAX_MESSAGE_BYTES,
-        "message history quota exhausted; run gent history clean and inspect gent history status"
-    );
-    Ok(())
+    )?)
 }
 
 pub(super) fn import_capacity(db: &Connection) -> Result<()> {
@@ -37,27 +44,20 @@ pub(super) fn import_capacity(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn clean(db: &Connection, timestamp: i64, dry_run: bool) -> Result<Value> {
-    let legacy_until: i64 = db.query_row(
-        "SELECT legacy_until FROM request_clock WHERE singleton=1",
-        [],
-        |r| r.get(0),
-    )?;
-    let exchanges = db
-        .prepare("SELECT id FROM exchanges WHERE expires_at<=?1 ORDER BY expires_at,id LIMIT ?2")?
-        .query_map(params![timestamp - RETENTION, BATCH], |r| {
-            r.get::<_, String>(0)
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let (mut groups, mut messages, mut payload_bytes, mut cancelled, mut deferred) =
-        (0, 0, 0u64, 0, 0);
-    for exchange in &exchanges {
+struct Exchange {
+    id: String,
+    // Message ID, request ID and payload size. Never load message text for cleanup.
+    rows: Vec<(String, String, u64)>,
+}
+
+impl Exchange {
+    fn load(db: &Connection, exchange: String) -> Result<Self> {
         let rows = db
-            .prepare(
+            .prepare_cached(
                 "SELECT id,request_id,length(CAST(payload AS BLOB)) FROM messages
             WHERE json_extract(payload,'$.exchange_id')=?1",
             )?
-            .query_map([exchange], |r| {
+            .query_map([&exchange], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
@@ -65,18 +65,13 @@ fn clean(db: &Connection, timestamp: i64, dry_run: bool) -> Result<Value> {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        if timestamp < legacy_until
-            && rows
-                .iter()
-                .any(|(_, request, _)| requests::issued(request).is_none())
-        {
-            deferred += 1;
-            continue;
-        }
-        groups += 1;
-        messages += rows.len();
-        for (id, _, bytes) in rows {
-            payload_bytes += bytes;
+        Ok(Self { id: exchange, rows })
+    }
+
+    fn retire(self, db: &Connection, dry_run: bool) -> Result<u64> {
+        let mut cancelled = 0;
+        let exchange = &self.id;
+        for (id, _, _) in self.rows {
             let events: u64 = db.query_row(
                 "SELECT COUNT(*) FROM network_events WHERE subject=?1",
                 [&id],
@@ -103,6 +98,39 @@ fn clean(db: &Connection, timestamp: i64, dry_run: bool) -> Result<Value> {
             )?;
             db.execute("DELETE FROM exchanges WHERE id=?1", [exchange])?;
         }
+        Ok(cancelled)
+    }
+}
+
+fn clean(db: &Connection, timestamp: i64, dry_run: bool) -> Result<Value> {
+    let legacy_until: i64 = db.query_row(
+        "SELECT legacy_until FROM request_clock WHERE singleton=1",
+        [],
+        |r| r.get(0),
+    )?;
+    let exchanges = db
+        .prepare("SELECT id FROM exchanges WHERE expires_at<=?1 ORDER BY expires_at,id LIMIT ?2")?
+        .query_map(params![timestamp - RETENTION, BATCH], |r| {
+            r.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let (mut groups, mut messages, mut payload_bytes, mut cancelled, mut deferred) =
+        (0, 0, 0u64, 0, 0);
+    for exchange in exchanges {
+        let entry = Exchange::load(db, exchange)?;
+        if timestamp < legacy_until
+            && entry
+                .rows
+                .iter()
+                .any(|(_, request, _)| requests::issued(request).is_none())
+        {
+            deferred += 1;
+            continue;
+        }
+        groups += 1;
+        messages += entry.rows.len();
+        payload_bytes += entry.rows.iter().map(|row| row.2).sum::<u64>();
+        cancelled += entry.retire(db, dry_run)?;
     }
     // Imported objects have an independent seven-day deadline. Do not forget a
     // request while its ID could still be admitted as new after object cleanup.
@@ -166,11 +194,7 @@ impl StoreSession<'_> {
         clean(self.db, self.timestamp, dry_run)
     }
     pub(super) fn history_status(&self) -> Result<Value> {
-        let (messages, bytes): (u64, u64) = self.db.query_row(
-            "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0) FROM messages",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
+        let (messages, bytes) = usage(self.db)?;
         let (exchanges, due): (u64, u64) = self.db.query_row(
             "SELECT COUNT(*),COALESCE(SUM(expires_at<=?1),0) FROM exchanges",
             [self.timestamp - RETENTION],
@@ -192,7 +216,9 @@ impl StoreSession<'_> {
             json!({"messages":messages,"message_payload_bytes":bytes,"exchanges":exchanges,"expired_exchanges_due":due,
             "import_retry_records":imports,"relay_attachments":attachments,
             "limits":{"messages":MAX_MESSAGES,"message_payload_bytes":MAX_MESSAGE_BYTES,"import_retry_records":MAX_IMPORTS},
-            "message_retention_after_expiry_seconds":RETENTION,"new_request_lifetime_seconds":requests::LIFETIME,
+            "message_retention_after_expiry_seconds":RETENTION,
+            "automatic_lru":pressure::status(self.db,messages,bytes)?,
+            "new_request_lifetime_seconds":requests::LIFETIME,
             "request_clock":self.timestamp,"legacy_remote_admission_until":legacy_until,
             "queued_events":events,"queued_event_bytes":event_bytes,"queued_cancellations":cancellations,
             "network":network::retention::status(self.db,self.timestamp)?,
@@ -211,22 +237,8 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let timestamp = requests::clock(&tx, now())?;
         clean(&tx, timestamp, false)?;
+        pressure::maintain(&tx, timestamp)?;
         tx.commit()?;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn payload_quota_counts_bytes_and_accepts_the_exact_boundary() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch("CREATE TABLE messages(payload TEXT); INSERT INTO messages VALUES('é');")
-            .unwrap();
-        message_capacity(&db, MAX_MESSAGE_BYTES as usize - 2).unwrap();
-        assert!(message_capacity(&db, MAX_MESSAGE_BYTES as usize - 1).is_err());
-        assert!(message_capacity(&db, usize::MAX).is_err());
     }
 }
