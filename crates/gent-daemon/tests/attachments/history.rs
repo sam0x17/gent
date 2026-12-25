@@ -270,10 +270,14 @@ fn full_quotas_allow_exact_retries_and_failed_new_work_leaves_no_objects_or_exch
     let sent = ok(f.call(0, action.clone()));
     let db = f.db();
     // Fill the admission counters without thousands of encrypted file copies.
-    db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<8191)
+    let limit = f.owner(OwnerOp::HistoryStatus)["limits"]["messages"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(limit, 16_384);
+    db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<?2)
         INSERT INTO messages(id,sender,recipient,request_id,fingerprint,payload)
         SELECT 'quota-'||i,sender,recipient,'quota-'||i,fingerprint,'{}' FROM n,messages WHERE id=?1",
-        [sent["message_id"].as_str().unwrap()]).unwrap();
+        rusqlite::params![sent["message_id"].as_str().unwrap(),limit-1]).unwrap();
     db.execute("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<16383)
         INSERT INTO file_imports(agent,request_id,fingerprint,object_id,retire_after)
         SELECT agent,'quota-'||i,fingerprint,object_id,retire_after FROM n,file_imports WHERE request_id=?1",
@@ -305,7 +309,10 @@ fn full_quotas_allow_exact_retries_and_failed_new_work_leaves_no_objects_or_exch
     if let AgentOp::Send { request_id, .. } = &mut new_send {
         *request_id = next(&mut f, 0);
     }
-    assert!(error(f.call(0, new_send.clone())).contains("message history quota"));
+    assert!(
+        error(f.call(0, new_send.clone()))
+            .contains("message history is full of protected exchanges")
+    );
     let mut new_import = import;
     if let AgentOp::FileImport { request_id, .. } = &mut new_import {
         *request_id = next(&mut f, 0);
