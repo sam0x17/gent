@@ -189,6 +189,9 @@ pub enum Action {
     Read {
         message_id: String,
     },
+    Unread {
+        message_id: String,
+    },
     /// Remove just the reviewed message or copies of one room submission.
     DeleteMessages {
         inbox: String,

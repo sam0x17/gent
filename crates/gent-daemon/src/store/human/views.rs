@@ -88,7 +88,7 @@ impl StoreSession<'_> {
                        (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3)))), r.k IS NULL
              FROM human_items m
              LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
-             LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
+             LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id') AND r.unread=0
              LEFT JOIN human_items t ON t.k='retag/'||json_extract(m.doc,'$.id')
              WHERE m.k GLOB 'm/*' AND m.deleted=0 AND NOT json_extract(m.doc,'$.user')
                AND (r.k IS NULL OR (c.k IS NULL AND json_extract(m.doc,'$.question')))",
@@ -165,7 +165,7 @@ impl StoreSession<'_> {
         let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card
          FROM human_items m
          LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
-         LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id')
+         LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id') AND r.unread=0
          LEFT JOIN human_items d ON d.k='received/'||json_extract(m.doc,'$.id')
          WHERE m.k GLOB 'm/*' AND m.deleted=0 AND m.seq<?1
            AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)

@@ -206,9 +206,18 @@ window.gentMessageFormat = (api, byTag) => {
   function format(m) {
     const result = document.createDocumentFragment();
     // Keep the signed purpose and fixed private-entry receipt literal.
-    if (m.secret_entry) result.append(m.secret_entry.state === "pending" && !m.secret_entry.submitted
-      ? "Gent Secrets · " + m.secret_entry.purpose : m.text);
-    else {
+    if (m.secret_entry) {
+      const card = m.secret_entry;
+      const title = "Gent Secrets · " + card.purpose;
+      // Local acceptance of the sealed response is not a destination receipt.
+      if (card.state === "pending") result.append(title);
+      else if (card.state === "installed")
+        result.append(title + "\n•••••••• · Received by " + card.recipient.node_name);
+      else if (card.state === "sent")
+        result.append(title + "\n•••••••• · Sent to " + card.recipient.node_name + " · Receipt unconfirmed");
+      else if (card.state === "expired") result.append(title + "\nExpired · No receipt confirmed");
+      else result.append(m.text);
+    } else {
       try {
         render(result, parser.parse(m.text, {}), {remaining: 4096});
       } catch {

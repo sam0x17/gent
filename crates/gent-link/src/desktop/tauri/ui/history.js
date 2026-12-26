@@ -79,6 +79,11 @@ window.gentHistory = (() => {
   });
   return {
     record,
+    back() {
+      if (prev.disabled) return false;
+      prev.click();
+      return true;
+    },
     forgetTag(name, chat) {
       for (const { inbox, chat: opened } of [...back, ...forward]) {
         if (!inbox) continue;

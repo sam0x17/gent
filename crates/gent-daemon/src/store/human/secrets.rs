@@ -118,7 +118,7 @@ impl StoreSession<'_> {
         let signed = STANDARD.encode(self.identity.node.sign_entry_card(card)?);
         e.fingerprint = fingerprint(&signed, inline);
         e.card = Some(signed);
-        if !e.question && self.human_doc(&format!("read/{}", e.id))?.is_none() {
+        if !e.question && !self.human_read(&e.id)? {
             self.human_put(Doc::Read { id: e.id.clone() })?;
         }
         self.human_put(Doc::Entry(e))?;

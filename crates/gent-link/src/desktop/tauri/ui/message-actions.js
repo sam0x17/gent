@@ -88,8 +88,8 @@ window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
     window.gentMenu.bind(node, () => {
       const m = copies[0];
       const items = actions();
-      if (!m.read && !m.user) items.push({
-        title: "Mark as read",
+      if (!m.user) items.push({
+        title: m.read ? "Mark as unread" : "Mark as read",
         run: () => mark(m).catch(api.fail),
       });
       items.push({ title: "Copy as Markdown", run: () => window.gentCopyText(m.text).catch(api.fail) });

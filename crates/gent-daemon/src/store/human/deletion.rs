@@ -56,7 +56,7 @@ impl StoreSession<'_> {
             }
             // Older clients show a read, redacted placeholder. Queue the read
             // first so even a split replication batch cannot alert on it.
-            if !entry.user && self.human_doc(&format!("read/{mid}"))?.is_none() {
+            if !entry.user && !self.human_read(mid)? {
                 self.human_put(Doc::Read { id: mid.clone() })?;
             }
             entry.deleted = true;

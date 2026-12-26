@@ -358,7 +358,9 @@ Ask the chat to send its private request to your Gent Desktop Inbox. For example
 
 Open **Inbox** or the requesting chat’s tag. A verified Gent Secrets message has an inline **Private entry** section. Check the purpose and destination chat and node. Expand the destination to see the requester, IDs and public reference. If there’s a link, verify its domain and review the full address before choosing **Open in browser**. Gent never opens it automatically.
 
-Only continue if you expected the request. Type or paste a single line of printable ASCII up to 32 KiB in **Private value**. Choose **Save privately** for this chat or **Encrypt and send** for a prepared destination. Pressing Enter does not submit. Esc, **Clear**, switching apps or leaving the Inbox clears unsubmitted input. You can return until the request expires. Never put a secret in an ordinary reply.
+Only continue if you expected the request. Type or paste a single line of printable ASCII up to 32 KiB in **Private value**. Check **Send to** and choose **Send secret**. Pressing Enter does not submit. Esc, **Clear**, switching apps or leaving the Inbox clears unsubmitted input. You can return until the request expires. Never put a secret in an ordinary reply.
+
+The field closes immediately. **Waiting for confirmation** means Gent accepted the encrypted response for delivery. **Received by** means the named node installed the private file. The application still needs to use it. A prepared transfer can show **Sent to** before the destination confirms installation. If a send is unconfirmed, choose **Check status** before entering anything again. Gent never resends the value automatically.
 
 A native chat can request private entry even when it has no Inbox subscription. Gent creates a chat tag if needed and leaves normal update settings alone. The account Inbox keeps the public request and its outcome. A completed message shows **••••••••** regardless of input length. The paired web Inbox shows status only. System notifications use a generic description.
 

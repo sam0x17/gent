@@ -386,6 +386,17 @@ async fn human_concurrent_marker_and_offline_reply_converge_after_restart() -> R
     p.pump();
     assert_eq!(list(&mut p, 1)?[0]["read"], true);
     assert_eq!(list(&mut p, 1)?[0]["needs_input"], true);
+    let unread = Action::Unread {
+        message_id: id.clone(),
+    };
+    owner(&mut p, 1, unread.clone())?;
+    assert_eq!(owner(&mut p, 1, unread)?["read"], false);
+    p.pump();
+    p.reopen(0);
+    assert_eq!(list(&mut p, 0)?[0]["read"], false);
+    let summary = owner(&mut p, 0, Action::Overview)?;
+    assert_eq!(summary["pending"], 1);
+    assert_eq!(summary["unread"], 1);
     let reply = Action::Reply {
         request_id: Uuid::now_v7().to_string(),
         message_id: id.clone(),
@@ -718,6 +729,44 @@ async fn human_v17_replica_gets_base_then_full_profile_without_duplicate_posts()
     assert_eq!(items[0]["seq"], before);
     assert_eq!(items[0]["chat_tag"], "builder-custom");
     assert_eq!(owner(&mut p, 1, Action::Overview)?["unread"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_unread_replays_after_peer_upgrade() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let sent = p.agent(1, post(false))?;
+    let message_id = sent["message_id"].as_str().unwrap().to_owned();
+    p.pump();
+    owner(
+        &mut p,
+        0,
+        Action::Read {
+            message_id: message_id.clone(),
+        },
+    )?;
+    p.pump();
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=25", [])?;
+    }
+    owner(
+        &mut p,
+        0,
+        Action::Unread {
+            message_id: message_id.clone(),
+        },
+    )?;
+    p.agent(1, post(false))?;
+    p.pump();
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["unread"], 2);
+    assert_eq!(owner(&mut p, 1, Action::Overview)?["unread"], 1);
+    renew(&mut p)?;
+    assert_eq!(owner(&mut p, 1, Action::Overview)?["unread"], 2);
+    owner(&mut p, 1, Action::Read { message_id })?;
+    p.pump();
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["unread"], 1);
     Ok(())
 }
 

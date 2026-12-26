@@ -91,6 +91,8 @@ pub(crate) enum Command {
     },
     /// Mark one message read without answering it.
     Read { message_id: String },
+    /// Mark an incoming message unread without reopening the question.
+    Unread { message_id: String },
     /// Send free text or an object of answers keyed by field ID.
     Reply {
         message_id: String,
@@ -220,6 +222,7 @@ pub(crate) async fn run(home: &Path, command: Option<Command>, request_id: &str)
             Action::Settings
         }
         Command::Read { message_id } => Action::Read { message_id },
+        Command::Unread { message_id } => Action::Unread { message_id },
         Command::CatchAll { state } => Action::CatchAll {
             enabled: state == "on",
         },

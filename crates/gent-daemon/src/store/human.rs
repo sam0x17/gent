@@ -77,6 +77,9 @@ enum Doc {
     Read {
         id: String,
     },
+    Unread {
+        id: String,
+    },
     Closed {
         id: String,
         chat: String,
@@ -183,7 +186,7 @@ impl Doc {
                 format!("retag/{msg}")
             }
             Self::CatchAll { .. } => "away".into(),
-            Self::Read { id: msg } => {
+            Self::Read { id: msg } | Self::Unread { id: msg } => {
                 id(msg)?;
                 format!("read/{msg}")
             }
@@ -257,7 +260,16 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     {
         db.execute_batch("ALTER TABLE human_items ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0;")?;
     }
-    db.execute_batch("CREATE INDEX IF NOT EXISTS human_deletions ON human_items(seq) WHERE deleted=1;
+    // A rollback still sees an ordinary read marker. Only V26+ can
+    // interpret a subsequent explicit reversal at the same document key.
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='unread'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE human_items ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    db.execute_batch("CREATE INDEX IF NOT EXISTS human_reversed ON human_items(seq) WHERE unread=1;
+        CREATE INDEX IF NOT EXISTS human_deletions ON human_items(seq) WHERE deleted=1;
         CREATE VIEW IF NOT EXISTS human_records AS
         SELECT seq,k,clock,origin,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
         FROM human_items;
@@ -275,6 +287,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE VIEW IF NOT EXISTS human_cards AS
         SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.card IS NULL THEN c.doc ELSE json_set(c.doc,'$.card',m.card) END AS doc
         FROM human_latest c JOIN human_items m ON c.seq=m.seq;
+        CREATE VIEW IF NOT EXISTS human_flags AS
+        SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.unread=1 THEN json_set(c.doc,'$.type','unread') ELSE c.doc END AS doc
+        FROM human_cards c JOIN human_items m ON c.seq=m.seq;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_add AFTER INSERT ON human_items WHEN NEW.lifetime IS NOT NULL
             BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.lifetime); END;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_drop AFTER DELETE ON human_items WHEN OLD.lifetime IS NOT NULL
@@ -286,7 +301,7 @@ impl StoreSession<'_> {
     fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
         let body: Option<String> = self
             .db
-            .query_row("SELECT doc FROM human_cards WHERE k=?1", [key], |r| {
+            .query_row("SELECT doc FROM human_flags WHERE k=?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -317,6 +332,13 @@ impl StoreSession<'_> {
         Ok(matches!(
             self.human_doc("away")?,
             Some(Doc::CatchAll { enabled: true })
+        ))
+    }
+
+    fn human_read(&self, id: &str) -> Result<bool> {
+        Ok(matches!(
+            self.human_doc(&format!("read/{id}"))?,
+            Some(Doc::Read { .. })
         ))
     }
 
@@ -353,7 +375,7 @@ impl StoreSession<'_> {
             .db
             .query_row(
                 "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0)+coalesce(length(card),0),
-                 4*(card IS NOT NULL)+2*(lifetime IS NOT NULL)+(style IS NOT NULL),deleted FROM human_items WHERE k=?1",
+                 8*unread+4*(card IS NOT NULL)+2*(lifetime IS NOT NULL)+(style IS NOT NULL),deleted FROM human_items WHERE k=?1",
                 [&k],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -381,7 +403,14 @@ impl StoreSession<'_> {
             Doc::Entry(entry) => entry.card.take(),
             _ => None,
         };
-        let detail = 4 * u8::from(card.is_some())
+        let unread = if let Doc::Unread { id } = doc {
+            doc = Doc::Read { id };
+            true
+        } else {
+            false
+        };
+        let detail = 8 * u8::from(unread)
+            + 4 * u8::from(card.is_some())
             + 2 * u8::from(lifetime.is_some())
             + u8::from(style.is_some());
         // A delayed copy, even at a higher clock, cannot resurrect a message.
@@ -446,8 +475,8 @@ impl StoreSession<'_> {
                 .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
         }
         self.db.execute(
-            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted,card) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![k, clock, origin, body, style, lifetime, deleted, card],
+            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted,card,unread) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+            params![k, clock, origin, body, style, lifetime, deleted, card, unread],
         )?;
         Ok(true)
     }
@@ -761,10 +790,21 @@ impl StoreSession<'_> {
                     self.human_entry(&message_id)?.is_some_and(|e| !e.deleted),
                     UNAVAILABLE
                 );
-                if self.human_doc(&format!("read/{message_id}"))?.is_some() {
+                if self.human_read(&message_id)? {
                     return Ok(json!({"read":true}));
                 }
                 Doc::Read { id: message_id }
+            }
+            Action::Unread { message_id } => {
+                ensure!(
+                    self.human_entry(&message_id)?
+                        .is_some_and(|e| !e.deleted && !e.user),
+                    UNAVAILABLE
+                );
+                if !self.human_read(&message_id)? {
+                    return Ok(json!({"read":false}));
+                }
+                Doc::Unread { id: message_id }
             }
             Action::List {
                 after,

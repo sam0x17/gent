@@ -7,8 +7,8 @@ use crate::messages::{
     Event,
     wire::{
         ENTRY_PROMPT_CAPABILITY, INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY,
-        INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY, OWNER_PROFILE_CAPABILITY,
-        SECRET_ENTRY_CAPABILITY,
+        INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY, INBOX_UNREAD_CAPABILITY,
+        OWNER_PROFILE_CAPABILITY, SECRET_ENTRY_CAPABILITY,
     },
 };
 
@@ -49,6 +49,7 @@ impl StoreSession<'_> {
         // Keep the existing 0/1 projections readable by V17 and V18.
         let version = self.wire_version(peer)?;
         let projection = match version {
+            INBOX_UNREAD_CAPABILITY.. => 6u8,
             ENTRY_PROMPT_CAPABILITY.. => 5u8,
             SECRET_ENTRY_CAPABILITY.. => 4u8,
             INBOX_DELETE_CAPABILITY.. => 3u8,
@@ -76,7 +77,13 @@ impl StoreSession<'_> {
                         .db
                         .prepare_cached("SELECT 1 FROM human_items WHERE deleted=1")?
                         .exists([])?)
-                || (projection >= 4
+                || (projection >= 6
+                    && self
+                        .db
+                        .prepare_cached("SELECT 1 FROM human_items WHERE unread=1")?
+                        .exists([])?)
+                || (old < 5
+                    && projection >= 4
                     && self
                         .db
                         .prepare_cached(
@@ -92,6 +99,7 @@ impl StoreSession<'_> {
         // An old UI would offer an ordinary text reply on a private request.
         // Keep these rows local until that peer can handle the signed card.
         let source = match projection {
+            6.. => "human_flags",
             4.. => "human_cards",
             3 => "human_latest",
             2 => "human_current",
@@ -109,8 +117,14 @@ impl StoreSession<'_> {
                 "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.card IS NOT NULL)"
             }
         };
+        // Omit reversals on legacy links. Replay them once the peer upgrades.
+        let flags = if projection >= 6 {
+            ""
+        } else {
+            "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.unread=1)"
+        };
         let mut q = self.db.prepare_cached(&format!(
-            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} ORDER BY seq LIMIT 65"
+            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} {flags} ORDER BY seq LIMIT 65"
         ))?;
         let mut rows = q.query([cursor])?;
         while let Some(r) = rows.next()? {

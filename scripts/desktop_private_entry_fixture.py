@@ -7,7 +7,7 @@ import uuid
 
 import pyatspi
 
-from desktop_webkit_fixture import click, find, wait_for
+from desktop_webkit_fixture import click, find, pointer_click, wait_for
 from mcp_client import Client
 
 
@@ -51,8 +51,14 @@ def exercise_private_entry(process, cli, home, env):
         subprocess.run(["xdotool", "type", sample], check=True)
         wait_for(process, lambda: field.queryText().characterCount == len(sample), "masked input")
         assert sample not in field.queryText().getText(0, -1)
-        click(process, pyatspi.ROLE_PUSH_BUTTON, "Save privately", exact=True)
-        wait_for(process, lambda: find(None, "•••••••• · Saved privately", showing=False), "masked receipt")
+        # Use a physical mouse press. Accessibility activation skips focus transfer.
+        submit = wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, "Send secret", exact=True),
+                          "Send secret button")
+        pointer_click(submit)
+        wait_for(process, lambda: not find(pyatspi.ROLE_PASSWORD_TEXT, "Private value"),
+                 "private input closed")
+        wait_for(process, lambda: find(None, "•••••••• · Received by " + requested["node_name"], showing=False),
+                 "masked destination receipt")
         status, result = client.call("gent_secret_request", args)
         assert status["state"] == "installed" and sample not in json.dumps(result)
         path = Path(status["path"])

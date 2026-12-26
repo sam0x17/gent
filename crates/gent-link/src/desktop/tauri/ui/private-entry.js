@@ -4,7 +4,8 @@ window.gentPrivateEntry = (api, invalidate, link) => {
   const { el } = window.gentUI;
   const { icon } = window.gentIcons;
   const { send, root, scope, refresh } = api;
-  const pending = new Set();
+  // Only status lives across redraws. Never retain input or an envelope.
+  const pending = new Map();
   const mounted = new Map();
   const live = card => card.expires_at * 1000 > Date.now();
   const canEnter = m => m.secret_entry.state === "pending" && live(m.secret_entry) &&
@@ -21,11 +22,46 @@ window.gentPrivateEntry = (api, invalidate, link) => {
   window.addEventListener("pagehide", clear);
   document.addEventListener("visibilitychange", () => { if (document.hidden) clear(); });
 
-  function retire(item, label) {
+  function line(item, label) {
     item.clear?.();
-    mounted.delete(item.box);
+    item.clear = null;
+    item.box.onfocusout = null;
     visible.unobserve(item.box);
-    item.box.replaceChildren(el("span", label, "muted"));
+    item.box.className = "private-line";
+    item.box.removeAttribute("aria-label");
+    item.box.setAttribute("role", "status");
+    item.box.replaceChildren(el("span", label));
+  }
+  function retire(item, label) {
+    line(item, label);
+    mounted.delete(item.box);
+  }
+  function progress(item, job) {
+    const {box, m} = item;
+    const node = m.secret_entry.collector.node_name;
+    const labels = {
+      sealing: "Encrypting…",
+      sending: "Sending to " + node + "…",
+      queued: "•••••••• · Waiting for " + node + " to confirm receipt",
+      unsent: "Couldn’t encrypt. Nothing was sent.",
+      uncertain: "Send unconfirmed. Check status before entering anything again.",
+    };
+    line(item, labels[job.phase]);
+    if (job.phase === "unsent" || job.phase === "uncertain") {
+      box.append(api.button(job.phase === "unsent" ? "Try again" : "Check status", async () => {
+        if (pending.get(m.id) !== job || item.inbox !== scope()) return;
+        pending.delete(m.id);
+        // Review the original binding again. This never resubmits a value.
+        await review(item);
+        if (!item.clear && item.inbox === scope()) await refresh();
+      }));
+    }
+  }
+  function advance(job, phase) {
+    if (pending.get(job.id) !== job || job.inbox !== scope()) return;
+    job.phase = phase;
+    for (const item of mounted.values())
+      if (item.inbox === job.inbox && item.m.id === job.id) progress(item, job);
   }
   // Review only cards that scroll into view. A restored row must have a
   // fresh binding before accepting input, even on a cached Inbox page.
@@ -38,9 +74,11 @@ window.gentPrivateEntry = (api, invalidate, link) => {
     }
   });
   function sweep() {
+    for (const [id, job] of pending)
+      if (job.inbox !== scope() || job.until <= Date.now()) pending.delete(id);
     for (const item of mounted.values()) {
       if (!item.box.isConnected || item.inbox !== scope()) retire(item, "");
-      else if (!live(item.m.secret_entry)) retire(item, "Expired");
+      else if (!live(item.m.secret_entry)) retire(item, "Expired · No receipt confirmed");
       else if (root.hidden || !api.focused()) item.clear?.();
     }
   }
@@ -48,23 +86,25 @@ window.gentPrivateEntry = (api, invalidate, link) => {
 
   function control(m, parent) {
     const card = m.secret_entry;
+    if (card.state !== "pending" && card.state !== "unavailable") return;
     const box = el("div", null, "private-line");
     parent.append(box);
-    if (!canEnter(m) || !window.gent?.sealEntry) {
-      if (card.recipient) box.append(el("span", "For " + endpoint(card.recipient)));
-      if (card.state === "pending") {
-        box.append(el("span", !live(card) ? "Expired" : pending.has(m.id) || card.submitted
-          ? "•••••••• · Awaiting confirmation" : "Open Gent Desktop to enter privately."));
-      } else if (card.state === "unavailable") box.append(el("span", "Private entry unavailable"));
-      return;
-    }
+    const item = {m, box, inbox:scope()};
+    if (card.state === "unavailable") return line(item, "Private entry unavailable");
+    if (!live(card)) return line(item, "Expired · No receipt confirmed");
+    if (card.submitted) return progress(item, {phase:"queued"});
+    if (!window.gent?.sealEntry) return line(item, "Open Gent Desktop to enter privately.");
+    mounted.set(box, item);
+    const job = pending.get(m.id);
+    if (job && job.inbox === item.inbox) return progress(item, job);
+    prepare(item);
+    visible.observe(box);
+  }
+  function prepare({box}) {
     box.className = "private-entry";
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", "Gent Secrets");
-    const item = {m, box, inbox:scope()};
-    mounted.set(box, item);
-    box.append(el("span", "Checking private request…", "muted"));
-    visible.observe(box);
+    box.replaceChildren(el("span", "Checking private request…", "muted"));
   }
 
   const current = item => mounted.get(item.box) === item && item.box.isConnected &&
@@ -73,6 +113,7 @@ window.gentPrivateEntry = (api, invalidate, link) => {
   async function review(item) {
     if (!current(item)) return;
     const {m, box} = item, card = m.secret_entry;
+    prepare(item);
     try {
       const { ready, binding, expires_at, prompt } = await send({ secret_review: { id:m.id } });
       if (!current(item)) return;
@@ -86,8 +127,13 @@ window.gentPrivateEntry = (api, invalidate, link) => {
       render(item, ready, binding, prompt);
       if (atEnd) feed.scrollTop = feed.scrollHeight;
     } catch {
-      if (current(item)) box.replaceChildren(el("span", "Couldn’t verify this request.", "muted"),
-        api.button("Check again", () => review(item)));
+      if (current(item)) {
+        box.replaceChildren(el("span", "Couldn’t verify this request. Entry is unavailable.", "muted"),
+          api.button("Check again", () => review(item)));
+        // A cached card may have expired, been answered elsewhere or
+        // already been submitted. Fetch its latest signed status once.
+        void refresh().catch(api.fail);
+      }
     }
   }
 
@@ -110,7 +156,7 @@ window.gentPrivateEntry = (api, invalidate, link) => {
     }
     const route = el("details");
     const summary = el("summary");
-    summary.append(direct ? "Send to " : "Save for ", el("bdi", endpoint(recipient)));
+    summary.append("Send to ", el("bdi", endpoint(recipient)));
     route.append(summary, el("div", "Requested by " + endpoint(collector)),
       el("div", collector.chat_id));
     if (direct) route.append(el("div", "Destination · " + recipient.chat_id));
@@ -128,7 +174,15 @@ window.gentPrivateEntry = (api, invalidate, link) => {
     const hint = el("p", "", "private-error");
     hint.setAttribute("role", "status");
     const input = el("div", null, "private-input");
-    const submit = api.button(direct ? "Encrypt and send" : "Save privately", submitValue, "primary");
+    const submit = el("button", "Send secret", "primary");
+    submit.type = "button";
+    submit.onclick = submitValue;
+    // WebKit can move focus to a scrollable ancestor on mouse-down.
+    // Keep the field focused until click, including on a cancelled press.
+    // Keyboard focus, real blur and switching windows still clear input.
+    submit.onmousedown = event => {
+      if (event.button === 0 && document.activeElement === field) event.preventDefault();
+    };
     const reset = el("button", "Clear");
     reset.type = "button";
     reset.onclick = () => { clearField(); field.focus(); };
@@ -168,34 +222,43 @@ window.gentPrivateEntry = (api, invalidate, link) => {
       }
     };
     field.oncut = field.oncopy = field.ondrop = field.ondragstart = event => event.preventDefault();
-    box.addEventListener("focusout", event => {
+    box.onfocusout = event => {
       if (event.relatedTarget && !box.contains(event.relatedTarget)) clearField();
-    });
+    };
 
     async function submitValue() {
-      if (!current(item) || root.hidden || !api.focused()) return clearField();
+      if (submit.disabled || !current(item) || root.hidden) return clearField();
+      if (!api.focused()) {
+        clearField();
+        hint.textContent = "Nothing sent. Return to Gent and enter the value again.";
+        return;
+      }
       if (!valid(field.value)) return invalid();
-      pending.add(m.id);
+      const job = {id:m.id, inbox, until:m.secret_entry.expires_at * 1000};
+      pending.set(m.id, job);
+      let timer;
       try {
         // No draft, ordinary reply, storage or automatic retry. Clear before
         // awaiting native sealing and submit only the sealed response.
         const sealed = window.gent.sealEntry(ready.public_key, field.value);
-        clearField();
-        field.disabled = true;
-        const armor = await sealed;
-        if (inbox !== scope() || !live(m.secret_entry)) throw Error();
-        await send({secret_submit:{id:m.id, binding, armor}});
-        retire(item, "•••••••• · Awaiting confirmation");
+        advance(job, "sealing");
+        const armor = await Promise.race([sealed, new Promise((_, reject) => {
+          timer = setTimeout(reject, 10000);
+        })]);
+        clearTimeout(timer);
+        if (pending.get(m.id) !== job || inbox !== scope() || !live(m.secret_entry)) return;
+        if (!armor || typeof armor !== "string") throw Error();
+        advance(job, "sending");
+        const receipt = await send({secret_submit:{id:m.id, binding, armor}});
+        advance(job, receipt?.submitted === true ? "queued" : "uncertain");
       } catch {
-        pending.delete(m.id);
-        clearField();
-        if (current(item)) {
-          box.replaceChildren(el("span", "Private entry unconfirmed. Check status before trying again.", "muted"),
-            api.button("Check again", () => review(item)));
-        }
+        advance(job, job.phase === "sending" ? "uncertain" : "unsent");
       } finally {
-        invalidate();
-        void refresh().catch(api.fail);
+        clearTimeout(timer);
+        if (inbox === scope() && job.phase !== "unsent") {
+          invalidate();
+          void refresh().catch(api.fail);
+        }
       }
     }
   }

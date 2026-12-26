@@ -127,6 +127,9 @@ def run(binary, browser=None):
             cli("inbox", "retag", second["message_id"], "--tag", "General")
             assert len(cli("inbox", "list", "--tag", "General")["messages"]) == 2
             cli("inbox", "read", first["message_id"])
+            assert cli("inbox", "list", "--pending")["messages"][0]["read"]
+            cli("inbox", "unread", first["message_id"])
+            assert not cli("inbox", "list", "--pending")["messages"][0]["read"]
             req = a.request_id()
             args = ["--request-id", req, "inbox", "reply", first["message_id"], "--answers", '{"go":false}']
             sent = cli(*args)

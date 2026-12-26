@@ -689,7 +689,27 @@ window.gentInbox = (() => {
     const card = el("article");
     card.dataset.own = m.user;
     card.dataset.active = active === m.id;
-    card.append(line(el("strong", m.user ? "You" : m.name), when(m)));
+    const heading = line(el("strong", m.user ? "You" : m.name), when(m));
+    if (!m.user) {
+      const label = el("label");
+      const check = el("input");
+      check.type = "checkbox";
+      check.checked = m.read;
+      check.onchange = async () => {
+        check.disabled = true;
+        try {
+          await call(check.checked ? "read" : "unread", { message_id: m.id });
+          m.read = check.checked;
+          if (card.isConnected) await load();
+        } catch (error) {
+          check.checked = m.read;
+          fail(error);
+        } finally { check.disabled = false; }
+      };
+      label.append(check, " Read");
+      heading.append(label);
+    }
+    card.append(heading);
     if (m.reply_to) {
       const p = messages.find((a) => a.id === m.reply_to);
       card.append(muted("In reply to " + (p ? excerpt(p, 90) : m.reply_to.slice(0, 8))));
@@ -732,12 +752,10 @@ window.gentInbox = (() => {
     if (desktop) {
       window.gentHistory.record();
       desktop.target(m);
-      window.gentCenter.showPanel();
     }
     await load();
     if (desktop) {
       desktop.reveal();
-      await desktop.mark(m);
     } else root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
   }
   function back() {
@@ -834,10 +852,6 @@ window.gentInbox = (() => {
         );
       if (!opened.messages.some(m => m.id === active)) active = opened.messages[0]?.id;
       for (const m of opened.messages.slice().reverse()) detail.append(message(m, opened.messages));
-      for (const m of opened.messages) {
-        if (version !== generation) return;
-        if (!m.read && !root.hidden && focused()) await call("read", { message_id: m.id });
-      }
     } else detail.append(el("div", "Select a thread to read and reply.", "ib-empty"));
     layout.append(list, detail);
   }
@@ -904,6 +918,7 @@ window.gentInbox = (() => {
       if (desktop && view === "settings") {
         desktop.clearPrivateEntry();
         desktop.cancelSearch();
+        window.gentCenter.layout();
         root.classList.remove("activity");
         if (cachedSettings) {
           const cached = el("div");
@@ -1333,7 +1348,6 @@ window.gentInbox = (() => {
       manageTags = saved.manageTags;
       desktop.restore(saved.activity);
       void load();
-      if (saved.activity.conversation) window.gentCenter.showPanel();
     },
     visibility: (visible, select) => {
       desktopVisible = visible;

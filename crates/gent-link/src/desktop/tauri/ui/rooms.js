@@ -41,14 +41,14 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     details.ontoggle = renderRecipients;
     renderRecipients();
     content.append(details);
-    body.tabIndex = 0;
-    bindMessage(row, copies, () => [{
-      title: "Show recipients",
-      run: () => {
-        details.open = true;
-        summary.focus();
-      },
-    }], body);
+    // A broadcast has a separate thread per recipient. Let the reader
+    // choose which chat will receive their reply.
+    const showRecipients = () => {
+      details.open = true;
+      summary.focus();
+    };
+    api.selectable(body, showRecipients, null);
+    bindMessage(row, copies, () => [{ title: "Show recipients", run: showRecipients }], body);
     row.append(avatar(first.chat, true), content);
     return row;
   }

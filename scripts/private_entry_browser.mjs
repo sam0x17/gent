@@ -9,31 +9,40 @@ export function privateFixture() {
   const recipient = { ...collector, chat_id:"destination", chat_name:"Deploy", node_name:"Staging" };
   const prompt = { message:"Check the staging project. <b>Only continue if expected.</b>",
     url:"https://fixture.example/review?target=one%2Ftwo&mode=test" };
-  let active;
+  let active, acknowledge, mismatch = false;
   const sent = [], reviews = [];
   function handle(req) {
     if (req.secret_review) {
       reviews.push(req.secret_review.id);
       assert.equal(req.secret_review.id, active.id);
       const { expires_at, ...ready } = active.secret_entry;
-      return { ready:{ ...ready, public_key:"fixture", recipient:active.mismatch ? collector : recipient },
+      return { ready:{ ...ready, public_key:"fixture", recipient:mismatch ? collector : ready.recipient },
         binding:"fixture-binding", prompt, expires_at };
     }
     sent.push(req.secret_submit);
-    return {};
+    return new Promise(resolve => { acknowledge = resolve; });
   }
   async function test(page, mobile, post, bump) {
+    async function respond(result) {
+      for (let i = 0; !acknowledge && i < 100; i++) await page.waitForTimeout(10);
+      assert.ok(acknowledge, "expected a sealed submission");
+      acknowledge(result);
+      acknowledge = null;
+    }
     const field = page.locator('.feed input[type=password]');
     const card = page.locator(".feed .private-entry");
-    const add = (seconds = 120) => {
+    const add = (seconds = 120, destination = recipient) => {
       active = post("Gent Secrets · Staging project");
       Object.assign(active, { fields:[], secret_entry:{ state:"pending", purpose:"Staging project",
-        request_id:randomUUID(), expires_at:Math.floor(Date.now()/1000)+seconds, collector, recipient } });
+        request_id:randomUUID(), expires_at:Math.floor(Date.now()/1000)+seconds, collector, recipient:destination } });
     };
     if (!mobile) await page.evaluate(() => {
       window.gent.sealEntry = async (key, value) => {
         if (key !== "fixture" || value !== "synthetic-only") throw Error();
-        return "sealed-only";
+        return new Promise((resolve, reject) => {
+          window.finishSeal = () => resolve("sealed-only");
+          window.failSeal = () => reject(Error("synthetic-only"));
+        });
       };
       window.gent.openMessageLink = async url => { window.openedFixture = url; };
     });
@@ -45,7 +54,7 @@ export function privateFixture() {
       return;
     }
 
-    const submit = card.getByRole("button", {name:"Encrypt and send"});
+    const submit = card.getByRole("button", {name:"Send secret",exact:true});
     await field.waitFor();
     assert.equal(await card.locator(".private-instructions").textContent(), prompt.message);
     assert.equal(await card.locator("b").count(), 0);
@@ -85,24 +94,79 @@ export function privateFixture() {
     await field.fill("synthetic-only");
     await field.press("Enter");
     assert.deepEqual(sent, []);
+    // A primary press can give focus to the scrollable feed instead of
+    // the button. Reproduce the focus change unless the press was handled.
+    await submit.evaluate(button => button.addEventListener("mousedown", event => {
+      if (!event.defaultPrevented) {
+        const feed = button.closest(".feed");
+        feed.tabIndex = -1;
+        feed.focus();
+      }
+    }));
+    const original = await field.elementHandle();
+    await submit.hover();
+    await page.mouse.down();
+    await page.mouse.move(1, 1);
+    await page.mouse.up();
+    assert.equal(await field.inputValue(), "synthetic-only");
+    assert.deepEqual(sent, []);
     await submit.click();
-    await card.getByText(/Awaiting confirmation/).waitFor();
+    const row = () => page.locator('.feed article[data-id="' + active.id + '"]');
+    await row().getByText("Encrypting…").waitFor();
+    assert.equal(await original.evaluate(el => el.value), "");
+    assert.equal(await card.count(), 0);
+    assert.equal(await field.count(), 0);
+    assert.deepEqual(sent, []);
+    await page.evaluate(() => window.finishSeal());
+    await row().getByText("Sending to Studio…").waitFor();
+    await respond({submitted:true});
     assert.deepEqual(sent, [{ id:active.id, binding:"fixture-binding", armor:"sealed-only" }]);
+    await row().getByText(/Waiting for Studio to confirm receipt/).waitFor();
+    assert.equal(await row().getByText(/Received by|Needs input/).count(), 0);
+    active.secret_entry.submitted = true;
+    active.needs_input = false;
+    bump();
+    await page.waitForTimeout(250);
+    assert.equal(await card.count(), 0);
+    assert.equal(await field.count(), 0);
     assert.equal(await page.evaluate(() => JSON.stringify([localStorage, sessionStorage,
       document.body.innerHTML]).includes("synthetic-only")), false);
 
-    const finish = () => {
-      active.secret_entry.state = "installed";
+    const finish = (state = "installed") => {
+      active.secret_entry.state = state;
+      active.secret_entry.submitted = false;
       Object.assign(active,{ text:"•••••••• · Saved privately", needs_input:false, notify:false });
       bump();
     };
+    finish("sent");
+    await row().getByText(/Sent to Staging · Receipt unconfirmed/).waitFor();
+    assert.equal(await row().getByText(/Received by/).count(), 0);
+
+    add(120, collector);
+    await field.fill("synthetic-only");
+    await submit.click();
+    await page.evaluate(() => window.failSeal());
+    await row().getByText(/Nothing was sent/).waitFor();
+    assert.equal(sent.length, 1);
+    assert.equal(await field.count(), 0);
+    await row().getByRole("button", {name:"Try again"}).click();
+    await field.waitFor();
+    assert.equal(await field.inputValue(), "");
+    await field.fill("synthetic-only");
+    await submit.click();
+    await page.evaluate(() => window.finishSeal());
+    await respond({});
+    await row().getByText(/Send unconfirmed/).waitFor();
+    assert.equal(await field.count(), 0);
+    assert.equal(sent.length, 2);
     finish();
+    await row().getByText(/•••••••• · Received by Studio/).waitFor();
     await card.waitFor({ state:"detached" });
     add();
-    active.mismatch = true;
+    mismatch = true;
     await card.getByText(/verify this request/).waitFor();
     assert.equal(await field.count(), 0);
-    active.mismatch = false;
+    mismatch = false;
     await card.getByText("Check again").click();
     await field.fill("discard");
     const old = await field.elementHandle();
@@ -112,8 +176,10 @@ export function privateFixture() {
     add(3);
     await field.fill("discard");
     await field.waitFor({state:"detached", timeout:6000});
-    assert.equal(sent.length, 1);
-    console.log("PASS inline review, clearing, single submission, destination change, competing answer and expiry");
+    await row().getByText(/Expired/).waitFor();
+    assert.equal(await row().getByRole("button", {name:"Check again"}).count(), 0);
+    assert.equal(sent.length, 2);
+    console.log("PASS private mouse press, clearing, single submission, delayed and missing receipts, destination change, competing answer and expiry");
   }
   return { handle, test };
 }

@@ -70,9 +70,11 @@ window.gentCenter = (() => {
   });
   function layout() {
     const allowPanels = current !== "dashboard";
-    sideButton.hidden = panelButton.hidden = !allowPanels;
+    const thread = (current === "inbox" || !!chat) && !inbox().editor() && inbox().threadOpen();
+    sideButton.hidden = !allowPanels;
+    panelButton.hidden = !allowPanels || thread;
     const showSide = allowPanels && (sidebar ?? (!narrow.matches && ["chats", "inbox"].includes(current)));
-    const showDock = allowPanels && (panel ?? (wide.matches && current === "inbox"));
+    const showDock = allowPanels && !thread && (panel ?? (wide.matches && current === "inbox"));
     byId("sidebar").hidden = !showSide;
     dock.hidden = !showDock;
     panels.layout();
@@ -293,7 +295,7 @@ window.gentCenter = (() => {
     const restoreSelection = window.gentMessageSelection(dock);
     const y = dock.scrollTop;
     dock.replaceChildren();
-    if (current === "inbox" || (chat && inbox().threadOpen())) inbox().inspector(dock);
+    if (current === "inbox") inbox().inspector(dock);
     else {
       const head = el("div", null, "card-line");
       head.append(
@@ -436,11 +438,7 @@ window.gentCenter = (() => {
     title,
     overlayOff,
     openBoard,
-    showPanel() {
-      if (narrow.matches) sidebar = false;
-      panel = true;
-      layout();
-    },
+    layout,
     chat: () => chat,
     stale: () => stale,
     filterChats(shown) {

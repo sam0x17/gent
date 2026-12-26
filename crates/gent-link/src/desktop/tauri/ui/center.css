@@ -83,18 +83,17 @@ body[data-page=inbox] #dock {width:clamp(296px,23.5vw,362px)}
 #dock .actions button:is(:hover,[aria-pressed=true]) {color:var(--text);background:var(--quiet)}
 #dock .badge {font-size:10px;min-width:16px;min-height:16px}
 #dock .open-full {color:var(--accent);font-size:12px;margin-top:12px}
-.recent,.thread-item,.quick-row {
+.recent,.quick-row {
   background:none;border:1px solid transparent;width:100%;text-align:left;overflow-wrap:anywhere;
   padding:10px 6px;font-weight:500;
 }
 .recent {display:flex;align-items:center;gap:9px;border-bottom:var(--line)}
 .recent small {display:block;margin-top:3px}
 .recent svg[role=img] {width:29%;margin-left:auto}
-.thread-item,.quick-row {padding:12px 10px;margin-top:4px}
-.quick-row:has(.attention):first-of-type,.thread-item[aria-current=true] {background:var(--rail);border:var(--line);border-radius:13px}
-.quick-row .rich-text,.thread-item .rich-text {font-weight:430;line-height:1.6;margin:6px 0;white-space:pre-wrap}
+.quick-row {padding:12px 10px;margin-top:4px}
+.quick-row:has(.attention):first-of-type {background:var(--rail);border:var(--line);border-radius:13px}
+.quick-row .rich-text {font-weight:430;line-height:1.6;margin:6px 0;white-space:pre-wrap}
 .quick-row .rich-text {display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-.thread-item time {margin-left:8px;font-size:11px}
 .desktop .dashboard-page {display:flex;flex-direction:column}
 .compact-board button {display:flex;justify-content:center;align-items:center;gap:7px;background:var(--bg);font-size:13px}
 .compact-board button:hover {background:var(--quiet)}
@@ -171,7 +170,8 @@ svg[role=img] polyline {fill:none;stroke:var(--blue);stroke-width:2;stroke-linej
   #breadcrumb svg {display:none}
   #search-box {max-width:28%}
 }
-.thread-item,.quick-row {position:relative}
+.quick-row {position:relative}
 #dock .open-message {border:0;background:none;padding:0;min-height:0;text-align:left;color:inherit}
-#dock .open-message {width:100%}
-#dock :is(.thread-item,.quick-row):hover {background:var(--quiet);border-radius:10px}
+#dock .quick-row .read-control {float:right;margin:0 0 3px 6px}
+#dock .open-message {display:block;overflow:hidden}
+#dock .quick-row:hover {background:var(--quiet);border-radius:10px}

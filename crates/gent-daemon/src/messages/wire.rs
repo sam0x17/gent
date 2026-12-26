@@ -39,7 +39,9 @@ pub const SECRET_ENTRY_CAPABILITY: u8 = 23;
 pub const OWNER_PROFILE_CAPABILITY: u8 = 24;
 // V25 understands the signed instructions and link on a pending private request.
 pub const ENTRY_PROMPT_CAPABILITY: u8 = 25;
-pub const CURRENT_CAPABILITY: u8 = ENTRY_PROMPT_CAPABILITY;
+// V26 supports reversing a read marker without changing question status.
+pub const INBOX_UNREAD_CAPABILITY: u8 = 26;
+pub const CURRENT_CAPABILITY: u8 = INBOX_UNREAD_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -65,6 +67,7 @@ pub const NEGOTIATED: &[u8] = &[
     SECRET_ENTRY_CAPABILITY,
     OWNER_PROFILE_CAPABILITY,
     ENTRY_PROMPT_CAPABILITY,
+    INBOX_UNREAD_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

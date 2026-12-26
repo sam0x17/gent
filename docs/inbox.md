@@ -125,11 +125,17 @@ Select **Needs input**, **Unread**, a shared tag or a chat tag. Click a
 hashtag on a message or a recognized hashtag in the text to open that
 filter. Use **Back** and **Forward** in the toolbar to return to a view. Search matches
 message text and sender names within the selected view. **Earlier messages**
-loads the next page. A red dot marks an unread message. Selecting a message
-in the focused window marks it read. In a chat or tag room, ordinary updates
-also clear automatically after the message is visible in the focused feed.
-Background windows, cached previews and offscreen posts keep their unread
-state. Questions and private requests still require attention.
+loads the next page.
+
+Click a message to open its thread in the main pane. **Back** returns to
+the filter, scroll position and draft you left. **Reply** lets you reply
+inline. In a shared room, a reply goes only to the selected chat.
+
+A red dot marks an unread message. Check **Read** to mark it read or clear
+the checkbox to mark it unread again. Opening, scrolling and dismissing
+notifications leave read state alone. A question stays in **Needs input**
+until answered or resolved. Reversing a read marker syncs to other devices
+once they support it.
 
 To start a direct conversation, open **Chats** and select a registered
 chat. Check the chat name, node and provider above the composer. Gent
@@ -233,6 +239,7 @@ gent inbox list --tag '#build-bot'
 gent inbox list --tag incidents
 gent inbox list --thread "$thread_id"
 gent inbox read "$message_id"
+gent inbox unread "$message_id"
 gent inbox reply "$message_id" 'Use Friday morning'
 gent inbox retag "$message_id" --tag incidents
 gent inbox chat builder --clear

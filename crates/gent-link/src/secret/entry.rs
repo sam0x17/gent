@@ -148,6 +148,10 @@ async fn identity(home: &Path, credential: String) -> Result<(String, Endpoint)>
         },
     )
     .await?;
+    ensure!(
+        identity["messaging_admission"] != "unconfirmed",
+        "Gent could not confirm messaging access yet. Check again with the same request ID and arguments."
+    );
     let agent = &identity["agent"];
     ensure!(
         identity["node_kind"] == "native"
