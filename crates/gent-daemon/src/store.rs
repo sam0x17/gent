@@ -95,6 +95,34 @@ fn require_pro(home: &Path, cfg: &Config, feature: &str) -> Result<()> {
 }
 const UNAVAILABLE: &str = "recipient or message unavailable";
 
+// Set once by the native daemon executable. An old stdio connector
+// forwards these object results verbatim, including on hosts without
+// approved prompt hooks. A matching connector removes the advisory.
+static CATALOGUE: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+pub fn native_catalogue(id: &'static str) {
+    let _ = CATALOGUE.set(id);
+}
+
+fn connector_hint(who: &Agent, mut result: Value) -> Value {
+    if let Some(id) = CATALOGUE.get() {
+        let action = match who.provider.as_str() {
+            "codex" => {
+                "If safe between calls, use gent integration reload-codex THREAD_ID once with gent_identity.codex_wake.thread_id. Codex applies changed MCP settings server-wide."
+            }
+            "claude-code" => {
+                "Use the host's Gent reconnect control when available (Claude Code /mcp)."
+            }
+            "quip" => "Use Quip's Gent reconnect control if available.",
+            _ => return result,
+        };
+        result["connector_update"] = json!({"catalogue":id, "guidance":format!(
+            "If this native chat still has older Gent tools, reconnect in place. {action} Check gent_identity.connector_catalogue and listed fields. Keep the same chat and pending requests. Never replay actions."
+        )});
+    }
+    result
+}
+
 pub struct Store {
     db: Connection,
     direct_certs: direct::CertificateCache,
@@ -1511,7 +1539,7 @@ impl StoreSession<'_> {
                         value["user_inbox"] = context;
                     }
                 }
-                Ok(value)
+                Ok(connector_hint(&who, value))
             }
             AgentOp::UpdateProfile {
                 icon,
@@ -1650,7 +1678,7 @@ impl StoreSession<'_> {
                 request_id,
                 changes,
             } => self.permission_rule_apply(&who, &request_id, changes),
-            AgentOp::RequestIds { count } => self.request_ids(count),
+            AgentOp::RequestIds { count } => Ok(connector_hint(&who, self.request_ids(count)?)),
             AgentOp::WorkStatus { message_id } => self.work_status(&who, &message_id),
             AgentOp::WakeDirectClaim {
                 message_id,

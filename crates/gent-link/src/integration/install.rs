@@ -8,7 +8,7 @@ pub(crate) mod refresh;
 use crate::managed_file as files;
 pub(super) use claude_runtime::{ClaudeRuntime, claude_runtime_pinned, claude_runtime_target};
 
-use super::{Host, claude_wake, render_configuration, vscode};
+use super::{Host, catalogue, claude_wake, render_configuration, vscode};
 use anyhow::{Context, Result, ensure};
 use document::Document;
 use files::{Snapshot, normalize};
@@ -49,6 +49,8 @@ pub struct Args {
 struct Spec {
     home: PathBuf,
     binary: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    catalogue: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     quip_created_settings: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -91,7 +93,8 @@ impl Spec {
                 "installation paths cannot contain control characters"
             );
         }
-        let mut config = render_configuration(&self.home, &self.binary, host)?;
+        let mut config =
+            render_configuration(&self.home, &self.binary, host, self.catalogue.as_deref())?;
         if host == Host::Codex && !self.tmux {
             config["mcp_servers"]["gent"]
                 .as_object_mut()
@@ -130,6 +133,18 @@ pub(super) fn codex_runtime_target(
         );
     }
     Ok((layout.directory, socket))
+}
+
+pub(super) fn catalogue_socket(home: &Path, directory: Option<PathBuf>) -> Result<PathBuf> {
+    let layout = Layout::resolve(Host::Codex, directory)?;
+    let _lock = layout.write_lock()?;
+    let (socket, _) = codex_installation(home, &layout)?;
+    let (_, state) = layout.read()?;
+    ensure!(
+        state.installed.and_then(|s| s.catalogue) == catalogue::expected(Host::Codex),
+        "Gent installation has not refreshed its connector settings"
+    );
+    Ok(socket)
 }
 
 fn codex_installation(
@@ -723,6 +738,7 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
         let mut desired = Spec {
             home: home.clone(),
             binary: std::fs::canonicalize(std::env::current_exe()?)?,
+            catalogue: catalogue::expected(args.host),
             quip_created_settings: false,
             inbox_hooks: args.host != Host::Quip,
             tmux: args.host == Host::Codex,

@@ -5,7 +5,7 @@ window.gentActivity = (api) => {
   const { icon, tool, avatar, badge } = window.gentIcons;
   const { root, call, button, fail, reload } = api;
   const center = () => window.gentCenter;
-  const { format, link } = window.gentMessageFormat(api, byTag);
+  const { format, link, plainText } = window.gentMessageFormat(api, byTag);
   const secrets = window.gentPrivateEntry(api, invalidate, link);
   const bindMessage = window.gentMessageActions(api, {
     scope: () => settings?.inbox || overview?.inbox,
@@ -351,6 +351,48 @@ window.gentActivity = (api) => {
       reading.delete(m.id);
     }
   }
+  // Only a live, focused conversation can consume incoming updates.
+  // Cached navigation previews, search results and the side panel cannot.
+  let livePage, seenTimer;
+  const inRoom = () => (query.chat || query.tag) && !query.search && !query.unread &&
+    !query.pending && !root.hidden && !api.editor() && api.focused();
+  function visiblePosts() {
+    const visible = new Set();
+    if (!inRoom() || !page || page !== livePage || renderedKey !== key() ||
+        !feed.isConnected || settings.inbox !== api.scope() || document.querySelector("dialog[open]")) return visible;
+    const frame = feed.getBoundingClientRect();
+    for (const body of feed.querySelectorAll("article.post .post-text")) {
+      const box = body.getBoundingClientRect();
+      const top = Math.max(frame.top, box.top, 0), bottom = Math.min(frame.bottom, box.bottom, innerHeight);
+      if (bottom <= top || bottom - top < Math.min(box.height * 0.8, 64)) continue;
+      const x = (box.left + box.right) / 2;
+      if (body.contains(document.elementFromPoint(x, (top + bottom) / 2)))
+        visible.add(body.dataset.messageText);
+    }
+    return visible;
+  }
+  function checkVisible() {
+    clearTimeout(seenTimer);
+    if (!inRoom()) return;
+    seenTimer = setTimeout(async () => {
+      const visible = visiblePosts();
+      if (!visible.size) return;
+      const updates = page.messages.filter(m => visible.has(m.id) && !m.user && !m.read &&
+        !m.needs_input && !m.question && !m.secret_entry && !reading.has(m.id));
+      if (!updates.length) return;
+      api.clearAlerts(new Set(updates.map(m => m.id)));
+      try {
+        await Promise.all(updates.map(m => mark(m)));
+        const info = await call("revision");
+        if (info.inbox === api.scope()) await sync(info);
+      } catch (error) { fail(error); }
+    }, 300);
+  }
+  feed.addEventListener("scroll", checkVisible, {passive:true});
+  window.addEventListener("focus", checkVisible);
+  document.addEventListener("visibilitychange", checkVisible);
+  document.addEventListener("close", checkVisible, true);
+  new ResizeObserver(checkVisible).observe(feed);
   function unreadDot(m) {
     const dot = el("i", null, "red-dot");
     dot.hidden = reading.has(m.id);
@@ -457,7 +499,7 @@ window.gentActivity = (api) => {
     if (api.status(m)) heading.append(el("small", api.status(m), m.needs_input ? "attention" : ""));
     if (m.reply_to) {
       const p = byId.get(m.reply_to);
-      const summary = p ? (p.user ? "You" : p.name) + "  " + p.text.slice(0, 100)
+      const summary = p ? (p.user ? "You" : p.name) + "  " + api.excerpt(p, 100)
         : "In reply to " + m.reply_to.slice(0, 8);
       const quote = api.selectable(el("div", summary, "quote"), () => select(m, true));
       quote.dataset.messageText = "quote:" + m.id;
@@ -480,7 +522,7 @@ window.gentActivity = (api) => {
   function postTools(m, counts, row, target = row) {
     if (target === row) row.tabIndex = 0;
     const foot = el("div", null, "post-tools");
-    const replies = counts.get(m.thread) - 1;
+    const replies = m.id === m.thread ? counts.get(m.thread) - 1 : 0;
     const discussion = button(
       replies > 0 ? replies + (replies === 1 ? " reply" : " replies") : "Thread",
       () => select(m, true),
@@ -550,7 +592,7 @@ window.gentActivity = (api) => {
       icon("reply", 15),
       el("span", "Reply only to"),
       el("strong", target),
-      el("span", m.text.slice(0, 80), "reply-excerpt"),
+      el("span", api.excerpt(m, 80), "reply-excerpt"),
       tool("x", "Cancel reply", () => {
         selected = "";
         fromPanel = conversation = thread = null;
@@ -694,7 +736,11 @@ window.gentActivity = (api) => {
     if (opened) secrets.reconcile(opened.messages);
     remember(key(), next);
     if (opened) remember(conversation, opened);
-    if (unchanged) return;
+    if (unchanged) {
+      livePage = page;
+      checkVisible();
+      return;
+    }
     agents = directory.filter((c) => config.chats[c.id]?.chat_tag);
     return render(config, next, opened, false);
   }
@@ -720,6 +766,7 @@ window.gentActivity = (api) => {
     const restore = input === document.activeElement;
     const range = [input.selectionStart, input.selectionEnd];
     page = next;
+    livePage = cached ? null : page;
     thread = opened;
     if (!cached && sourceThread && !sourceThread.next && !sourceThread.messages.length) {
       thread = conversation = fromPanel = null;
@@ -797,6 +844,7 @@ window.gentActivity = (api) => {
     center().drawSide();
     center().paintDock();
     if (getSelection()?.isCollapsed) restoreSelection?.();
+    if (!cached) checkVisible();
   }
   function emptyFeed() {
     const blank = el("div", null, "feed-empty");
@@ -1014,6 +1062,9 @@ window.gentActivity = (api) => {
   }
   return {
     bindTag,
+    inRoom,
+    visiblePosts,
+    plainText,
     clearPrivateEntry: secrets.clear,
     expired,
     invalidate,

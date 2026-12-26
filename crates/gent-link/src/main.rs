@@ -700,6 +700,12 @@ async fn execute(mut cli: Cli) -> Result<()> {
         .clone()
         .or_else(|| std::env::var_os("GENT_HOME").map(PathBuf::from))
         .or_else(|| std::env::var_os("HOME").map(|p| PathBuf::from(p).join(".gent")));
+    if let Some(Command::Secret {
+        command: secret::Command::MirrorPending,
+    }) = cli.command
+    {
+        return secret::entry::compat::mirror(&root.context("cannot find Gent home")?).await;
+    }
     // Enter owns its terminal. No other interactive prompts may precede it.
     if let Some(Command::Secret {
         command: secret::Command::Enter(args),
@@ -1138,6 +1144,9 @@ async fn execute(mut cli: Cli) -> Result<()> {
         Some(Command::Integration {
             command: integration::Command::ClaudeWake { config_dir },
         }) => integration::claude_wake::execute(&home, &config_dir).await?,
+        Some(Command::Integration {
+            command: integration::Command::ReloadCodex { thread, config_dir },
+        }) => integration::catalogue::reload_codex(&home, config_dir, &thread).await?,
         Some(Command::Integration {
             command: integration::Command::Start(args),
         }) => integration::runtime::start(&home, args).await?,

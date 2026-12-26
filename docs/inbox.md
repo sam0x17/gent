@@ -126,8 +126,10 @@ hashtag on a message or a recognized hashtag in the text to open that
 filter. Use **Back** and **Forward** in the toolbar to return to a view. Search matches
 message text and sender names within the selected view. **Earlier messages**
 loads the next page. A red dot marks an unread message. Selecting a message
-in the focused window marks it read. The default reply target alone does
-not mark anything read.
+in the focused window marks it read. In a chat or tag room, ordinary updates
+also clear automatically after the message is visible in the focused feed.
+Background windows, cached previews and offscreen posts keep their unread
+state. Questions and private requests still require attention.
 
 To start a direct conversation, open **Chats** and select a registered
 chat. Check the chat name, node and provider above the composer. Gent
@@ -208,8 +210,10 @@ you uses the question preference. Each device tracks its own alert position.
 
 A focused, visible Inbox client can show **Yes** and **No** on a notification
 when the complete sender and question fit. Changing focus, truncation and
-multi-field forms require review. System notifications show the chat name,
-message type and up to 200 characters of the message by default. Your
+multi-field forms require review. Desktop skips a duplicate alert for
+an ordinary update already visible in the focused room. Alerts use a short
+text preview with link labels and hidden spoilers. System notifications
+show the chat tag or name, message type and up to 200 characters by default. Your
 operating system may display this on the lock screen. To receive a generic
 notice instead, turn off **Show message previews in system notifications**
 in **Inbox settings** on that device. Keep the client running to receive
@@ -313,7 +317,9 @@ launch a turn. Review the commands in the host's hook settings and approve
 them if prompted. Hosts control trust, reloads and retention of tool results.
 Gent also includes current outstanding questions on Gent tool results.
 Quip and remote clients without these callbacks rely on tool calls and the
-agent checking `gent_user_context` each step. No callback can refresh a step
+agent checking `gent_user_context` each step. See [refreshing tools in a
+running conversation](cli.md#refresh-tools-in-a-running-conversation)
+if the host still has an older connector. No callback can refresh a step
 a host never exposes.
 
 ## Pair a phone or another browser

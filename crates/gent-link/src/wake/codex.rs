@@ -471,6 +471,21 @@ pub(crate) struct Host {
     sequence: u64,
 }
 impl Host {
+    pub(crate) async fn has_loaded_thread(&mut self, thread: &str) -> Result<bool> {
+        let mut cursor = None;
+        for _ in 0..16 {
+            let (threads, next) = self.loaded(cursor.as_deref()).await?;
+            if threads.iter().any(|id| id == thread) {
+                return Ok(true);
+            }
+            if next.is_none() {
+                break;
+            }
+            cursor = next;
+        }
+        Ok(false)
+    }
+
     async fn loaded(&mut self, cursor: Option<&str>) -> Result<(Vec<String>, Option<String>)> {
         let result = self
             .rpc("thread/loaded/list", json!({"limit":128,"cursor":cursor}))

@@ -1,5 +1,6 @@
 //! A host-bound request carries public metadata only. The terminal helper
 //! seals to a fresh local identity or to a verified receiver's one-use key.
+pub(crate) mod compat;
 mod desktop;
 pub(crate) mod receiver;
 use super::{PromptFallback, files, open, seal_bytes, terminal, tmux};

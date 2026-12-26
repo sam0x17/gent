@@ -48,7 +48,8 @@ fn destination(home: &Path, r: &Record, new: bool) -> Result<Ready> {
         for item in fs::read_dir(&keys)? {
             let item = item?;
             if let Some(id) = item.file_name().to_str()
-                && issued(id).is_ok_and(|t| t + LIFETIME <= time)
+                && issued(id.strip_suffix(".watch").unwrap_or(id))
+                    .is_ok_and(|t| t + LIFETIME <= time)
             {
                 let _ = fs::remove_file(item.path());
             }
@@ -104,15 +105,7 @@ pub(super) async fn watch(
     if WATCHING.lock().expect("watch lock").contains(&path) {
         return Ok(());
     }
-    let ready = destination(home, r, new)?;
-    crate::owner(
-        home,
-        operation(EntryAction::Publish {
-            ready: ready.clone(),
-            prompt,
-        }),
-    )
-    .await?;
+    let ready = publish(home, r, new, prompt).await?;
     // Only a confirmed publication may satisfy a concurrent status poll.
     // Publish itself is idempotent, but we need just one collector.
     if !WATCHING.lock().expect("watch lock").insert(path.clone()) {
@@ -127,19 +120,53 @@ pub(super) async fn watch(
     Ok(())
 }
 
-async fn collect(home: &Path, dir: &Path, ready: Ready) -> Result<()> {
+pub(super) async fn publish(
+    home: &Path,
+    r: &Record,
+    new: bool,
+    prompt: Option<EntryPrompt>,
+) -> Result<Ready> {
+    let ready = destination(home, r, new)?;
+    crate::owner(
+        home,
+        operation(EntryAction::Publish {
+            ready: ready.clone(),
+            prompt,
+        }),
+    )
+    .await?;
+    Ok(ready)
+}
+
+pub(super) async fn collect(home: &Path, dir: &Path, ready: Ready) -> Result<()> {
     let path = home.join("secret-entry-keys").join(&ready.request_id);
+    // A reconnect, a second MCP process or the compatibility helper can
+    // observe the same publication. Only one polls for the sealed answer.
+    let keys = home.join("secret-entry-keys");
+    config::private_dir(&keys)?;
+    let _guard = managed_file::lock_for(
+        &keys.join(format!("{}.watch", ready.request_id)),
+        Duration::ZERO,
+    )?;
+    let mut entering = false;
     loop {
         let r = Record::load(dir, &ready.request_id)?;
         let time = now()?;
         if !available(&r, time) {
             // A terminal can finish while Publish is still in flight.
             // Reconcile its final receipt or an abandoned prompt's expiry.
-            if r.current(time) != State::Entering {
-                let mut final_record = r;
-                final_record.state = final_record.current(time);
-                update(home, &final_record).await;
+            if r.current(time) == State::Entering {
+                // Older terminal helpers do not publish their own receipts.
+                if !entering {
+                    update(home, &r).await;
+                    entering = true;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
             }
+            let mut final_record = r;
+            final_record.state = final_record.current(time);
+            update(home, &final_record).await;
             return Ok(());
         }
         if let Ok(Value::String(armor)) = crate::owner(

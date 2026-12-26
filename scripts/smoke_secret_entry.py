@@ -355,6 +355,48 @@ def exercise(base, home):
         assert not client.call("gent_inbox")[0]
         path.unlink()
         assert client.call(TOOL, args)[0] == done and not path.exists()
+        # Simulate the original v1 connector's private record without a
+        # Desktop publisher or a subsequent MCP poll. A changed registration
+        # and a request bound to richer instructions must never be adopted.
+        folder = home / "secret-requests"
+        original = json.loads((folder / args["request_id"]).read_text())
+
+        def legacy(inline=False, **changes):
+            rid = client.request_id()
+            seconds = (uuid.UUID(rid).int >> 80) // 1000
+            record = dict(original, request_id=rid, expires_at=seconds + 300,
+                          state="pending", message_id=None, **changes)
+            if inline:
+                (folder / (rid + ".prompt")).write_bytes(bytes(32))
+            stage = folder / "fixture"
+            stage.write_text(json.dumps(record))
+            stage.chmod(0o600)
+            stage.rename(folder / rid)
+            return rid
+
+        stale = legacy(registration_generation=info["registration_generation"] + 1)
+        rich = legacy(inline=True)
+        rid = legacy()
+        deadline = time.monotonic() + 8
+        while True:
+            messages = json.loads(subprocess.check_output([*base, "--json", "inbox", "list"]))["messages"]
+            ids = [m["secret_entry"]["request_id"] for m in messages if m.get("secret_entry")]
+            assert stale not in ids and rich not in ids
+            if rid in ids:
+                break
+            assert time.monotonic() < deadline, "legacy publication missing"
+            time.sleep(0.1)
+        request = dict(args, request_id=rid)
+        legacy_card = inbox_card(request, "pending")
+        assert client.call(TOOL, request)[0]["created"] is False
+        with terminal(enter + [rid]) as (fd, read, _):
+            read(b"Paste or type")
+            os.write(fd, b"\x03")
+            read()
+        assert inbox_card(request, "cancelled") == legacy_card
+        assert not (home / "secret-entry-keys" / rid).exists()
+        for item in (stale, rich, rich + ".prompt"):
+            (folder / item).unlink()
         # A closed terminal cannot transfer or reclaim the same request.
         abandoned = dict(args, request_id=client.request_id())
         client.call(TOOL, abandoned)

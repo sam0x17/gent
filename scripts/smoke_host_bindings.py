@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise host binding transitions over real MCP/RPC without model calls."""
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -105,6 +106,13 @@ def main():
             codex = connect('codex')
             a, b = {'threadId': str(uuid.uuid4()), 'sessionId': 'same-root'}, {'threadId': 'thread-b', 'sessionId': 'same-root'}
             registered = codex.call('gent_register', {'name': 'a', 'provider': 'codex'}, meta=a)[0]
+            meta = codex.rpc("tools/list", {})["result"]["_meta"]
+            catalogue = meta["gent.link/catalogue"]
+            assert len(catalogue) == 24 and registered["connector_catalogue"] == catalogue
+            assert "connector_update" not in registered
+            assert "connector_update" not in codex.call("gent_request_ids", meta=a)[0]
+            assert cli("integration", "reload-codex", str(uuid.uuid4()), "--config-dir",
+                       str(Path(folder) / "codex")).returncode != 0
             assert registered['codex_wake']['state'] == 'socket_unavailable'
             assert registered['codex_wake']['thread_id'] == a['threadId']
             assert codex.call('gent_identity', meta=a)[0]['codex_wake'] == registered['codex_wake']
@@ -170,6 +178,23 @@ def main():
                 ("claude-code", "chat-old", "chat-new", lambda op, args: call("chat-old", op, args))
             ]:
                 assert not context(host, identity, "UserPromptSubmit")
+                # Simulate an attached pre-catalogue stdio process. A host
+                # hook may only advise the corresponding registered chat.
+                key = hashlib.sha256(json.dumps(["gent-host-binding-v1", identity, None],
+                                                 separators=(",", ":")).encode()).hexdigest()
+                marker, = (home / "host-bindings").glob("*/" + key + ".key.tools")
+                assert marker.read_text() == catalogue
+                marker.unlink()
+                notice = context(host, identity, "UserPromptSubmit")
+                assert catalogue in notice and "gent_identity" in notice
+                if host == "codex":
+                    assert "gent integration reload-codex " + identity in notice
+                else:
+                    assert "/mcp" in notice
+                assert not context(host, identity, "PostToolUse")
+                assert not context(host, other, "UserPromptSubmit")
+                marker.write_text(catalogue)
+                marker.chmod(0o600)
                 questions = [invoke("gent_user_post", dict(question=True, text=title,
                     request_id=invoke("gent_request_ids", {})["request_ids"][0]))["message_id"] for title in ["Window?", "Reviewer?"]]
                 for event in ["UserPromptSubmit", "PostToolUse"]:

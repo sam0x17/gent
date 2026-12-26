@@ -66,6 +66,8 @@ use zeroize::Zeroizing;
 pub enum Command {
     /// Complete one pending private request in this foreground terminal.
     Enter(entry::Args),
+    #[command(hide = true)]
+    MirrorPending,
     /// Create a fresh private identity file and show its public recipient and handoff URL.
     Keygen {
         #[arg(long)]
@@ -93,7 +95,9 @@ pub enum Command {
 
 pub fn execute(command: Command) -> Result<Value> {
     match command {
-        Command::Enter(_) => anyhow::bail!("secret entry requires a live Gent node"),
+        Command::Enter(_) | Command::MirrorPending => {
+            anyhow::bail!("secret entry requires a live Gent node")
+        }
         Command::Keygen { identity } => {
             let key = x25519::Identity::generate();
             let recipient = key.to_public().to_string();

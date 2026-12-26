@@ -1,5 +1,6 @@
 //! Host metadata selects credentials outside model-controlled tool arguments.
 //! The local host and OS user are trusted; this is not remote authentication.
+pub(crate) mod catalogue;
 mod claude_binding;
 pub(crate) mod claude_wake;
 pub(crate) mod codex_files;
@@ -63,6 +64,12 @@ impl Host {
 pub enum Command {
     /// Refresh installed Gent fragments, preserving paths and host settings.
     Refresh,
+    /// Ask a live Codex server to reload changed MCP settings and verify Gent for this bound thread.
+    ReloadCodex {
+        thread: String,
+        #[arg(long)]
+        config_dir: Option<PathBuf>,
+    },
     /// Inspect user-scope installation without changing settings.
     Status {
         host: Option<Host>,
@@ -139,6 +146,7 @@ pub fn execute(home: &Path, command: Command) -> Result<Value> {
         | Command::CodexWrapper(_)
         | Command::InboxContext { .. }
         | Command::ClaudeWakeGuard { .. }
+        | Command::ReloadCodex { .. }
         | Command::Start(_)
         | Command::Recovery { .. }
         | Command::Status { live: true, .. } => {
@@ -229,7 +237,7 @@ fn configuration(home: &Path, host: Host, wake_socket: Option<&Path>) -> Result<
     config::load(&home)?;
     let binary = fs::canonicalize(std::env::current_exe()?)?;
     configure_wake(
-        render_configuration(&home, &binary, host)?,
+        render_configuration(&home, &binary, host, catalogue::expected(host).as_deref())?,
         host,
         wake_socket,
     )
@@ -254,29 +262,45 @@ fn configure_wake(mut fragments: Value, host: Host, socket: Option<&Path>) -> Re
     Ok(fragments)
 }
 
-fn render_configuration(home: &Path, binary: &Path, host: Host) -> Result<Value> {
+fn render_configuration(
+    home: &Path,
+    binary: &Path,
+    host: Host,
+    catalogue: Option<&str>,
+) -> Result<Value> {
     let binary = binary
         .to_str()
         .context("Gent executable path must be UTF-8")?;
     let home = home.to_str().context("Gent state path must be UTF-8")?;
     let args = ["--home", home, "mcp", "serve", "--host", host.name()];
-    match host {
-        Host::Codex => Ok(
-            json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args,"env_vars":["TMUX","SCREENDIR"]}}}),
-        ),
-        Host::Quip => Ok(json!({"host":host,"mcp":{"servers":{"gent":{
+    let mut config = match host {
+        Host::Codex => {
+            json!({"host":host,"mcp_servers":{"gent":{"command":binary,"args":args,"env_vars":["TMUX","SCREENDIR"]}}})
+        }
+        Host::Quip => json!({"host":host,"mcp":{"servers":{"gent":{
             "transport":"stdio","connection_scope":"chat","executable":binary,"cwd":home,"args":args,
             "inherit_environment":["HOME","QUIP_SESSION_ID","QUIP_HOME","QUIP_CONFIG_HOME","QUIP_MCP_SCOPE"]
-        }}}})),
+        }}}}),
         Host::ClaudeCode => {
             let command = [binary, "--home", home, "integration", "hook", "claude-code"]
                 .map(shell_arg)
                 .join(" ");
-            Ok(
-                json!({"host":host,"mcpServers":{"gent":{"type":"stdio","command":binary,"args":args}},"settings":{"hooks":{"PreToolUse":[{"matcher":"^mcp__gent__gent_","hooks":[{"type":"command","command":command,"timeout":10}]}]}}}),
-            )
+            json!({"host":host,"mcpServers":{"gent":{"type":"stdio","command":binary,"args":args}},"settings":{"hooks":{"PreToolUse":[{"matcher":"^mcp__gent__gent_","hooks":[{"type":"command","command":command,"timeout":10}]}]}}})
         }
+    };
+    if let Some(id) = catalogue {
+        ensure!(
+            id.len() == 24 && id.bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid native catalogue"
+        );
+        let key = match host {
+            Host::Codex => "mcp_servers",
+            Host::ClaudeCode => "mcpServers",
+            Host::Quip => anyhow::bail!("unexpected Quip catalogue"),
+        };
+        config[key]["gent"]["env"] = json!({"GENT_MCP_CATALOGUE":id});
     }
+    Ok(config)
 }
 fn shell_arg(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
@@ -471,6 +495,9 @@ impl Bindings {
                     &chat.session,
                     &binding.credential,
                 )?;
+            }
+            if self.host != Host::Quip {
+                let _ = catalogue::observed(&self.folder.join(format!("{key}.key")));
             }
             self.active.insert(key.clone(), binding);
         }

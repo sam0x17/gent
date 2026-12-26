@@ -130,6 +130,7 @@ pub async fn run_daemon(
     lock: gent_daemon::DaemonLock,
     shutdown: impl std::future::Future<Output = ()>,
 ) -> Result<()> {
+    gent_daemon::store::native_catalogue(crate::mcp::native_catalogue());
     let home = lock.home().to_owned();
     let shutdown = gent_daemon::shutdown::with_signals(shutdown)?;
     tokio::pin!(shutdown);
@@ -163,6 +164,7 @@ pub async fn run_daemon(
                 _ = crate::integration::recovery::maintain(&home) => "host recovery",
                 _ = crate::integration::scheduled_spawn::maintain(&home) => "scheduled native chats",
                 _ = crate::integration::quip::maintain(&home) => "Quip delivery",
+                _ = crate::secret::entry::compat::maintain(&home) => "private request compatibility",
                 _ = crate::integration::pending::maintain(&home) => "pending wake delivery",
                 _ = crate::integration::discovery::maintain(&home) => "chat discovery",
                 _ = crate::wake::codex::maintain_babysitter(&home) => "Codex Babysitter",

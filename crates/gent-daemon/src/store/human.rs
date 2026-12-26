@@ -498,7 +498,7 @@ impl StoreSession<'_> {
         self.authorize_registration_admin(self.identity.node.id())?;
         let fingerprint = hash(&serde_json::to_string(&op)?);
         match op {
-            AgentOp::UserContext => self.user_context(&who.id),
+            AgentOp::UserContext => Ok(connector_hint(who, self.user_context(&who.id)?)),
             AgentOp::UserTagCreate {
                 name,
                 description,

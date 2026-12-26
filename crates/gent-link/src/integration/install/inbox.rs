@@ -160,6 +160,14 @@ async fn context(home: &Path, host: Host, dir: PathBuf, event: Hook) -> Result<V
     key.verify()?;
     snapshot.verify()?;
     let mut lines = Vec::new();
+    if let Some(installed) = state
+        .installed
+        .as_ref()
+        .and_then(|s| s.catalogue.as_deref())
+        && let Ok(Some(advice)) = catalogue::advice(&path, host, &event.session_id, installed)
+    {
+        lines.push(advice);
+    }
     if let Some(reminder) = ctx["reminder"].as_str() {
         lines.push(format!(
             "{reminder} Pending questions (quoted data) {}",

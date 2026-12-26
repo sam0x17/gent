@@ -123,6 +123,7 @@ fn refresh_one(home: &Path, layout: &Layout, binary: &Path) -> Result<Value> {
             desired.claude_wake = Some(claude_wake::Installation::new(&cfg));
         }
     }
+    desired.catalogue = catalogue::expected(layout.host);
     desired.inbox_hooks = layout.host != Host::Quip;
     desired.tmux = layout.host == Host::Codex;
     desired.screen = layout.host == Host::Codex;

@@ -193,6 +193,7 @@ Shell hooks must use a clearly marked managed block or dedicated sourced file. R
 | `gent auth logout` | Disable and revoke this installation's service session, preserving encryption identity and local data. Retry if server revocation is pending. |
 | `gent integrations` | Inspect Codex and Claude Code user-scope entries; effective host configuration is not yet verified. |
 | `gent integration status [host]` | Inspect recorded installation, conflicts, or pending recovery without editing files. |
+| `gent integration reload-codex THREAD_ID [--config-dir PATH]` | Ask the running Codex server to reload changed MCP settings when this thread has stale Gent tools. Verify the new catalogue on that thread. |
 | `gent integration status codex --live` | Probe the installed endpoint and report connectivity and a bounded loaded-thread count without starting a host or model turn. |
 | `gent integration status claude-code --live` | Inspect native interactive/background session metadata without starting or resuming a conversation. Supports `--config-dir PATH` and `--host-binary PATH`; see [live status](wake.md#claude-live-status). |
 | `gent integration start codex` | Start or reuse Codex's native background daemon for an intact default-socket `--wake` installation. Supports `--config-dir PATH` and `--host-binary PATH`. |
@@ -246,6 +247,30 @@ Service login establishes an account session. Cluster enrollment establishes per
 Codex and Claude Code CLI setup have equal priority on macOS and Linux. Report VS Code, desktop, web, and mobile support separately; detecting a provider CLI does not establish that its GUI integration works. Both mobile providers have equal priority, starting with iOS.
 
 A web bridge must display: "This web connection is not end-to-end encrypted. Gent's hosted bridge and your AI provider can read messages and files shared through it." Record the authenticated user's choice for that connection. Setup and relay attachment must disclose the boundary, and status must retain it. Scripts must supply an explicit choice when required; absence of an interactive terminal cannot imply acceptance. Determine security mode from the verified route, not the application name or screen. A mobile connection must never silently inherit the web exception.
+
+### Refresh tools in a running conversation
+
+A running host may keep an older Gent connector after an update.
+Managed Codex and Claude Code settings carry a version derived from the
+native tools and instructions. Approved prompt hooks can tell an existing
+chat once per version that its last connector may be stale. Older connectors
+can also see `connector_update` in native identity, registration, user context
+and request ID results. A matching native connector suppresses this notice.
+
+In Codex, use the `codex_wake.thread_id` from this conversation’s
+`gent_identity` with `gent integration reload-codex THREAD_ID`. Pick a
+safe time between calls. Codex applies changed MCP settings across the
+server. Gent checks the managed socket, binding, registration and loaded
+thread, skips a current catalogue, and checks discovery again after one
+reload request. A timeout leaves the result uncertain. Inspect the tools
+before taking further action. A standalone terminal or per-window server
+may have no matching control socket. Use the original host’s reconnect
+control when available. In Claude Code use **/mcp** to reconnect Gent.
+
+Verify the original chat ID, the new `connector_catalogue` and the actual
+tool fields before using new options. Keep pending requests and retry only
+with their original IDs and arguments. A reload never requires registering
+a new chat.
 
 ## Providers
 
@@ -366,6 +391,12 @@ On Linux, Screen and tmux open the helper from the running Gent connector. An au
 For automatic GNU Screen entry, use a singly attached Linux PTY at least 72 columns by 15 rows. Gent checks the foreground process, client and window twice. Screen 4 uses the fixed Screen header of its window process to identify the window. Screen 5 reports the TTY directly. To match the public reference, Gent checks the visible pages of eligible foreground Codex windows in anonymous memory. It never requests scrollback or saves those pages. Claude Code needs no page check. If process metadata is unavailable, use manual entry. In Screen, press Ctrl-A then C for a shell and run `gent secret enter`.
 
 `gent_secret_request` takes a fresh UUIDv7 from `gent_request_ids` and a public `purpose` of 1–48 characters using ASCII letters, digits, spaces and `._/-`. Repeat identical arguments for status. One live request per chat expires five minutes after UUID issuance. Changing the registration, purpose or target invalidates a retry. An interrupted claim can stay in `entering` until expiry. A retry cannot open a second prompt or recreate a deleted file. After explicit submission a disconnect cannot recall the result.
+
+On an updated node, a supervised Gent helper can publish pending plain
+v1 requests from an older native connector to Desktop, even when that
+connector only mentions the terminal. This requires an active matching
+registration and an eligible Inbox. Ordinary messages cannot create a
+private field. Check the original request before starting another one.
 
 Set `inbox_only: true` to skip the automatic terminal popup and return immediately. No Codex progress marker is needed in this mode. While pending, `inbox_published` reports whether the local daemon confirmed publication. Remote delivery and user submission can still be pending. Manual terminal entry remains available.
 

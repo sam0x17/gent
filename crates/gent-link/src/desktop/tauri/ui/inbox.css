@@ -173,7 +173,7 @@ body[data-mobile] .toolbar {
   z-index: 50;
   background: var(--surface);
   max-width: min(380px, calc(100% - 36px));
-  max-height: 85dvh;
+  max-height: min(260px, calc(100dvh - 36px));
   overflow: auto;
   box-shadow: 0 4px 28px #0002;
   padding: 16px;
@@ -181,9 +181,20 @@ body[data-mobile] .toolbar {
   border: 1px solid var(--border);
   overflow-wrap: anywhere;
 }
+.ib-alert strong {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .ib-alert p {
-  margin: 8px 0;
-  white-space: pre-wrap;
+  margin: 8px 0 12px;
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  max-height: 4.2em;
+  overflow: hidden;
 }
 .ib-alert button {
   min-height: 42px;

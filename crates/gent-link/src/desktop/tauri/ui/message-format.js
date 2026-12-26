@@ -217,5 +217,29 @@ window.gentMessageFormat = (api, byTag) => {
     }
     return result;
   }
-  return { format, link };
+  // Use only text tokens for compact previews. In particular, never
+  // expand a link destination or reveal the body of a spoiler.
+  function plainText(text) {
+    const parts = [];
+    let automatic = false;
+    for (const block of parser.parse(text, {})) {
+      if (block.type === "fence" || block.type === "code_block") parts.push("Code block ");
+      if (block.type !== "inline") continue;
+      for (const token of block.children) {
+        if (token.type === "link_close") automatic = false;
+        else if (token.type === "link_open") {
+          automatic = token.info === "auto" || token.info === "linkify";
+          if (automatic) parts.push("Link");
+        } else if (!automatic) {
+          if (token.type === "text" || token.type === "code_inline") parts.push(token.content);
+          else if (token.type === "image") parts.push("Image");
+          else if (token.type === "spoiler") parts.push("[spoiler]");
+          else if (token.type.endsWith("break")) parts.push(" ");
+        }
+      }
+      parts.push(" ");
+    }
+    return parts.join("").trim();
+  }
+  return { format, link, plainText };
 };

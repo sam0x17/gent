@@ -37,6 +37,12 @@ New clusters permit discovery, sending and receiving between all registered chat
 
 Use `gent_permission_check` with a visible peer's ID to explain current enumeration, unsolicited send/receive and reply-policy gates. Identity comes from this connection. The result includes no private rules and does not grant reply rights or prove delivery; replies still require an accepted unexpired exchange with capacity remaining. Hidden and unknown peers return the same unavailable result. The owner can use `gent permission explain ACTOR_UUID PEER_UUID` locally for matching rules.
 
+## Connector updates
+
+An open native chat can retain an older tool list across upgrades. If `connector_update` appears, use the host’s in-place refresh when safe between calls. On a managed Codex server, use `gent integration reload-codex THREAD_ID` once with this chat’s `gent_identity.codex_wake.thread_id`. It applies changed MCP settings server-wide. For Claude Code use the host’s Gent reconnect control when available.
+
+Verify the original chat ID, `connector_catalogue` and listed fields afterward. Preserve pending request IDs and arguments. Never repeat an action to verify a reload. If `gent_secret_request` lacks `inbox_only`, an updated node can still mirror an authorized plain request to Desktop. Check for the private field before suggesting manual entry.
+
 ## Gent Inbox
 
 For Gent Inbox, check `gent_user_context` at each step in a registered chat. Follow the user's routing prompt. Use `gent_user_post` for substantive updates and questions with a new ID from `gent_request_ids`. Set `question=true` for decisions and `reply_to` to continue a human thread. Use `gent_user_resolve` for the exact question answered directly in this chat. Never wait for an inbox answer.

@@ -22,6 +22,7 @@ pub(super) fn fixture(host: Host) -> (tempfile::TempDir, Layout, Spec) {
     let spec = Spec {
         home: root.join("gent ' $HOME"),
         binary: root.join("gent"),
+        catalogue: None,
         quip_created_settings: false,
         inbox_hooks: false,
         tmux: false,

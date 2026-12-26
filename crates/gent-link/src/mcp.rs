@@ -38,8 +38,8 @@ impl GentMcp {
         }
     }
 
-    fn available_tools(&self) -> Vec<Tool> {
-        let mut tools = tools(!matches!(self.credentials, Credentials::Remote(_)));
+    fn shared_tools(native: bool) -> Vec<Tool> {
+        let mut tools = tools(native);
         let mut legacy = tools
             .iter()
             .find(|t| t.name == "gent_chats")
@@ -67,6 +67,19 @@ impl GentMcp {
         relay_non_blocking.name = "gent_relay_send_non_blocking".into();
         relay_non_blocking.description = Some("Submit a relay request and return its turn_id immediately. The recipient is told that this message expects a reply through Gent. Retrieve the answer later using the same turn_id.".into());
         tools.push(relay_non_blocking);
+        tools
+    }
+
+    fn add_host_tools(tools: &mut Vec<Tool>, host_files: bool) {
+        tools.push(crate::secret::entry::tool());
+        tools.extend(crate::secret::entry::receiver::tools());
+        if host_files {
+            tools.extend(crate::integration::codex_files::tools());
+        }
+    }
+
+    fn available_tools(&self) -> Vec<Tool> {
+        let mut tools = Self::shared_tools(!matches!(self.credentials, Credentials::Remote(_)));
         if matches!(self.credentials, Credentials::Remote(_)) {
             tools.retain(|t| {
                 !matches!(
@@ -90,17 +103,12 @@ impl GentMcp {
         {
             tools.push(crate::gateway::downloads::tool());
         }
-        if matches!(self.credentials, Credentials::Host(_)) {
-            tools.push(crate::secret::entry::tool());
-            tools.extend(crate::secret::entry::receiver::tools());
-        }
-        if let Credentials::Host(bindings) = &self.credentials
-            && bindings
+        if let Credentials::Host(bindings) = &self.credentials {
+            let host_files = bindings
                 .lock()
                 .expect("host bindings lock poisoned")
-                .has_host_files()
-        {
-            tools.extend(crate::integration::codex_files::tools());
+                .has_host_files();
+            Self::add_host_tools(&mut tools, host_files);
         }
         if matches!(self.credentials, Credentials::Remote(_)) {
             remote::add_tools(&mut tools);
@@ -608,6 +616,21 @@ fn tools(native_stdio: bool) -> Vec<Tool> {
     declarations.into_iter().map(|(name,description,properties,required)|Tool::new_with_raw(name,Some(description.into()),Arc::new(json!({"type":"object","additionalProperties":false,"properties":properties,"required":required}).as_object().unwrap().clone()))).collect()
 }
 
+// Fingerprint the native interface, independent of packaging, build dates,
+// registrations and runtime permissions. Keep optional native tools in the
+// fingerprint even when a particular client has no attachment socket.
+pub(crate) fn native_catalogue() -> &'static str {
+    use sha2::{Digest, Sha256};
+    static ID: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut native = GentMcp::shared_tools(true);
+        GentMcp::add_host_tools(&mut native, true);
+        let bytes =
+            serde_json::to_vec(&(native, instructions(None))).expect("native tool definitions");
+        format!("{:x}", Sha256::digest(bytes))[..24].to_owned()
+    });
+    &ID
+}
+
 // Some hosts retain only the first 4096 instruction characters. Keep route
 // disclosure and core workflows ahead of optional detailed guidance.
 fn instructions(route: Option<crate::gateway::access::AccessRoute>) -> String {
@@ -672,7 +695,11 @@ impl ServerHandler for GentMcp {
             remote::describe(&mut tools, remote::permit(&context)?.conversation_handles);
         }
         // Construction via serde tolerates SDK non-exhaustive response structs.
-        Ok(serde_json::from_value(json!({"tools":tools})).expect("valid tools result"))
+        let mut result = json!({"tools":tools});
+        if matches!(self.credentials, Credentials::Host(_)) {
+            result["_meta"] = json!({"gent.link/catalogue":native_catalogue()});
+        }
+        Ok(serde_json::from_value(result).expect("valid tools result"))
     }
     fn get_tool(&self, name: &str) -> Option<Tool> {
         self.available_tools()
@@ -1059,6 +1086,13 @@ impl ServerHandler for GentMcp {
         };
         Ok(match result {
             Ok(mut value) => {
+                if let Some(object) = value.as_object_mut()
+                    && let Some(hint) = object.get("connector_update")
+                    && (!matches!(self.credentials, Credentials::Host(_))
+                        || hint["catalogue"] == native_catalogue())
+                {
+                    object.remove("connector_update");
+                }
                 crate::chats::expose(&mut value);
                 if let Some((thread, socket)) = codex_wake {
                     value["codex_wake"] =
@@ -1082,6 +1116,9 @@ impl ServerHandler for GentMcp {
                             "file_access":"local Gent handoff folders and native file tools"
                         }),
                     };
+                    if matches!(self.credentials, Credentials::Host(_)) {
+                        object.insert("connector_catalogue".into(), json!(native_catalogue()));
+                    }
                     object.insert("access_route".into(), route);
                 }
                 // Image data belongs in the image block, not a second large copy

@@ -692,7 +692,7 @@ window.gentInbox = (() => {
     card.append(line(el("strong", m.user ? "You" : m.name), when(m)));
     if (m.reply_to) {
       const p = messages.find((a) => a.id === m.reply_to);
-      card.append(muted("In reply to " + (p ? p.text.slice(0, 90) : m.reply_to.slice(0, 8))));
+      card.append(muted("In reply to " + (p ? excerpt(p, 90) : m.reply_to.slice(0, 8))));
     }
     const body = el("p", null, "ib-message");
     body.append(tags.text(m.text, filterTag));
@@ -797,10 +797,10 @@ window.gentInbox = (() => {
         unread = items.some((i) => !i.read);
       const row = button("", () => open(m));
       row.setAttribute("aria-current", String(thread === m.thread));
-      row.setAttribute("aria-label", m.name + " · " + m.text.slice(0, 180) + (needs ? " · Needs input" : ""));
+      row.setAttribute("aria-label", m.name + " · " + excerpt(m, 180) + (needs ? " · Needs input" : ""));
       row.append(
         line(el("strong", m.name, unread ? "ib-unread" : ""), when(m)),
-        el("span", (m.user ? "You · " : "") + m.text, "ib-snippet"),
+        el("span", (m.user ? "You · " : "") + excerpt(m, 180), "ib-snippet"),
         ...(needs ? [el("span", "Needs input", "ib-state")] : []),
       );
       const tile = el("div", null, "ib-thread-tile");
@@ -1003,12 +1003,26 @@ window.gentInbox = (() => {
     const chars = Array.from(text);
     return chars.length <= limit ? text : chars.slice(0, limit - 1).join("").trimEnd() + "…";
   }
+  function previewText(text, limit) {
+    try {
+      // The paired web client has no Markdown runtime. Also collapse
+      // literal URLs in code or malformed Markdown on both surfaces.
+      const plain = desktop ? desktop.plainText(text) : text
+        .replace(/\|\|[\s\S]*?\|\|/g, "[spoiler]")
+        .replace(/!?\[([^\]\n]*)\]\(<?https?:\/\/\S+\)/gi, "$1");
+      return previewLine(plain.replace(/(?:https?:\/\/|www\.)\S+/gi, "Link"), limit);
+    } catch {
+      return "Open Gent to review the message.";
+    }
+  }
+  const excerpt = (m, limit) => m.secret_entry ? "Gent Secrets" : previewText(m.text, limit);
+  const senderName = m => previewLine(m.chat_tag ? "#" + m.chat_tag : m.name, 56) || "Gent Inbox";
   function notification(m) {
     if (m.secret_entry) return { title: "Gent Secrets", body: "Open Gent Desktop to review a private request." };
-    const sender = previewLine(m.name, 56) || "Gent Inbox";
+    const sender = senderName(m);
     const kind = m.needs_input ? "Needs input" : m.reply_to ? "Reply" : "Update";
-    const text = previewLine(m.text, 200);
-    const question = m.needs_input && m.fields.length === 1 && previewLine(m.fields[0].label, 200);
+    const text = excerpt(m, 200);
+    const question = m.needs_input && m.fields.length === 1 && previewText(m.fields[0].label, 200);
     const body = question && question !== text ? previewLine(text + " · " + question, 200) : text;
     return { title: sender + " · " + kind, body: body || "Open Gent to review the message." };
   }
@@ -1034,19 +1048,23 @@ window.gentInbox = (() => {
     card.dataset.messageId = m.id;
     card.dataset.thread = m.thread;
     card.setAttribute("role", "status");
-    const sender = el("strong", m.name),
-      question = el("p", m.text),
+    const notice = notification(m);
+    const label = m.chat_tag && m.needs_input ? "#" + m.chat_tag + " · " + m.name : m.name;
+    const sender = el("strong", m.secret_entry ? notice.title : m.needs_input ? previewLine(label, 64) : senderName(m)),
+      question = el("p", notice.body),
       buttons = group();
     card.append(sender, question);
     const f = m.fields[0];
-    if (m.needs_input && m.fields.length === 1 && f.kind === "yes_no" && f.label !== m.text)
-      card.append(el("p", f.label));
+    const complete = !m.secret_entry && m.needs_input && m.fields.length === 1 && f.kind === "yes_no" &&
+      sender.textContent === label && notice.body === (f.label === m.text ? m.text : m.text + " · " + f.label);
     card.append(buttons);
     document.body.append(card);
     const visible = () => {
       const r = card.getBoundingClientRect();
       return (
         card.isConnected &&
+        complete &&
+        [sender, question].every(node => node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth) &&
         focused() &&
         r.top >= 0 &&
         r.bottom <= innerHeight &&
@@ -1061,7 +1079,7 @@ window.gentInbox = (() => {
       selectTab?.();
       await open(m);
     };
-    if (m.needs_input && m.fields.length === 1 && f.kind === "yes_no" && visible()) {
+    if (visible()) {
       quick(m, buttons, async (v) => {
         if (!visible()) return review();
         const check = () => call("list", { thread: m.thread });
@@ -1148,14 +1166,21 @@ window.gentInbox = (() => {
         memoryCursor.set(key, revision);
       }
     }
-    for (const m of fresh.reverse()) if (m.seq > cursor) await alertItem(m);
+    const visible = fresh.length && desktop ? desktop.visiblePosts() : null;
+    for (const m of fresh.reverse()) {
+      if (m.seq <= cursor || (visible?.has(m.id) && !m.needs_input && !m.question && !m.secret_entry)) continue;
+      await alertItem(m);
+    }
   }
   let deletionCursor;
-  function forgetMessages(ids) {
-    for (const id of ids) drafts.delete(id);
+  function clearAlerts(ids) {
     for (let i = queue.length - 1; i >= 0; i--)
       if (ids.has(queue[i].id)) queue.splice(i, 1);
     if (ids.has(banner?.dataset.messageId)) dismiss();
+  }
+  function forgetMessages(ids) {
+    clearAlerts(ids);
+    for (const id of ids) drafts.delete(id);
     if (ids.has(active)) active = null;
     desktop?.forgetMessages(ids);
   }
@@ -1180,6 +1205,12 @@ window.gentInbox = (() => {
       await checkDeletions(info);
       const expired = desktop?.expired();
       if (desktop && desktopVisible) void desktop.sync(info);
+      const needsPage = () => view === "list" && !root.hidden &&
+        (expired || config?.revision !== info.revision) && !sending && !refreshing;
+      // Render incoming room posts before deciding whether an alert is
+      // redundant. Background alerts never wait for the activity feed.
+      const presented = desktop?.inRoom() && needsPage();
+      if (presented) await load();
       if (navigator.locks) await navigator.locks.request("gent-inbox-alerts", () => changes(info));
       else await changes(info);
       // Avatar refreshes must never hold up an alert or invalidate an open draft.
@@ -1191,8 +1222,7 @@ window.gentInbox = (() => {
         profileRevision = info.profile_revision;
       }
       if (view === "settings" && (mobile || desktopVisible)) await refreshHosts();
-      if (view === "list" && !root.hidden && (expired || config?.revision !== info.revision) && !sending && !refreshing)
-        await load();
+      if (!presented && needsPage()) await load();
     } catch (e) {
       if (!root.hidden && !config) fail(e);
     } finally {
@@ -1243,7 +1273,9 @@ window.gentInbox = (() => {
         pageThroughActivity: (query, n) => pageThrough(query, n, "activity"),
         draftFor,
         forgetMessages,
+        clearAlerts,
         confirmDelete,
+        excerpt,
         uuid,
         fail,
         quick,

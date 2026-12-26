@@ -62,8 +62,7 @@ window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
     const ids = copies.map(item => item.id);
     const title = multiple ? "Delete " + copies.length + " copies" : "Delete message";
     const name = m.user ? "To " + copies.map(a => a.chat_tag ? "#" + a.chat_tag : a.name).join(", ") : m.name;
-    const excerpt = Array.from(m.text.trim().replace(/\s+/gu, " "));
-    const preview = excerpt.slice(0, 140).join("") + (excerpt.length > 140 ? "…" : "");
+    const preview = api.excerpt(m, 140);
     return {
       title: title + "…",
       destructive: true,

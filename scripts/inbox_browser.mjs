@@ -1455,7 +1455,7 @@ async function alerts() {
       revision,
       inbox: "test",
       tags: { General: {} },
-      chats: {},
+      chats: {builder: {chat_tag: {name:"builder",color:"blue"},tags:[]}},
       hosts: [],
       catch_all: false,
     });
@@ -1568,6 +1568,17 @@ async function alerts() {
     post("Long ".repeat(900));
     await banner.waitFor();
     assert.equal(await no.count(), 0);
+    assert.ok((await banner.boundingBox()).height <= 260);
+    await dismiss();
+    const address = "https://fixture.example/review?state=" + "x".repeat(1800);
+    const markdown = "Ready [Review settings](" + address + ") ||hidden||";
+    const link = post(markdown);
+    link.chat_tag = "builder";
+    await banner.waitFor();
+    assert.equal(await no.count(), 0);
+    assert.equal(await banner.locator("strong").innerText(), "#builder · Release");
+    assert.equal(await banner.locator("p").innerText(), "Ready Review settings [spoiler]");
+    assert.ok((await banner.boundingBox()).height < 200);
     await dismiss();
     post("Dangerous form?", true);
     await banner.waitFor();
@@ -1612,14 +1623,51 @@ async function alerts() {
     const update = post("Done");
     Object.assign(update, {fields:[],question:false,needs_input:false});
     assert.equal((await received(3)).title,"Release · Update");
+    const linked = post(markdown);
+    Object.assign(linked, {fields:[], question:false, needs_input:false, chat_tag:"builder"});
+    const compact = await received(4);
+    assert.equal(compact.title, "#builder · Update");
+    assert.equal(compact.body, "Ready Review settings [spoiler]");
     if (mobile) {
       await page.evaluate(() => localStorage.setItem("gent-inbox-previews","false"));
       post("Hidden");
-      const hidden = await received(4);
+      const hidden = await received(5);
       assert.equal(hidden.title, "Gent Inbox");
       assert.equal(hidden.body, "Open Gent to review a new message.");
     }
     await page.evaluate(() => { document.hasFocus = () => true; });
+    if (!mobile) {
+      const update = text => Object.assign(post(text), {fields:[], question:false, needs_input:false});
+      await page.evaluate(() => window.gentInbox.desktop.channel({chat:"builder"}));
+      const live = update("Message while reading this room");
+      const feed = page.locator("#inbox .feed");
+      await feed.getByText(live.text).waitFor();
+      await page.waitForTimeout(650);
+      assert.equal(live.read, true);
+      assert.equal(ask.read, false);
+      assert.equal(await banner.count(), 0);
+      await feed.evaluate(el => { el.scrollTop = 0; });
+      await page.waitForTimeout(350);
+      const away = update("Message beyond the viewport");
+      await banner.getByText(away.text).waitFor();
+      await page.waitForTimeout(500);
+      assert.equal(away.read, false);
+      await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await banner.waitFor({state:"detached"});
+      assert.equal(away.read, true);
+      await page.evaluate(() => {document.hasFocus = () => false;});
+      const background = update("Window in background");
+      assert.equal((await received(5)).body, background.text);
+      await page.waitForTimeout(400);
+      assert.equal(background.read, false);
+      await page.evaluate(() => {
+        document.hasFocus = () => true;
+        window.dispatchEvent(new Event("focus"));
+      });
+      await page.waitForTimeout(500);
+      assert.equal(background.read, true);
+      await page.evaluate(() => window.gentInbox.desktop.channel({}));
+    }
     await entry.test(page, mobile, post, () => revision++);
     assert.equal(replies.length,1);
     assert.deepEqual(errors, []);

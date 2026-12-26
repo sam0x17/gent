@@ -50,6 +50,13 @@ fn refresh_upgrades_legacy_manual_delivery_without_reinstalling_removed_integrat
         let upgraded = layout.read().unwrap().1.installed.unwrap();
         assert_eq!(upgraded.home, spec.home);
         assert_eq!(upgraded.binary, spec.binary);
+        assert_eq!(upgraded.catalogue, catalogue::expected(host));
+        let contents = get(&layout.server);
+        let doc = Document::parse(Some(&contents), host).unwrap();
+        assert_eq!(
+            doc.server().unwrap().unwrap()["env"]["GENT_MCP_CATALOGUE"],
+            crate::mcp::native_catalogue()
+        );
         match host {
             Host::Codex => {
                 assert_eq!(upgraded.wake_socket, Some(layout.wake_socket().unwrap()));
@@ -113,6 +120,7 @@ fn refresh_recovers_interrupted_removal_and_keeps_custom_codex_routes() {
         Some(vscode::Installation::select(layout.directory.join("vscode-settings.json")).unwrap());
     mutate(&layout, &spec.home, Some(spec.clone())).unwrap();
     refresh_one(&spec.home, &layout, &spec.binary).unwrap();
+    spec.catalogue = catalogue::expected(Host::Codex);
     spec.inbox_hooks = true;
     spec.tmux = true;
     spec.screen = true;
@@ -163,6 +171,7 @@ fn codex_refresh_preserves_tool_approval_preferences_but_rejects_changed_command
     put(&layout.server, &(get(&layout.server) + preferences));
     let mut updated = spec.clone();
     updated.wake_socket = Some(layout.directory.join("native.sock"));
+    updated.catalogue = catalogue::expected(Host::Codex);
     updated.inbox_hooks = true;
     updated.tmux = true;
     updated.screen = true;
