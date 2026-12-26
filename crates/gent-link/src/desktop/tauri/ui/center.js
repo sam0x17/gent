@@ -290,8 +290,32 @@ window.gentCenter = (() => {
     card.node.scrollIntoView({ block: "start" });
     card.toggle.focus({ preventScroll: true });
   }
+  // Replacing the message under a pressed pointer can move the browser's
+  // selection anchor into another row. Queue just the panel repaint until
+  // the gesture finishes, then restore the range against its message ID.
+  let selecting, repaintPending = false;
+  dock.addEventListener("pointerdown", event => {
+    if (event.button === 0 && event.target.closest(".quick-row [data-message-text]"))
+      selecting = { pointer: event.pointerId, page: current, scope };
+  }, true);
+  function endSelection(event) {
+    if (!selecting || (event.pointerId != null && event.pointerId !== selecting.pointer)) return;
+    selecting = null;
+    if (repaintPending) {
+      repaintPending = false;
+      // Let a simple click reach the message before replacing the opener.
+      setTimeout(paintDock, 0);
+    }
+  }
+  window.addEventListener("pointerup", endSelection, true);
+  window.addEventListener("pointercancel", endSelection, true);
+  window.addEventListener("blur", endSelection);
   function paintDock() {
     if (dock.hidden) return;
+    if (selecting && selecting.page === current && selecting.scope === scope) {
+      repaintPending = true;
+      return;
+    }
     const restoreSelection = window.gentMessageSelection(dock);
     const y = dock.scrollTop;
     dock.replaceChildren();
@@ -470,6 +494,8 @@ window.gentCenter = (() => {
     },
     overview(data) {
       if (scope && scope !== data.inbox) {
+        selecting = null;
+        repaintPending = false;
         panels.restore();
         window.gentDashboards.clearGallery();
         window.gentHistory.clear();

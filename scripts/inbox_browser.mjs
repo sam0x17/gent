@@ -518,7 +518,7 @@ async function desktopUpdates(page) {
 
 // Derive hit points from layout, then exercise the real pointer and keyboard.
 // Programmatic selection alone succeeds even when the UI intercepts a drag.
-async function dragCopy(page, node, fragment) {
+async function dragCopy(page, node, fragment, duringDrag) {
   await page.locator('#refresh[aria-busy="false"]').waitFor();
   await node.scrollIntoViewIfNeeded();
   const [first, last, expected] = await node.evaluate((el, fragment) => {
@@ -546,6 +546,7 @@ async function dragCopy(page, node, fragment) {
   const before = await page.locator(".compose-bar textarea").getAttribute("placeholder");
   await page.mouse.move(...first);
   await page.mouse.down();
+  if (duringDrag) await duringDrag();
   await page.mouse.move(...last, {steps:12});
   await page.mouse.up();
   assert.equal(await page.evaluate(() => getSelection().toString()), expected);
@@ -1457,7 +1458,17 @@ async function desktop() {
   await page.locator(".feed .post").first().waitFor();
   await page.getByRole("button", { name: "Control Center", exact: true }).click();
   await page.locator("#dock .quick-row").first().waitFor();
-  await dragCopy(page, page.locator("#dock .quick-row p").first());
+  await dragCopy(page, page.locator("#dock .quick-row p").first(), null, () =>
+    page.evaluate(async () => {
+      // Force a refresh while the initial text selection is still collapsed.
+      const original = document.querySelector("#dock .quick-row p");
+      window.gentInbox.desktop.invalidate();
+      await window.gentInbox.desktop.sync((await window.fixtureInbox({action:{kind:"revision"}})).result);
+      window.gentCenter.paintDock();
+      if (!original.isConnected) throw Error("Replaced the active drag target");
+      window.dragTarget = original;
+    }));
+  await page.waitForFunction(() => !window.dragTarget.isConnected);
   await page.locator("#dock .quick-row .open-message").first().press("Shift+F10");
   await page.evaluate(() => window.gentCenter.paintDock());
   assert.equal(await page.getByRole("menuitem", {name:"Open thread"}).isVisible(), true);
