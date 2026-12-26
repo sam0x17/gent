@@ -406,23 +406,26 @@ def foreground_editor():
     Gtk.main()
 
 
-def panel_content(process, xid, heading):
-    def current_panel():
-        # A rapid reopen can replace the accessible tree between the button
-        # lookup and its parent lookup. Reacquire the pair within the deadline.
-        try:
-            close = find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True)
-            if close is None:
-                return None
-            document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
-            if document is not None and find(pyatspi.ROLE_HEADING, heading, root=document, exact=True):
-                return close, document
-        except GLib.Error as error:
-            if error.domain != "atspi_error" or "Object does not exist" not in error.message:
-                raise
-        return None
+def tray_content(text, role=None):
+    # WebKit can keep the close button's AT-SPI parent pointing to a retired
+    # document. Walk down the live tree and require both visible controls in
+    # the same tray document on every observation.
+    try:
+        document = find(pyatspi.ROLE_DOCUMENT_WEB, "Gent Dashboards", exact=True)
+        if document is None:
+            return None
+        close = find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", root=document, exact=True)
+        if close is not None and find(role, text, root=document, exact=True):
+            return close, document
+    except GLib.Error as error:
+        if error.domain != "atspi_error" or "Object does not exist" not in error.message:
+            raise
+    return None
 
-    close, document = wait_for(process, current_panel, "authored dashboard in the tray window")
+
+def panel_content(process, xid, heading):
+    close, document = wait_for(process, lambda: tray_content(heading, pyatspi.ROLE_HEADING),
+                               "authored dashboard in the tray window")
     native = GdkX11.X11Window.foreign_new_for_display(Gdk.Display.get_default(), int(xid))
     return close, document, native
 

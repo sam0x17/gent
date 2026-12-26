@@ -131,22 +131,8 @@ def exercise(process, activate, panel, menu, has_text, escape, *, cover=None):
 def exercise_linux(binary, icon, env, home):
     from contextlib import closing
     import pyatspi
-    from gi.repository import GLib
     from desktop_tray_fixture import TrayHost
-    from desktop_webkit_fixture import find, visible_windows
-
-    def has_text(label):
-        try:
-            close = find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", exact=True)
-            if close is None:
-                return False
-            document = pyatspi.findAncestor(close, lambda item: item.getRole() == pyatspi.ROLE_DOCUMENT_WEB)
-            return document is not None and find(None, label, root=document, exact=True)
-        except GLib.Error as error:
-            # WebKit can retire this accessible between discovery and traversal.
-            if error.domain == "atspi_error" and "Object does not exist" in error.message:
-                return False
-            raise
+    from desktop_webkit_fixture import find, tray_content, visible_windows
 
     with closing(TrayHost(home / "desktop.sock")) as tray:
         with subprocess.Popen([binary, icon, "tray"], env=env, stdin=subprocess.PIPE,
@@ -156,7 +142,7 @@ def exercise_linux(binary, icon, env, home):
                 exercise(process, lambda: tray.activate(32, 22),
                          lambda: visible_windows("Gent Dashboards") or visible_windows("Loading dashboards…"),
                          lambda: find(pyatspi.ROLE_MENU_ITEM, "Quit Gent Desktop", exact=True),
-                         has_text,
+                         tray_content,
                          lambda: subprocess.run(["xdotool", "key", "Escape"], check=True))
             finally:
                 process.stdin.close()

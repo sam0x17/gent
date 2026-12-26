@@ -17,7 +17,7 @@ import pyatspi
 
 from desktop_board_windows_fixture import exercise_board_windows
 from desktop_directory_fixture import exercise_nodes, exercise_chats
-from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, visible_windows, wait_for
+from desktop_webkit_fixture import check_restarted_tray, click, exercise_tray_dashboard, find, tray_content, visible_windows, wait_for
 from desktop_nodes_fixture import enroll_fixture_nodes
 from desktop_private_entry_fixture import exercise_private_entry
 from desktop_tray_fixture import TrayHost
@@ -317,7 +317,7 @@ def reopen_during_read(process, cli, home, env, tray, chat_id):
         subprocess.run(["xdotool", "windowactivate", "--sync", main, "key", "alt+F4"], check=True, timeout=5)
         wait_for(process, lambda: not visible_windows("Gent Desktop"), "main window hid during Chats read")
         tray.activate(30, 30)
-        wait_for(process, lambda: visible_windows("Gent Dashboards") and find(None, "Loading dashboards…", exact=True),
+        wait_for(process, lambda: visible_windows("Gent Dashboards") and tray_content("Loading dashboards…"),
                  "mapped mini panel while Chats reply was held", timeout=4)
         subprocess.run(["xdotool", "key", "Escape"], check=True)
         wait_for(process, lambda: not visible_windows("Gent Dashboards"), "cancelled stalled panel", timeout=3)
