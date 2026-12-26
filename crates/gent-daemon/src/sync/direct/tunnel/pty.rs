@@ -180,7 +180,13 @@ async fn tunnel_uses_account_login_files_in_a_clean_environment() -> Result<()> 
         let mut account = User::from_uid(geteuid())?.unwrap();
         account.dir = home.path().to_owned();
         account.shell = shell.into();
-        std::fs::write(home.path().join(".bash_profile"), ". ~/.bashrc\n")?;
+        if shell == "/bin/zsh" {
+            // Ubuntu's global compinit can ask about runner-owned completion
+            // directories before .zshrc. This fixture has no person to answer.
+            std::fs::write(home.path().join(".zshenv"), "skip_global_compinit=1\n")?;
+        } else {
+            std::fs::write(home.path().join(".bash_profile"), ". ~/.bashrc\n")?;
+        }
         std::fs::write(
             home.path().join(rc),
             "if [ -t 0 ] && [ -t 1 ] && [ \"$PWD\" = \"$HOME\" ]; then exit 17; fi\nexit 16\n",
@@ -197,7 +203,8 @@ async fn tunnel_uses_account_login_files_in_a_clean_environment() -> Result<()> 
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
-        .await??;
+        .await
+        .with_context(|| format!("{shell} did not finish the {rc} fixture"))??;
         assert_eq!(result, 17, "{shell} did not run {rc}");
     }
     Ok(())
