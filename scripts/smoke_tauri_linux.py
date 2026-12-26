@@ -346,13 +346,33 @@ def exercise_inbox(process, cli, env, publisher, agent):
         text=question, question=True, fields=[dict(kind="yes_no", id="run", label=question)]))[0]
     click(process, pyatspi.ROLE_PAGE_TAB, "Inbox", exact=True)
     click(process, pyatspi.ROLE_PUSH_BUTTON, question, scroll=True)
+    back = "Back to previous view"
+    wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "main thread")
+    assert not find(pyatspi.ROLE_PUSH_BUTTON, "Control Center", exact=True)
+
+    def pending():
+        item, = inbox("list", "--pending")["messages"]
+        assert item["id"] == posted["message_id"] and item["needs_input"]
+        return item["read"]
+
+    assert not pending()
+    click(process, pyatspi.ROLE_CHECK_BOX, "Read", exact=True, scroll=True)
+    wait_for(process, pending, "read while still needing input")
+    click(process, pyatspi.ROLE_PUSH_BUTTON, back, exact=True)
+    wait_for(process, lambda: not find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "return to Inbox")
+    click(process, pyatspi.ROLE_CHECK_BOX, "Read", exact=True, scroll=True)
+    wait_for(process, lambda: not pending(), "mark unread again")
+    click(process, pyatspi.ROLE_PUSH_BUTTON, question, scroll=True)
+    wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "reopened thread")
     click(process, pyatspi.ROLE_PUSH_BUTTON, "No", exact=True, scroll=True)
     message, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "Inbox reply reached originating chat")
     assert message["text"].endswith("\nNo") and posted["message_id"] in message["text"]
     publisher.call("gent_ack", {"message_id":message["id"]})
     assert not inbox("list","--pending")["messages"]
     inbox("chat", agent["id"], "--clear")
-    print("PASS Gent Inbox WebKit question and one-tap No", flush=True)
+    click(process, pyatspi.ROLE_PUSH_BUTTON, back, exact=True)
+    wait_for(process, lambda: not find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "Inbox after reply")
+    print("PASS Gent Inbox WebKit thread, explicit read and unread, Back and one-tap No", flush=True)
 
 
 def check_panels(process, home, *, restarted=False):
