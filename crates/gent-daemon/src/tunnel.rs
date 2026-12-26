@@ -10,6 +10,8 @@ use tokio::{
     net::UnixStream,
 };
 use uuid::Uuid;
+pub(crate) mod agent;
+pub use agent::Forwarding;
 
 pub(crate) const PREFIX: &[u8] = b"gent-tunnel/1 ";
 pub const MAX_DATA: usize = 16384;
@@ -71,6 +73,34 @@ pub struct Request {
 }
 
 pub async fn connect(home: &Path, request: Request) -> Result<(Value, UnixStream)> {
+    let (value, socket, _) = connect_inner(home, request, None).await?;
+    Ok((value, socket))
+}
+
+/// Only the foreground CLI or attached native connector looks up its agent.
+/// Neither the local daemon nor a remote caller can choose the socket path.
+pub async fn connect_terminal(
+    home: &Path,
+    request: Request,
+    forward: bool,
+) -> Result<(Value, UnixStream, Option<Forwarding>)> {
+    ensure!(
+        matches!(request.action, Action::Open { .. }),
+        "expected a terminal"
+    );
+    let agent = if forward {
+        agent::Source::local().await
+    } else {
+        None
+    };
+    connect_inner(home, request, agent).await
+}
+
+pub(crate) async fn connect_inner(
+    home: &Path,
+    request: Request,
+    agent: Option<agent::Source>,
+) -> Result<(Value, UnixStream, Option<Forwarding>)> {
     crate::recovery::ensure_active(home)?;
     tokio::time::timeout(Duration::from_secs(15), async {
         let mut socket = crate::connection::connect(home, true).await?;
@@ -92,13 +122,25 @@ pub async fn connect(home: &Path, request: Request) -> Result<(Value, UnixStream
             "invalid tunnel response"
         );
         match serde_json::from_slice(&line)? {
-            Response::Ok(value) => {
+            Response::Ok(mut value) => {
                 ensure!(reader.buffer().is_empty(), "unexpected early tunnel output");
                 let mut socket = reader.into_inner();
                 if matches!(request.action, Action::Open { .. }) {
+                    let supported = value.get("local_agent_v1") == Some(&Value::Bool(true));
+                    if let Some(obj) = value.as_object_mut() {
+                        obj.remove("local_agent_v1");
+                        obj.remove("agent_v1");
+                    }
+                    if let Some(agent) = agent.filter(|a| supported && a.unchanged()) {
+                        socket.write_u8(agent::FORWARD).await?;
+                        let (socket, guard) = agent.attach(socket)?;
+                        value["ssh_agent_forwarded"] = true.into();
+                        return Ok((value, socket, Some(guard)));
+                    }
                     socket.write_u8(1).await?;
+                    value["ssh_agent_forwarded"] = false.into();
                 }
-                Ok((value, socket))
+                Ok((value, socket, None))
             }
             Response::Error(e) if e == "invalid request" => {
                 anyhow::bail!("update the local daemon for Gent Tunnel")

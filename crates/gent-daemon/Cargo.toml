@@ -42,6 +42,8 @@ serde_jcs.workspace = true
 sha2.workspace = true
 tempfile.workspace = true
 tokio.workspace = true
+tokio-util = { version = "0.7", features = ["compat"] }
+yamux = "0.13.10"
 async-io = "2.7"
 toml.workspace = true
 uuid.workspace = true

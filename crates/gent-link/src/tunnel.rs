@@ -127,7 +127,7 @@ fn size() -> Result<(u16, u16)> {
     Ok((s.ws_row.max(1), s.ws_col.max(1)))
 }
 
-pub(crate) async fn run(home: &Path, node: String) -> Result<()> {
+pub(crate) async fn run(home: &Path, node: String, forward: bool) -> Result<()> {
     ensure!(
         io::stdin().is_terminal()
             && io::stdout().is_terminal()
@@ -137,7 +137,7 @@ pub(crate) async fn run(home: &Path, node: String) -> Result<()> {
         "gent tunnel requires a foreground terminal"
     );
     let (rows, cols) = size()?;
-    let (info, stream) = tunnel::connect(
+    let (info, stream, _agent) = tunnel::connect_terminal(
         home,
         Request {
             credential: config::read_private(&home.join("owner.key"))?,
@@ -145,6 +145,7 @@ pub(crate) async fn run(home: &Path, node: String) -> Result<()> {
             chat: false,
             action: Action::Open { rows, cols },
         },
+        forward,
     )
     .await?;
     let mut change = signal(SignalKind::window_change())?;
@@ -154,9 +155,14 @@ pub(crate) async fn run(home: &Path, node: String) -> Result<()> {
     let tty = async_io::Async::new(std::fs::File::open("/dev/tty")?)?;
     let (mut read, mut write) = stream.into_split();
     eprintln!(
-        "Gent Tunnel · {} · {:.1} ms · exit the shell or press Enter then ~. to disconnect",
+        "Gent Tunnel · {} · {:.1} ms · SSH agent {} · exit the shell or press Enter then ~. to disconnect",
         info["route"]["path"].as_str().unwrap_or("connected"),
-        info["route"]["rtt_ms"].as_f64().unwrap_or_default()
+        info["route"]["rtt_ms"].as_f64().unwrap_or_default(),
+        if info["ssh_agent_forwarded"] == true {
+            "forwarded"
+        } else {
+            "off"
+        }
     );
     let restore = Restore(termios::tcgetattr(io::stdin())?);
     let mut raw = restore.0.clone();

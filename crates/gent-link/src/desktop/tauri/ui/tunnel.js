@@ -14,6 +14,7 @@ window.gentTunnel = (() => {
     return box;
   };
   const hint = text => el("p",text,"muted");
+  const agentNotice = "When the source forwards its SSH agent, processes running as the destination user can use it for SSH logins until the tunnel closes.";
   const inspect = {op:"inspect"};
   let busy = false, selected = null, nodes = [], chats = [], rendered = "";
   function submit(action = inspect, notify) {
@@ -51,7 +52,7 @@ window.gentTunnel = (() => {
         ? "This admin can approve exact chat requests, revoke chat grants and disconnect sessions."
         : "This gives full terminal access as the user running Gent on "+target+", including access to their files. The grant lasts until revoked.";
       const warning=who==="*" ? "This will replace individual grants for this group and include future members." : "";
-      present("Allow "+label+"?",[],"Allow",()=>submit({op:"set",scope,subject:who,allow:true}),[explanation,warning],true);
+      present("Allow "+label+"?",[],"Allow",()=>submit({op:"set",scope,subject:who,allow:true}),[explanation,scope==="reviewer"?"":agentNotice,warning],true);
     });
   }
   function section(text) {
@@ -108,6 +109,7 @@ window.gentTunnel = (() => {
         const allow=()=>present("Allow "+r.name+" on "+target+"?",[],"Allow this chat",
           ()=>submit({op:"decide",request:r.id,approve:true}),[
             "This chat on "+machine(r.source)+" gets full access to the destination account and its files until revoked.",
+            agentNotice,
             "Chat ID  "+r.chat, "Source node  "+r.source],true);
         pending.append(row(who(r.name+" · "+machine(r.source),r.chat),actions(
           button("Deny",()=>submit({op:"decide",request:r.id,approve:false})),button("Review request",allow,"primary"))));

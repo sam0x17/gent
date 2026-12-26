@@ -1,7 +1,7 @@
 //! One private local RPC upgrades to one authenticated, live QUIC stream.
 //! Never queue or replay a terminal. Every grant is checked at the destination.
 use super::*;
-use crate::tunnel::{Action, Request};
+use crate::tunnel::{Action, Request, agent};
 use gent_protocol::Response;
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
@@ -143,8 +143,9 @@ async fn inbound(
             .await;
         let mut open = None;
         let response = match result {
-            Ok(value) => {
+            Ok(mut value) => {
                 if let Action::Open { rows, cols } = action {
+                    value["agent_v1"] = true.into();
                     open = Some((peer, slot(store.clone()).await?, rows, cols));
                 }
                 Response::Ok(value)
@@ -153,15 +154,15 @@ async fn inbound(
             Err(_) => Response::Error("declined".into()),
         };
         quic::write_frame(&mut send, &serde_json::to_vec(&response)?).await?;
-        if open.is_some() {
-            ensure!(
-                recv.read_u8().await? == 1,
-                "client did not confirm terminal"
-            );
-        }
-        Ok::<_, anyhow::Error>(open)
+        let forward = if open.is_some() {
+            agent::confirmed(recv.read_u8().await?)?
+        } else {
+            false
+        };
+        Ok::<_, anyhow::Error>((open, forward))
     };
-    let Some((peer, permit, rows, cols)) = tokio::time::timeout(TIMEOUT, start).await?? else {
+    let (open, forward) = tokio::time::timeout(TIMEOUT, start).await??;
+    let Some((peer, permit, rows, cols)) = open else {
         send.finish()?;
         let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
         return Ok(());
@@ -179,7 +180,19 @@ async fn inbound(
     tokio::select! {
         biased;
         _=&mut cancelled=>Ok(()),
-        r=async {pty::Terminal::start(rows,cols).await?.run(send,recv).await}=>r,
+        r=async {
+            if forward {
+                agent::host(tokio::io::join(&mut recv, &mut send), |stream, path| async move {
+                    let (read,write) = tokio::io::split(stream);
+                    pty::Terminal::start(rows,cols,Some(path)).await?.run(write,read).await
+                }).await?;
+            } else {
+                pty::Terminal::start(rows,cols,None).await?.run(&mut send,&mut recv).await?;
+                send.finish()?;
+            }
+            let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
+            Ok(())
+        }=>r,
         r=peer.monitor(store,&conn,None,permit)=>r,
         _=conn.closed()=>Ok(())
     }
@@ -262,6 +275,9 @@ async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Ope
         Response::Ok(value) => value,
     };
     ensure!(value.is_object(), "invalid tunnel result");
+    if matches!(req.action, Action::Open { .. }) {
+        value["local_agent_v1"] = (value["agent_v1"] == true).into();
+    }
     value["route"] = description;
     value["node"] = json!(peer.pin.node);
     Ok((
@@ -305,11 +321,9 @@ pub(crate) async fn local_rpc(
     else {
         return Ok(());
     };
-    ensure!(
-        tokio::time::timeout(OPERATION, stream.read_u8()).await?? == 1,
-        "terminal not confirmed"
-    );
-    send.write_u8(1).await?;
+    let mode = tokio::time::timeout(OPERATION, stream.read_u8()).await??;
+    agent::confirmed(mode)?;
+    send.write_u8(mode).await?;
     let (mut r, mut w) = tokio::io::split(stream);
     tokio::select! {
         result=tokio::io::copy(&mut r,&mut send)=>{result?;},

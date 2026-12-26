@@ -98,12 +98,20 @@ pub(super) struct Terminal {
 }
 
 impl Terminal {
-    pub(super) async fn start(rows: u16, cols: u16) -> Result<Self> {
+    pub(super) async fn start(
+        rows: u16,
+        cols: u16,
+        agent: Option<std::path::PathBuf>,
+    ) -> Result<Self> {
         let (master, fd, child) = tokio::task::spawn_blocking(move || -> Result<_> {
             let pair = portable_pty::native_pty_system().openpty(size(rows, cols)?)?;
             let master = Master(pair.master);
             let fd = FileDescriptor::dup(&master)?;
-            let child = Child(Some(pair.slave.spawn_command(login()?)?));
+            let mut command = login()?;
+            if let Some(path) = agent {
+                command.env("SSH_AUTH_SOCK", path);
+            }
+            let child = Child(Some(pair.slave.spawn_command(command)?));
             Ok((master, fd, child))
         })
         .await??;
@@ -114,7 +122,11 @@ impl Terminal {
         })
     }
 
-    pub(super) async fn run(mut self, mut send: SendStream, mut recv: RecvStream) -> Result<()> {
+    pub(super) async fn run(
+        mut self,
+        mut send: impl tokio::io::AsyncWrite + Unpin,
+        mut recv: impl tokio::io::AsyncRead + Unpin,
+    ) -> Result<()> {
         let fd = &self.fd;
         let incoming = async move {
             loop {
@@ -164,8 +176,7 @@ impl Terminal {
             .await??;
             send.write_u16(0).await?;
             send.write_u32(status).await?;
-            send.finish()?;
-            let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
+            send.flush().await?;
             Ok::<_, anyhow::Error>(())
         };
         tokio::select! {r=incoming=>r,r=outgoing=>r}

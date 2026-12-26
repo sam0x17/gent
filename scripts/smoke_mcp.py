@@ -69,6 +69,16 @@ def main():
             assert not json.loads(cli("permission", "tunnel", "off"))["grants"]
             a.call("gent_tunnel", {"action": "approve", "node": "fixture"}, error=True)
             a.call("gent_tunnel", {"action": "request", "node": "fixture", "chat": aid}, error=True)
+            tool = next(t for t in a.rpc("tools/list", {})["result"]["tools"] if t["name"] == "gent_tunnel")
+            assert tool["inputSchema"]["properties"]["no_agent"]["type"] == "boolean"
+            for extra, reason in (
+                ({"ssh_auth_sock": "/invalid"}, "unexpected tool argument"),
+                ({"no_agent": "false"}, "invalid tunnel arguments"),
+            ):
+                invalid = a.call("gent_tunnel", {"action": "open", "node": "fixture", **extra}, error=True)
+                assert invalid["result"]["content"][0]["text"] == reason, invalid
+            disabled = a.call("gent_tunnel", {"action": "open", "node": "fixture", "no_agent": True}, error=True)
+            assert "direct transport" in disabled["result"]["content"][0]["text"], disabled
             denial = a.call("gent_tunnel", {"action": "status", "node": "fixture"}, error=True)
             assert "direct transport" in denial["result"]["content"][0]["text"], denial
             assert a.call("gent_babysit")[0]["enabled"] is True

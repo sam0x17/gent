@@ -142,14 +142,22 @@ async fn tunnel_between_tcp_only_nodes_uses_enrolled_helper() -> Result<()> {
         .await
     };
     let client = async {
-        let (view, mut stream) = tunnel::connect(
+        let socket = home.join("fixture-agent");
+        let _listener = tokio::net::UnixListener::bind(&socket)?;
+        let (view, mut stream, _agent) = tunnel::connect_inner(
             home,
             req(1, Some(ids[2].clone()), Action::Open { rows: 20, cols: 80 }),
+            tunnel::agent::Source::at(&socket),
         )
         .await?;
+        assert_eq!(view["ssh_agent_forwarded"], true);
         assert_eq!(view["route"]["path"], "helper");
         assert_eq!(view["route"]["helper"], ids[0]);
-        tunnel::input(&mut stream, b"exit 13\n").await?;
+        tunnel::input(
+            &mut stream,
+            b"test -S \"$SSH_AUTH_SOCK\" && exit 13 || exit 15\n",
+        )
+        .await?;
         loop {
             if let Output::Exit(code) = tunnel::output(&mut stream).await? {
                 assert_eq!(code, 13);

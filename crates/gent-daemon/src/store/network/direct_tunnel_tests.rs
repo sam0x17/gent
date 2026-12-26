@@ -171,8 +171,13 @@ async fn tunnel_approval_is_exact_and_real_terminal_resizes_and_exits() -> Resul
         let (response, mut stream) =
             tunnel::connect(home, login(&pair.keys[0], true, open())).await?;
         assert_eq!(response["route"]["path"], "direct");
+        assert_eq!(response["ssh_agent_forwarded"], false);
         tunnel::resize(&mut stream, 41, 110).await?;
-        tunnel::input(&mut stream, b"stty size; exit 7\n").await?;
+        tunnel::input(
+            &mut stream,
+            b"stty size; test -z \"$SSH_AUTH_SOCK\" && exit 7 || exit 8\n",
+        )
+        .await?;
         let mut output = vec![];
         loop {
             match tunnel::output(&mut stream).await? {
@@ -188,13 +193,45 @@ async fn tunnel_approval_is_exact_and_real_terminal_resizes_and_exits() -> Resul
     });
     timeout(Duration::from_secs(12), run).await??;
     let revoke = super::super::rpc_fixture::with_client(home, stores[0].clone(), async {
-        let (_, mut stream) = tunnel::connect(home, login(&pair.keys[0], true, open())).await?;
-        assert!(matches!(
-            tunnel::output(&mut stream).await?,
-            Output::Bytes(_)
-        ));
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let path = home.join("fixture-agent");
+        let listener = tokio::net::UnixListener::bind(&path)?;
+        let (result, mut stream, _agent) = tunnel::connect_inner(
+            home,
+            login(&pair.keys[0], true, open()),
+            tunnel::agent::Source::at(&path),
+        )
+        .await?;
+        assert_eq!(result["ssh_agent_forwarded"], true);
+        tunnel::input(&mut stream, b"printf '\\n%s\\n' \"$SSH_AUTH_SOCK\"\n").await?;
+        let mut buf = Vec::new();
+        let remote = loop {
+            let Output::Bytes(bytes) = tunnel::output(&mut stream).await? else {
+                panic!("early exit")
+            };
+            buf.extend(bytes);
+            if let Some(path) = String::from_utf8_lossy(&buf)
+                .lines()
+                .find(|s| s.starts_with("/tmp/gent-agent-") && s.ends_with("/agent"))
+            {
+                break std::path::PathBuf::from(path);
+            }
+        };
+        let mut client = tokio::net::UnixStream::connect(&remote).await?;
+        client.write_all(&[0, 0, 0, 1, 11]).await?;
+        let (mut local, _) = listener.accept().await?;
+        let mut packet = [0; 5];
+        local.read_exact(&mut packet).await?;
+        assert_eq!(packet, [0, 0, 0, 1, 11]);
+        local.write_all(&[0, 0, 0, 5, 12, 0, 0, 0, 0]).await?;
+        let mut reply = [0; 9];
+        client.read_exact(&mut reply).await?;
+        assert_eq!(reply, [0, 0, 0, 5, 12, 0, 0, 0, 0]);
         manage(set(Scope::Chat, &pair.agents[0], false))?;
         assert!(tunnel::output(&mut stream).await.is_err());
+        assert_eq!(local.read(&mut packet).await?, 0);
+        assert_eq!(client.read(&mut packet).await?, 0);
+        assert!(!remote.parent().unwrap().exists());
         Ok(Value::Null)
     });
     timeout(Duration::from_secs(6), revoke).await??;

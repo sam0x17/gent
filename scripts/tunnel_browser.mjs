@@ -41,6 +41,7 @@ try {
   await page.goto(pathToFileURL(path.resolve("crates/gent-link/src/desktop/tauri/ui/index.html")).href);
   const click=name=>page.getByRole("button",{name,exact:true}).click();
   await click("Review request");
+  assert.match(await page.locator("#dialog").innerText(),/SSH agent/);
   await click("Cancel");
   assert.equal((await page.evaluate(()=>actions.filter(a=>a.op==="decide"))).length,0);
   await click("Review request");
@@ -53,6 +54,7 @@ try {
   await click("Allow node");
   await page.locator("#dialog select").selectOption({index:2});
   await click("Review");
+  assert.match(await page.locator("#dialog").innerText(),/SSH agent/);
   await click("Allow");
   await click("Disable all and disconnect");
   assert.equal((await page.evaluate(()=>actions.at(-1))).op,"disable");

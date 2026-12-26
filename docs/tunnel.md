@@ -20,6 +20,32 @@ Use a node ID if its name is ambiguous. Resize the terminal normally. Type
 startup files. Zsh reads `.zshrc`. Bash reads its login profile and reads
 `.bashrc` when that profile sources it. Gent doesn't edit any startup files.
 
+## Using your SSH agent in the shell
+
+For both people and native chats, Gent automatically forwards the SSH agent
+available to the **source** CLI or MCP connector. Both daemons must support
+forwarding. Check the opening banner or the `ssh_agent_forwarded` field in an
+MCP open result. A missing or unreachable agent leaves the terminal usable
+with forwarding off.
+
+The login shell gets a temporary, user-only `SSH_AUTH_SOCK`. Run `ssh-add -l`
+in a trusted terminal on the source to check which identities its agent offers.
+Gent never searches for private keys on disk, copies them, or changes SSH
+configuration. The source agent retains control of signing and confirmations.
+Gent permits identity lookup, OpenSSH session binding and SSH login signing.
+It rejects agent management and unrelated signing requests.
+
+**Use only destinations you trust.** While connected, the chat and other
+processes running as the destination user can request SSH authentication
+with identities in your source agent. Closing or revoking the tunnel removes
+the socket. It cannot undo an authentication that already completed.
+
+- Use `gent tunnel --no-agent studio` (or `-a`) for a shell without forwarding.
+- For a native chat, set `no_agent` to `true` on `action=open`.
+- Set `GENT_TUNNEL_NO_AGENT=1` before launching the source CLI or connector
+  to disable forwarding for that process. Restart an existing connector to
+  pick up changes to its environment. A chat cannot specify an agent path.
+
 ## Permissions and revocation
 
 On the destination, `gent permission tunnel` lists pending requests, grants and

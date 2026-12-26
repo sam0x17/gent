@@ -212,7 +212,12 @@ enum Command {
     /// List enrolled nodes and recent encrypted connectivity checks.
     Nodes,
     /// Open the destination account’s interactive terminal over Gent.
-    Tunnel { node: String },
+    Tunnel {
+        node: String,
+        /// Keep this session from using your local SSH agent for authentication.
+        #[arg(long, short = 'a')]
+        no_agent: bool,
+    },
     /// Inspect local file storage and clean expired handoff copies.
     Files {
         #[command(subcommand)]
@@ -1032,9 +1037,9 @@ async fn execute(mut cli: Cli) -> Result<()> {
         _ => None,
     };
     let output = match cli.command {
-        Some(Command::Tunnel { node }) => {
+        Some(Command::Tunnel { node, no_agent }) => {
             ensure!(!cli.json, "gent tunnel needs an interactive terminal");
-            return tunnel::run(&home, node).await;
+            return tunnel::run(&home, node, !no_agent).await;
         }
         Some(Command::Permission {
             command: PermissionCommand::Tunnel(args),
