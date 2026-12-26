@@ -1,5 +1,17 @@
 use super::*;
 
+// The fixture delivers one packet per stream per round. On the first
+// exchange every supported capability gets its own reply. Drain those
+// packets before testing independent repairs with the origin offline.
+fn finish_presence_exchange(mesh: &mut Mesh) {
+    for _ in 0..crate::messages::wire::NEGOTIATED.len() + 8 {
+        mesh.round(false);
+    }
+    for i in 0..mesh.stores.len() {
+        assert_eq!(mesh.count(i, "presence_reply_events"), 0);
+    }
+}
+
 #[tokio::test]
 async fn trusted_replica_repairs_a_third_nodes_chat_while_origin_is_offline() {
     let mut mesh = Mesh::new().await;
@@ -22,9 +34,7 @@ async fn trusted_replica_repairs_a_third_nodes_chat_while_origin_is_offline() {
     for store in &mut mesh.stores {
         store.presence_tick().unwrap();
     }
-    for _ in 0..20 {
-        mesh.round(false);
-    }
+    finish_presence_exchange(&mut mesh);
     assert!(
         mesh.stores[2]
             .db
@@ -154,11 +164,7 @@ async fn third_node_learns_send_receive_and_native_dates_without_receiving_a_mes
             .execute("UPDATE node_presence SET next_probe_at=0", [])?;
         store.presence_tick()?;
     }
-    // One packet per stream per round. A first presence exchange includes
-    // a reply for every supported capability ahead of the activity records.
-    for _ in 0..crate::messages::wire::NEGOTIATED.len() + 8 {
-        mesh.round(false);
-    }
+    finish_presence_exchange(&mut mesh);
     mesh.reopen(2);
     let directory = mesh.stores[2].execute(Request::Owner {
         credential: inspect,

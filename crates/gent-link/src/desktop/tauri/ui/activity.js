@@ -117,7 +117,14 @@ window.gentActivity = (api) => {
           if (index === -1) messages.unshift(selectedMessage);
           else messages[index] = selectedMessage;
         }
-        preview = { ...opened, messages };
+        // The thread response has no room-level reply counters. Give
+        // cached rows the same shape so a fresh page can keep text,
+        // links and checkboxes under the pointer as replies arrive.
+        preview = { ...opened, messages: messages.map(m => {
+          if (m.reply_count == null) return m;
+          const { reply_count, unread_replies, ...message } = m;
+          return message;
+        }) };
       }
       const restoring = savedScroll != null;
       render(config, next, preview, true);
@@ -593,7 +600,7 @@ window.gentActivity = (api) => {
   function postTools(m, counts, row, target = row) {
     if (target === row) row.tabIndex = 0;
     const foot = el("div", null, "post-tools");
-    const replies = m.reply_count ?? (m.id === m.thread ? counts.get(m.thread) - 1 : 0);
+    const replies = m.reply_count ?? (m.id === m.thread ? (counts.get(m.thread) ?? 1) - 1 : 0);
     const discussion = button(
       replies > 0 ? replies + (replies === 1 ? " reply" : " replies") : "Thread",
       () => select(m, true),
@@ -878,7 +885,7 @@ window.gentActivity = (api) => {
       counts = new Map();
     for (const m of shown.messages) {
       ids.set(m.id, m);
-      counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
+      if (!conversation) counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
     }
     const posts = [];
     rooms.append(posts, shown, feed, counts, selected, m => article(m, ids, counts), settings, ids);

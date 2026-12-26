@@ -664,8 +664,24 @@ async function inboxNavigation(page) {
   const back = page.locator("#go-back"), forward = page.locator("#go-forward");
   await idle();
   assert.deepEqual(await mention.allTextContents(), ["#incidents"]);
+  // Hold the thread read while the cached root's link is under the
+  // pointer. Its existing reply should arrive without replacing the link.
+  await page.evaluate(() => {
+    const send = window.gent.send;
+    window.gent.send = async m => {
+      if (m.request?.action?.kind !== "list") return send(m);
+      window.gent.send = send;
+      await new Promise(resolve => { window.releaseThread = resolve; });
+      return send(m);
+    };
+  });
   await messages.filter({hasText:"First build finished."}).click();
+  await page.waitForFunction(() => !!window.releaseThread);
   await draft.fill("Unsent navigation draft");
+  const link = await mention.elementHandle();
+  await page.evaluate(() => window.releaseThread());
+  await messages.filter({hasText:"Tell me more"}).waitFor();
+  assert.equal(await link.evaluate(node => node.isConnected),true);
   await mention.scrollIntoViewIfNeeded();
   const scroll = await page.locator(".feed").evaluate(node => node.scrollTop);
   // Freeze one activity response. Even a first visit can use exact matches
