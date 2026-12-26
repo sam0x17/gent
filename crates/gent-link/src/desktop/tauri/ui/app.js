@@ -95,6 +95,7 @@
       case "chats": read("chats"); if (center.chat()) window.gentInbox.load(); break;
       case "status": service(); read("cluster"); read("node_suspension_status"); break;
       case "triggers": window.gentTriggers.load(); break;
+      case "permissions": read(current); window.gentTunnel.load(); break;
       case "settings": settings.load(); break;
       case "stats": loadStats(live); break;
       default: read(current);
@@ -307,6 +308,7 @@
       case "release_channel": settings.receiveChannel(m); break;
       case "stats": stats(m); break;
       case "permissions": permissions(m); break;
+      case "tunnel_permissions": window.gentTunnel.receive(m); break;
       case "about": about(m); break;
     }
     if (reread.delete(m.page)) read(m.page);

@@ -24,6 +24,7 @@ mod storage;
 pub use receive::receive_file;
 pub mod store;
 pub mod sync;
+pub mod tunnel;
 
 use anyhow::{Context, Result, ensure};
 use gent_protocol::{MAX_FRAME_BYTES, Request, Response};
@@ -161,6 +162,7 @@ pub async fn run_borrowed_until(
     fs::set_permissions(&socket, fs::Permissions::from_mode(0o600))?;
     store.arm_start_wakes()?;
     let health = store.sync_health.clone();
+    let tunnel_slots = store.tunnel_slots.clone();
     let schedule_wakeup = store.schedule_wakeup.clone();
     let file_checkin_wakeup = store.file_checkin_wakeup.clone();
     let store = Arc::new(Mutex::new(store));
@@ -221,6 +223,7 @@ pub async fn run_borrowed_until(
             }
         }
     }
+    tunnel_slots.close();
     scheduler.abort();
     file_checkins.abort();
     let _ = scheduler.await;
@@ -288,6 +291,9 @@ async fn serve(
         frame.len() <= MAX_FRAME_BYTES && frame.last() == Some(&b'\n'),
         "invalid request frame"
     );
+    if let Some(bytes) = frame.strip_prefix(tunnel::PREFIX) {
+        return sync::direct::tunnel::local_rpc(stream, store, bytes).await;
+    }
     let decoded = serde_json::from_slice::<Request>(&frame);
     let report_build = matches!(
         &decoded,

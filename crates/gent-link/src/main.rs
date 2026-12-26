@@ -33,6 +33,7 @@ mod permission_admin;
 mod secret;
 mod service;
 mod setup;
+mod tunnel;
 mod ui;
 mod update;
 mod wake;
@@ -210,6 +211,8 @@ enum Command {
     },
     /// List enrolled nodes and recent encrypted connectivity checks.
     Nodes,
+    /// Open the destination account’s interactive terminal over Gent.
+    Tunnel { node: String },
     /// Inspect local file storage and clean expired handoff copies.
     Files {
         #[command(subcommand)]
@@ -562,6 +565,8 @@ enum PermissionName {
 }
 #[derive(Subcommand)]
 enum PermissionCommand {
+    /// Inspect or manage incoming Gent Tunnel access on this node.
+    Tunnel(tunnel::Permissions),
     /// Delegate bounded permission editing to a chat, or revoke a delegation.
     Admin {
         #[command(subcommand)]
@@ -1027,6 +1032,13 @@ async fn execute(mut cli: Cli) -> Result<()> {
         _ => None,
     };
     let output = match cli.command {
+        Some(Command::Tunnel { node }) => {
+            ensure!(!cli.json, "gent tunnel needs an interactive terminal");
+            return tunnel::run(&home, node).await;
+        }
+        Some(Command::Permission {
+            command: PermissionCommand::Tunnel(args),
+        }) => tunnel::permissions(&home, args).await?,
         Some(
             Command::Version | Command::Clean | Command::Update { .. } | Command::Setup { .. },
         ) => unreachable!(),
@@ -1452,7 +1464,9 @@ async fn execute(mut cli: Cli) -> Result<()> {
         }) => permission_admin::run(&home, &request_id, command).await?,
         Some(Command::Permission { command }) => {
             let (actor, peer, permissions, effect) = match command {
-                PermissionCommand::Explain { .. } | PermissionCommand::Admin { .. } => {
+                PermissionCommand::Explain { .. }
+                | PermissionCommand::Admin { .. }
+                | PermissionCommand::Tunnel(_) => {
                     unreachable!()
                 }
                 PermissionCommand::Allow {

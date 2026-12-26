@@ -110,14 +110,29 @@ impl Routes {
         peer: EndpointId,
         candidates: &[HelperCandidate],
     ) -> Option<(Connection, HelperPeer)> {
+        self.stream(peer, candidates, Kind::File).await
+    }
+    pub(super) async fn tunnel(
+        &self,
+        peer: EndpointId,
+        candidates: &[HelperCandidate],
+    ) -> Option<(Connection, HelperPeer)> {
+        self.stream(peer, candidates, Kind::Tunnel).await
+    }
+    async fn stream(
+        &self,
+        peer: EndpointId,
+        candidates: &[HelperCandidate],
+        kind: Kind,
+    ) -> Option<(Connection, HelperPeer)> {
         match tokio::time::timeout(
             ATTEMPT + Duration::from_millis(100),
-            self.select(peer, Kind::File, candidates),
+            self.select(peer, kind, candidates),
         )
         .await
         .ok()??
         {
-            Application::File(conn, pin) => Some((conn, (*pin).clone())),
+            Application::Stream(conn, pin) => Some((conn, (*pin).clone())),
             _ => None,
         }
     }
@@ -198,7 +213,8 @@ impl Routes {
 
         // Reuse the measured winner until its sample expires or its path
         // changes. A lost registration immediately removes it from this list.
-        if direct.is_empty()
+        if kind != Kind::Tunnel
+            && direct.is_empty()
             && let Some((_, _, aux, _)) = ranked.iter().find(|r| r.1)
             && winner.is_some_and(|w| w.selected.elapsed() < SAMPLE_TTL)
             && let Some(live) = aux.lookup(peer, kind)
@@ -250,6 +266,11 @@ impl Routes {
             .collect();
         eligible.sort_by_key(|r| r.0);
         let best = eligible.first()?.0;
+        if kind == Kind::Tunnel {
+            // A new interactive session has no incumbent to protect. Do not
+            // disturb the stable choice for ongoing file and chat traffic.
+            return Some(eligible.swap_remove(0).3);
+        }
         let chosen = eligible
             .iter()
             .position(|(rtt, incumbent, _, _)| *incumbent && !worth_switching(*rtt, best))

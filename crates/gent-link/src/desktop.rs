@@ -45,6 +45,7 @@ mod release_channel;
 mod stats;
 mod tray_sizes;
 mod triggers;
+mod tunnel;
 #[cfg(target_os = "linux")]
 pub(crate) use login::label as desktop_entry_id;
 pub(crate) use login::{installed, migrate, previously_configured, removed};
@@ -329,6 +330,9 @@ async fn serve_presenter(
     let (_, mut progress) = crate::web::suspension::Progress::channel();
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
+    let tunnel_watch = tunnel::watch(home, &destination);
+    tokio::pin!(tunnel_watch);
+    let mut tunnel_jobs = tokio::task::JoinSet::new();
     let mut trigger_jobs = tokio::task::JoinSet::new();
     let mut update_timer = tokio::time::interval(std::time::Duration::from_secs(3));
     update_timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -354,6 +358,8 @@ async fn serve_presenter(
             },
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
+            _=&mut tunnel_watch=>anyhow::bail!("tunnel notification watch stopped"),
+            Some(result)=tunnel_jobs.join_next()=>result?,
             Some(result) = trigger_jobs.join_next() => result?,
             Some(result) = update_jobs.join_next() => result?,
             _ = update_timer.tick() => {
@@ -411,6 +417,13 @@ async fn serve_presenter(
                         json!({"page":"inbox","ticket":ticket,"error":"Inbox busy. Try again."})
                     } else if let Ok(request) = serde_json::from_str::<machine::Request>(&line) {
                         request.respond(home)
+                    } else if let Ok(request)=serde_json::from_str::<tunnel::Request>(&line){
+                        if tunnel_jobs.is_empty(){
+                            let home=home.to_owned();
+                            tunnel_jobs.spawn(async move{request.respond(&home).await});
+                            continue
+                        }
+                        json!({"page":"tunnel_permissions","error":"A tunnel permission change is in progress."})
                     } else if let Ok(request) = serde_json::from_str::<triggers::Request>(&line) {
                         if trigger_jobs.is_empty() {
                             let home = home.to_owned();

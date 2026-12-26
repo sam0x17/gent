@@ -1,0 +1,320 @@
+//! One private local RPC upgrades to one authenticated, live QUIC stream.
+//! Never queue or replay a terminal. Every grant is checked at the destination.
+use super::*;
+use crate::tunnel::{Action, Request};
+use gent_protocol::Response;
+use iroh::endpoint::{RecvStream, SendStream};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    net::UnixStream,
+    sync::OwnedSemaphorePermit,
+};
+use uuid::Uuid;
+mod pty;
+mod route;
+use route::Route;
+
+pub(super) const ALPN: &[u8] = b"gent/tunnel/1";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Pin {
+    pub(crate) source: String,
+    pub(crate) node: String,
+    pub(crate) checkpoint: [u8; 32],
+    pub(crate) chat: Option<(Uuid, u64)>,
+}
+
+#[derive(Clone)]
+struct Peer {
+    id: EndpointId,
+    helper: Option<HelperPeer>,
+    pin: Pin,
+}
+
+impl Peer {
+    async fn admit(&self, store: SharedStore) -> Result<()> {
+        let mut nodes = vec![self.pin.node.clone()];
+        if let Some(h) = &self.helper {
+            nodes.push(h.helper_node().into())
+        }
+        admission::direct(store, self.id, nodes).await
+    }
+
+    async fn verify(
+        &self,
+        store: SharedStore,
+        conn: &Connection,
+        request: Option<&Request>,
+        action: Action,
+    ) -> Result<Value> {
+        let direct = selected_ip(conn);
+        let peer = self.clone();
+        let request = request.cloned();
+        local(store, move |s| {
+            let pin = &peer.pin;
+            if let Some(h) = &peer.helper {
+                let remote = if request.is_some() {
+                    &pin.node
+                } else {
+                    &pin.source
+                };
+                authorize_session_path(s, h, remote, direct)?;
+            }
+            if let Some(req) = request {
+                let (current, target) = s.tunnel_target(&req)?;
+                ensure!(
+                    current == *pin && target.id() == peer.id,
+                    "tunnel destination changed"
+                );
+                if peer.helper.is_none() {
+                    ensure!(
+                        matches!(target, NativeTarget::Advertised(_)),
+                        "direct address expired"
+                    )
+                }
+                Ok(Value::Null)
+            } else {
+                s.accept_tunnel(peer.id, peer.helper.is_some(), pin, &action)
+            }
+        })
+        .await
+    }
+
+    async fn monitor(
+        &self,
+        store: SharedStore,
+        conn: &Connection,
+        req: Option<&Request>,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<()> {
+        let mut online = Instant::now() + Duration::from_secs(30);
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            ensure!(!permit.semaphore().is_closed(), "daemon stopping");
+            let state = self
+                .verify(store.clone(), conn, req, Action::Status {})
+                .await?;
+            ensure!(
+                req.is_some() || state["state"] == "allowed",
+                "grant revoked"
+            );
+            if Instant::now() >= online {
+                tokio::time::timeout(OPERATION, self.admit(store.clone())).await??;
+                online = Instant::now() + Duration::from_secs(30);
+            }
+        }
+    }
+}
+
+async fn slot(store: SharedStore) -> Result<OwnedSemaphorePermit> {
+    local(store, |s| {
+        s.tunnel_slots
+            .clone()
+            .try_acquire_owned()
+            .context("no free Gent tunnel sessions")
+    })
+    .await
+}
+
+async fn inbound(
+    conn: Connection,
+    store: SharedStore,
+    helper: Option<HelperPeer>,
+    mut send: SendStream,
+    mut recv: RecvStream,
+) -> Result<()> {
+    let start = async {
+        let mut len = [0; 4];
+        recv.read_exact(&mut len).await?;
+        let (pin, action): (Pin, Action) =
+            serde_json::from_slice(&quic::read_frame(&mut recv, len, 4096).await?)?;
+        let peer = Peer {
+            id: conn.remote_id(),
+            pin,
+            helper,
+        };
+        peer.admit(store.clone()).await?;
+        let result = peer
+            .verify(store.clone(), &conn, None, action.clone())
+            .await;
+        let mut open = None;
+        let response = match result {
+            Ok(value) => {
+                if let Action::Open { rows, cols } = action {
+                    open = Some((peer, slot(store.clone()).await?, rows, cols));
+                }
+                Response::Ok(value)
+            }
+            // Keep local configuration and database diagnostics private.
+            Err(_) => Response::Error("declined".into()),
+        };
+        quic::write_frame(&mut send, &serde_json::to_vec(&response)?).await?;
+        if open.is_some() {
+            ensure!(
+                recv.read_u8().await? == 1,
+                "client did not confirm terminal"
+            );
+        }
+        Ok::<_, anyhow::Error>(open)
+    };
+    let Some((peer, permit, rows, cols)) = tokio::time::timeout(TIMEOUT, start).await?? else {
+        send.finish()?;
+        let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
+        return Ok(());
+    };
+    let ticket = peer.clone();
+    let mut cancelled = local(store.clone(), move |s| {
+        s.track_terminal(
+            ticket.id,
+            ticket.helper.is_some(),
+            ticket.pin,
+            Action::Open { rows, cols },
+        )
+    })
+    .await?;
+    tokio::select! {
+        biased;
+        _=&mut cancelled=>Ok(()),
+        r=async {pty::Terminal::start(rows,cols).await?.run(send,recv).await}=>r,
+        r=peer.monitor(store,&conn,None,permit)=>r,
+        _=conn.closed()=>Ok(())
+    }
+}
+
+pub(super) async fn serve(conn: Connection, store: SharedStore, helper: Option<HelperPeer>) {
+    conn.set_max_concurrent_bi_streams(8u32.into());
+    let mut active = JoinSet::new();
+    loop {
+        tokio::select! {
+            Some(_)=active.join_next(),if !active.is_empty()=>{},
+            streams=conn.accept_bi(),if active.len()<8=>{
+                let Ok((send,recv))=streams else {break};
+                active.spawn(inbound(conn.clone(),store.clone(),helper.clone(),send,recv));
+            }
+            _=tokio::time::sleep(Duration::from_secs(30)),if active.is_empty()=>break,
+        }
+    }
+    conn.close(0u32.into(), b"tunnel ended");
+}
+
+struct Open {
+    peer: Peer,
+    conn: Connection,
+    send: SendStream,
+    recv: RecvStream,
+    permit: OwnedSemaphorePermit,
+    req: Request,
+}
+
+async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Open>)> {
+    ensure!(bytes.len() <= 4096, "oversized tunnel request");
+    let req: Request = serde_json::from_slice(bytes).context("invalid Gent tunnel request")?;
+    if req.node.is_none() {
+        let value = local(store, move |s| s.local_tunnels(&req)).await?;
+        return Ok((value, None));
+    }
+    let request = req.clone();
+    let (direct, pin, target) = local(store.clone(), move |s| {
+        let (pin, target) = s.tunnel_target(&request)?;
+        Ok((
+            s.board_transport
+                .upgrade()
+                .context("direct transport offline")?,
+            pin,
+            target,
+        ))
+    })
+    .await?;
+    let permit = if matches!(req.action, Action::Open { .. }) {
+        Some(slot(store.clone()).await?)
+    } else {
+        None
+    };
+    let route = Route::dial(&direct, store.clone(), target).await?;
+    let description = route.description();
+    let Route { conn, helper } = route;
+    let peer = Peer {
+        id: conn.remote_id(),
+        pin,
+        helper,
+    };
+    peer.admit(store.clone()).await?;
+    peer.verify(store.clone(), &conn, Some(&req), Action::Status {})
+        .await?;
+    let (mut send, mut recv) = conn.open_bi().await?;
+    let header = serde_json::to_vec(&(&peer.pin, &req.action))?;
+    quic::write_frame(&mut send, &header).await?;
+    let mut len = [0; 4];
+    recv.read_exact(&mut len)
+        .await
+        .context("tunnel host unavailable")?;
+    let response = quic::read_frame(&mut recv, len, 256 * 1024).await?;
+    peer.verify(store, &conn, Some(&req), Action::Status {})
+        .await?;
+    let mut value = match serde_json::from_slice(&response)? {
+        Response::Error(_) => anyhow::bail!(
+            "destination declined the tunnel operation, check Permissions and the registered identity"
+        ),
+        Response::Ok(value) => value,
+    };
+    ensure!(value.is_object(), "invalid tunnel result");
+    value["route"] = description;
+    value["node"] = json!(peer.pin.node);
+    Ok((
+        value,
+        permit.map(|permit| Open {
+            peer,
+            conn,
+            send,
+            recv,
+            permit,
+            req,
+        }),
+    ))
+}
+
+pub(crate) async fn local_rpc(
+    mut stream: BufReader<UnixStream>,
+    store: SharedStore,
+    bytes: &[u8],
+) -> Result<()> {
+    let (response, open) = match tokio::time::timeout(TIMEOUT, initiate(store.clone(), bytes)).await
+    {
+        Ok(Ok((v, session))) => (Response::Ok(v), session),
+        Ok(Err(e)) => (Response::Error(e.to_string()), None),
+        Err(_) => (
+            Response::Error("Gent tunnel connection timed out".into()),
+            None,
+        ),
+    };
+    let mut bytes = serde_json::to_vec(&response)?;
+    bytes.push(b'\n');
+    tokio::time::timeout(OPERATION, stream.write_all(&bytes)).await??;
+    let Some(Open {
+        peer,
+        conn,
+        mut send,
+        mut recv,
+        permit,
+        req,
+    }) = open
+    else {
+        return Ok(());
+    };
+    ensure!(
+        tokio::time::timeout(OPERATION, stream.read_u8()).await?? == 1,
+        "terminal not confirmed"
+    );
+    send.write_u8(1).await?;
+    let (mut r, mut w) = tokio::io::split(stream);
+    tokio::select! {
+        result=tokio::io::copy(&mut r,&mut send)=>{result?;},
+        result=tokio::io::copy(&mut recv,&mut w)=>{result?;},
+        result=peer.monitor(store,&conn,Some(&req),permit)=>result?,
+    }
+    Ok(())
+}

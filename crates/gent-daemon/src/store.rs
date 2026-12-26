@@ -69,6 +69,7 @@ mod storage_tests;
 mod suspension;
 mod synchronization;
 mod transport_admission;
+mod tunnel;
 mod wake;
 pub(crate) mod wake_jobs;
 mod wake_trigger_route;
@@ -128,6 +129,8 @@ pub struct Store {
     direct_certs: direct::CertificateCache,
     pub(crate) transport_relay: Option<crate::sync::Relay>,
     pub(crate) board_transport: std::sync::Weak<crate::sync::direct::Direct>,
+    active_tunnels: tunnel::Sessions,
+    pub(crate) tunnel_slots: Arc<tokio::sync::Semaphore>,
     home: PathBuf,
     config: Config,
     inbox_config_modified: Option<SystemTime>,
@@ -239,6 +242,7 @@ impl Store {
         wire::schema(&db)?;
         dashboards::schema(&db)?;
         human::schema(&db)?;
+        tunnel::schema(&db)?;
         babysitter::schema(&db)?;
         ordinary_babysitter::schema(&db)?;
         notifications::schema(&db)?;
@@ -315,6 +319,8 @@ impl Store {
             sync_wakeup: Arc::new(Notify::new()),
             sync_health: Arc::default(),
             board_transport: Default::default(),
+            active_tunnels: Default::default(),
+            tunnel_slots: Arc::new(tokio::sync::Semaphore::new(8)),
             transport_relay: None,
             stats_cache: None,
             stats_poll: None,

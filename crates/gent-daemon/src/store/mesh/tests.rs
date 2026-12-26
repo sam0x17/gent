@@ -12,6 +12,8 @@ mod owner_preparation_tests;
 mod removal_tests;
 #[path = "storage_tests.rs"]
 mod storage_tests;
+#[path = "tunnel_tests.rs"]
+mod tunnel_tests;
 
 struct OwnerPeer<'a>(&'a mut Store, String);
 impl Peer for OwnerPeer<'_> {

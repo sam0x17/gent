@@ -63,6 +63,14 @@ def main():
             registered = a.call("gent_register", {"name": "a", "provider": "agents"})[0]
             assert registered["access_route"]["mode"] == "native_stdio"
             aid = registered["agent"]["id"]
+            tunnels = json.loads(cli("permission", "tunnel"))
+            assert tunnels["local"] and not any(tunnels[k] for k in ("requests", "grants", "sessions"))
+            assert json.loads(cli("permission", "tunnel", "allow", "human", "*"))["grants"][0]["scope"] == "human"
+            assert not json.loads(cli("permission", "tunnel", "off"))["grants"]
+            a.call("gent_tunnel", {"action": "approve", "node": "fixture"}, error=True)
+            a.call("gent_tunnel", {"action": "request", "node": "fixture", "chat": aid}, error=True)
+            denial = a.call("gent_tunnel", {"action": "status", "node": "fixture"}, error=True)
+            assert "direct transport" in denial["result"]["content"][0]["text"], denial
             assert a.call("gent_babysit")[0]["enabled"] is True
             for enabled in (False, True):
                 assert a.call("gent_babysit", {"enabled": enabled})[0]["enabled"] is enabled

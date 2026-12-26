@@ -8,12 +8,14 @@ use iroh_relay::{RelayQuicConfig, tls::CaTlsConfig};
 pub(super) enum Kind {
     Chat,
     File,
+    Tunnel,
 }
 impl Kind {
     fn alpn(self) -> &'static [u8] {
         match self {
             Self::Chat => quic::ALPN,
             Self::File => file_chunks::ALPN,
+            Self::Tunnel => tunnel::ALPN,
         }
     }
 }
@@ -21,7 +23,7 @@ impl Kind {
 #[derive(Clone)]
 pub(super) enum Application {
     Chat(Arc<quic::Link>),
-    File(Connection, Arc<HelperPeer>),
+    Stream(Connection, Arc<HelperPeer>),
 }
 #[derive(Clone)]
 pub(super) struct Live {
@@ -40,7 +42,7 @@ impl Live {
         }
         let pin = match &self.application {
             Application::Chat(link) => link.pin.as_deref(),
-            Application::File(_, pin) => Some(pin.as_ref()),
+            Application::Stream(_, pin) => Some(pin.as_ref()),
         };
         pin.is_some_and(HelperPeer::live)
     }
@@ -58,7 +60,8 @@ pub(super) struct Auxiliary {
     pub(super) home_changed: Notify,
     pub(super) reschedule: Notify,
     chats: quic::Pool,
-    incoming_files: Arc<Mutex<BTreeMap<usize, Arc<Proof>>>>,
+    tunnels: Arc<Semaphore>,
+    incoming_streams: Arc<Mutex<BTreeMap<usize, Arc<Proof>>>>,
     live: Mutex<BTreeMap<Pair, Live>>,
     failures: Mutex<BTreeMap<Pair, Instant>>,
     opening: Mutex<BTreeSet<Pair>>,
@@ -94,7 +97,11 @@ impl Auxiliary {
             .relay_mode(RelayMode::Custom(relay_config.clone().into()))
             .ca_tls_config(CaTlsConfig::custom_roots([offer.cert_der.clone().into()]))
             .net_report_config(report)
-            .alpns(vec![Kind::Chat.alpn().to_vec(), Kind::File.alpn().to_vec()])
+            .alpns(vec![
+                Kind::Chat.alpn().to_vec(),
+                Kind::File.alpn().to_vec(),
+                Kind::Tunnel.alpn().to_vec(),
+            ])
             .transport_config(
                 QuicTransportConfig::builder()
                     .max_concurrent_bidi_streams(1u32.into())
@@ -108,6 +115,7 @@ impl Auxiliary {
         Ok(Self {
             endpoint: builder.bind().await?,
             offer: offer.clone(),
+            tunnels: Arc::new(Semaphore::new(8)),
             chats: quic::Pool::for_helper(offer.helper_node.clone()),
             authority,
             home: Mutex::default(),
@@ -115,7 +123,7 @@ impl Auxiliary {
             reschedule: Notify::new(),
             active,
             relay_config,
-            incoming_files: Arc::default(),
+            incoming_streams: Arc::default(),
             live: Mutex::default(),
             failures: Mutex::default(),
             opening: Mutex::default(),
@@ -166,7 +174,7 @@ impl Auxiliary {
     pub(super) fn in_use(&self) -> bool {
         !self.live.lock().expect("helper links poisoned").is_empty()
             || !self
-                .incoming_files
+                .incoming_streams
                 .lock()
                 .expect("helper incoming files poisoned")
                 .is_empty()
@@ -178,7 +186,7 @@ impl Auxiliary {
             s.proof.conn.close_reason().is_none() && s.proof.selected() == Some(PathKind::Direct)
         });
         let mut files = self
-            .incoming_files
+            .incoming_streams
             .lock()
             .expect("helper incoming files poisoned");
         files.retain(|_, proof| {
@@ -238,13 +246,14 @@ impl Auxiliary {
                 });
                 Application::Chat(link)
             }
-            Kind::File => {
+            Kind::File | Kind::Tunnel => {
                 if !live.contains_key(&pair)
-                    && live.keys().filter(|(_, k)| *k == Kind::File).count() >= 2
+                    && live.keys().filter(|(_, k)| *k == kind).count()
+                        >= if kind == Kind::Tunnel { 8 } else { 2 }
                 {
                     return None;
                 }
-                Application::File(conn.clone(), Arc::new(pin))
+                Application::Stream(conn.clone(), Arc::new(pin))
             }
         };
         let saved = Live {
@@ -329,22 +338,26 @@ impl Auxiliary {
         connected
     }
 
-    fn serve_file(&self, proof: Arc<Proof>, pin: HelperPeer, capacity: Arc<Semaphore>) {
+    fn serve_stream(&self, proof: Arc<Proof>, pin: HelperPeer, capacity: Arc<Semaphore>) {
         let Ok(permit) = capacity.try_acquire_owned() else {
             return;
         };
         let id = proof.conn.stable_id();
         let conn = proof.conn.clone();
-        self.incoming_files
+        self.incoming_streams
             .lock()
             .expect("helper incoming files poisoned")
             .insert(id, proof);
-        let files = Arc::downgrade(&self.incoming_files);
+        let files = Arc::downgrade(&self.incoming_streams);
         let store = self.store.clone();
         let metrics = self.metrics.clone();
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = file_chunks::serve(&conn, store, &metrics, Some(pin)).await;
+            if conn.alpn() == tunnel::ALPN {
+                tunnel::serve(conn, store, Some(pin)).await;
+            } else {
+                let _ = file_chunks::serve(&conn, store, &metrics, Some(pin)).await;
+            }
             if let Some(files) = files.upgrade() {
                 files
                     .lock()
@@ -377,7 +390,10 @@ impl Auxiliary {
             alpn if alpn == Kind::Chat.alpn() => {
                 self.install(proof, pin, Kind::Chat, false)?;
             }
-            alpn if alpn == Kind::File.alpn() => self.serve_file(proof, pin, files),
+            alpn if alpn == Kind::Tunnel.alpn() => {
+                self.serve_stream(proof, pin, self.tunnels.clone())
+            }
+            alpn if alpn == Kind::File.alpn() => self.serve_stream(proof, pin, files),
             _ => return None,
         }
         Some(())

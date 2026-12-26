@@ -136,6 +136,7 @@ impl Output {
             Some(C::History { .. }) => "History",
             Some(C::Transport { .. }) => "Transport",
             Some(C::Mcp { .. }) => "MCP",
+            Some(C::Tunnel { .. }) => "Tunnel",
         };
         Self {
             json: cli.json || protocol,

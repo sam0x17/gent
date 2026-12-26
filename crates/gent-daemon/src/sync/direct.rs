@@ -23,6 +23,7 @@ mod path;
 mod pull;
 mod quic;
 pub(crate) mod session;
+pub(crate) mod tunnel;
 pub(crate) mod wake_triggers;
 
 const DIAL: Duration = Duration::from_millis(250);
@@ -139,6 +140,7 @@ impl Direct {
                 board_grant::ALPN.to_vec(),
                 chat_rename::ALPN.to_vec(),
                 wake_triggers::ALPN.to_vec(),
+                tunnel::ALPN.to_vec(),
             ])
             .transport_config(
                 QuicTransportConfig::builder()
@@ -502,6 +504,8 @@ async fn listen(
                             let _ = chat_rename::serve(&conn,store).await;
                         }
                         conn.close(0u32.into(),b"rename session ended");
+                    } else if conn.alpn() == tunnel::ALPN {
+                        tunnel::serve(conn, store, None).await;
                     } else if conn.alpn() == wake_triggers::ALPN {
                         if let Ok(_slot) = trigger_limit.try_acquire() {
                             let _ = wake_triggers::serve(&conn, store).await;

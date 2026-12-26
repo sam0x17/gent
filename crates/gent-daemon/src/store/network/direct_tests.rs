@@ -686,6 +686,8 @@ mod board_grant_tests;
 
 #[path = "direct_trigger_tests.rs"]
 mod direct_trigger_tests;
+#[path = "direct_tunnel_tests.rs"]
+mod direct_tunnel_tests;
 
 #[tokio::test]
 async fn stale_direct_receiver_rechecks_authority_for_the_same_authenticated_endpoint() -> Result<()>

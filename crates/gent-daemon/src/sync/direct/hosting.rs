@@ -79,6 +79,12 @@ impl Drop for Hosting {
     }
 }
 
+#[cfg(test)]
+fn interface_addresses() -> Vec<IpAddr> {
+    vec![std::net::Ipv4Addr::LOCALHOST.into()]
+}
+
+#[cfg(not(test))]
 fn interface_addresses() -> Vec<IpAddr> {
     let mut ips: Vec<_> = netdev::get_interfaces()
         .into_iter()
