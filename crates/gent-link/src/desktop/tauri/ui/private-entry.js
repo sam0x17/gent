@@ -123,7 +123,7 @@ window.gentPrivateEntry = (api, invalidate, link) => {
       // Inserting the controls grows a row without resizing the feed.
       // Keep a reader already at the latest message pinned to its field.
       const feed = box.closest(".feed");
-      const atEnd = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
+      const atEnd = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2;
       render(item, ready, binding, prompt);
       if (atEnd) feed.scrollTop = feed.scrollHeight;
     } catch {

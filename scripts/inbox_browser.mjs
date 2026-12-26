@@ -1,6 +1,7 @@
 import { privateFixture } from "./private_entry_browser.mjs";
 import { ownerProfile } from "./owner_profile_browser.mjs";
 import { messageFormatting } from "./message_format_browser.mjs";
+import { checkTimeline } from "./inbox_timeline_browser.mjs";
 // Optional end-to-end tests run by smoke_inbox.py --browser. Install
 // playwright-core outside the repository and set NODE_PATH and CHROME.
 import { createRequire } from "node:module";
@@ -32,7 +33,7 @@ async function paired() {
   await page.locator("input[type=password]").fill(key);
   await click("Connect");
   await click("Needs input");
-  await page.locator(".ib-list button").filter({ hasText: "Run tests?" }).first().click();
+  await page.locator(".ib-list button").filter({ hasText: "Run tests?" }).filter({hasText:"Needs input"}).click();
   await find("No").first().waitFor();
   await snap("phone");
   await find("No").first().dblclick();
@@ -1413,11 +1414,12 @@ async function desktop() {
   await search.fill("");
   const original = page.locator(".feed .post").filter({hasText:"Run tests?"})
     .filter({has:page.locator(".thread-link").filter({hasText:"4 replies"})});
+  const originalId = await original.getAttribute("data-id");
   await original.locator(".thread-link").click();
   await page.locator(".thread-feed").getByText("Attached extra.txt", { exact: true }).first().waitFor();
   await back.click();
   await page.locator('#side-list [title="Needs input"]').click();
-  const answered = page.locator(".feed .post").filter({has:page.locator(".post-text").filter({hasText:"Run tests?"})}).first();
+  const answered = page.locator('.feed .post[data-id="' + originalId + '"]');
   const handled = answered.getByRole("checkbox", {name:"Handled",exact:true});
   const read = answered.getByRole("checkbox", {name:"Read",exact:true});
   await answered.getByText("Answered", {exact:true}).waitFor();
@@ -1588,6 +1590,7 @@ async function alerts() {
       return m;
     };
     const entry = privateFixture();
+    let limit = Infinity;
     const handle = (req) => {
       if (req.secret_review || req.secret_submit) return entry.handle(req);
       if (req === "directory") return [];
@@ -1605,10 +1608,11 @@ async function alerts() {
       if (["revision", "settings"].includes(a.kind)) return settings();
       if (a.kind === "overview") return { inbox:"test", pending:pending.filter(m => m.needs_input).length };
       if (a.kind === "list" || a.kind === "activity") {
-        const messages = pending.filter(m => !a.thread || a.thread === m.thread)
+        const messages = pending.filter(m => (!a.thread || a.thread === m.thread) &&
+            (!a.roots || m.thread === m.id) && (!a.after || m.seq < a.after))
           .map(m => m.question || m.secret_entry ? {...m,handled:!m.needs_input} : m)
           .filter(m => a.handled == null || m.handled === a.handled);
-        return {messages, next:null};
+        return {messages:messages.slice(0,limit), next:messages.length > limit ? messages[limit-1].seq : null};
       }
       const item = pending.find((m) => m.id === a.message_id);
       if (a.kind === "handle") {
@@ -1805,6 +1809,10 @@ async function alerts() {
       await page.evaluate(() => window.gentInbox.desktop.channel({}));
     }
     await entry.test(page, mobile, post, () => revision++);
+    if (mobile && await page.locator(".ib-back").isVisible()) await page.locator(".ib-back").click();
+    pending.length = 0;
+    limit = 20;
+    await checkTimeline(page, mobile, post);
     assert.equal(replies.length,1);
     assert.deepEqual(errors, []);
     console.log(

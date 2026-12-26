@@ -688,6 +688,7 @@ window.gentInbox = (() => {
   }
   function message(m, messages) {
     const card = el("article");
+    card.dataset.id = m.id;
     card.dataset.own = m.user;
     card.dataset.active = active === m.id;
     const heading = line(el("strong", m.user ? "You" : m.name), when(m));
@@ -733,8 +734,42 @@ window.gentInbox = (() => {
     if (active === m.id) {
       tagsFor(m, card);
       composer(card, m);
-    } else card.append(button(m.needs_input ? "Answer" : "Reply", () => open(m)));
+    } else card.append(button(m.needs_input ? "Answer" : "Reply", () => open(m, true)));
     return card;
+  }
+  // API pages run backwards for pagination. Merge the displayed timestamps
+  // without changing that cursor order, including on a partial cache hit.
+  function timeline(messages) {
+    return messages.slice().sort((a, b) => a.at - b.at || a.seq - b.seq);
+  }
+  // Anchor to a visible message, not to total height. Earlier pages, a new
+  // arrival and a removal can all land in the same refresh.
+  function readingPosition(box) {
+    if (!box?.clientHeight || box.scrollHeight - box.scrollTop - box.clientHeight <= 2) return null;
+    const top = box.getBoundingClientRect().top;
+    const marks = [];
+    for (const row of box.children) {
+      if (!row.dataset.id) continue;
+      const rect = row.getBoundingClientRect();
+      if (rect.bottom > top) marks.push([row.dataset.id, rect.top - top]);
+      if (marks.length === 2) break;
+    }
+    return { y: box.scrollTop, marks };
+  }
+  function placeReader(box, position) {
+    if (!position) {
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+    const top = box.getBoundingClientRect().top;
+    for (const [id, offset] of position.marks) {
+      const row = [...box.children].find(item => item.dataset.id === id);
+      if (row) {
+        box.scrollTop += row.getBoundingClientRect().top - top - offset;
+        return;
+      }
+    }
+    box.scrollTop = position.y;
   }
   async function pageThrough(query, depth, kind = "list", anchor) {
     let messages = [],
@@ -761,13 +796,13 @@ window.gentInbox = (() => {
     const entries = new Map();
     for (const m of [...open.messages, ...done.messages])
       if (m.handled != null || m.question || m.secret_entry) entries.set(m.id, m);
-    const messages = [...entries.values()].sort((a,b) => Number(b.needs_input) - Number(a.needs_input));
+    const messages = [...entries.values()].sort((a,b) => b.seq - a.seq);
     return {messages, next:open.next || done.next};
   }
-  let activeMessage;
-  async function open(m) {
+  let activeMessage, listPosition;
+  async function open(m, pinpoint = false) {
     activeMessage = { seq: m.seq };
-    if (thread !== m.thread) threadDepth = listDepth;
+    if (thread !== m.thread) threadDepth = 1;
     thread = m.thread;
     active = m.id;
     view = "list";
@@ -776,9 +811,10 @@ window.gentInbox = (() => {
       desktop.target(m);
     }
     await load();
-    if (desktop) {
-      desktop.reveal();
-    } else root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
+    if (pinpoint) {
+      if (desktop) desktop.reveal();
+      else root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
+    }
   }
   function back() {
     active = activeMessage = null;
@@ -786,6 +822,7 @@ window.gentInbox = (() => {
     return load();
   }
   async function messages(panel, version) {
+    panel.className = "ib-conversations";
     const list = el("div", null, "ib-list"),
       detail = el("div", null, "ib-thread"),
       layout = el("div", null, "ib-layout");
@@ -829,7 +866,7 @@ window.gentInbox = (() => {
     if (version !== generation) return;
     // Root pages already contain one item per thread. In Needs input
     // each individual question gets a row, even within the same thread.
-    for (const m of page.messages) {
+    for (const m of timeline(page.messages)) {
       const needs = m.needs_input, unread = !m.read || m.unread_replies;
       const row = button("", () => open(m));
       row.setAttribute("aria-current", String(pending ? active === m.id : thread === m.thread));
@@ -840,6 +877,7 @@ window.gentInbox = (() => {
         ...(needs || pending ? [el("span", needs ? "Needs input" : "Handled", "ib-state")] : []),
       );
       const tile = el("div", null, "ib-thread-tile");
+      tile.dataset.id = m.id;
       tile.append(row, group(...tags.badges(m, filterTag)));
       list.append(tile);
     }
@@ -852,16 +890,18 @@ window.gentInbox = (() => {
         ),
       );
     if (page.next)
-      list.append(
+      list.prepend(
         button("Older threads", () => {
           listDepth++;
           return load();
         }),
       );
     layout.dataset.open = !!opened;
+    list.dataset.view = JSON.stringify([config.inbox, pending, filter]);
     if (opened) {
+      detail.dataset.view = thread;
       threadDepth = opened.loaded;
-      detail.append(button("‹ All threads", back, "ib-back"));
+      top.prepend(button("‹ All threads", back, "ib-back"));
       if (opened.next)
         detail.append(
           button("Earlier messages", () => {
@@ -870,7 +910,7 @@ window.gentInbox = (() => {
           }),
         );
       if (!opened.messages.some(m => m.id === active)) active = opened.messages[0]?.id;
-      for (const m of opened.messages.slice().reverse()) detail.append(message(m, opened.messages));
+      for (const m of timeline(opened.messages)) detail.append(message(m, opened.messages));
     } else detail.append(el("div", "Select a thread to read and reply.", "ib-empty"));
     layout.append(list, detail);
   }
@@ -884,6 +924,7 @@ window.gentInbox = (() => {
     refreshing = false;
     window.gentUI?.checking("inbox", false);
     drafts.clear();
+    listPosition = null;
     desktop?.clearCache();
     profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
@@ -1004,16 +1045,27 @@ window.gentInbox = (() => {
       if (view === "settings") settings(panel);
       else await messages(panel, version);
       if (version !== generation) return;
-      const scroll = root.scrollTop,
-        listScroll = root.querySelector(".ib-list")?.scrollTop || 0;
+      const scroll = root.scrollTop;
+      const positions = [];
+      for (const box of panel.querySelectorAll(".ib-list, .ib-thread")) {
+        const previous = root.querySelector("." + box.className);
+        if (!box.dataset.view) continue;
+        const same = previous?.dataset.view === box.dataset.view;
+        // On a narrow screen the list has no layout while its thread is open.
+        // Keep its last visible anchor until the reader returns.
+        if (box.classList.contains("ib-list")) {
+          if (!same) listPosition = null;
+          else if (previous.clientHeight) listPosition = readingPosition(previous);
+          positions.push([box, listPosition]);
+        } else positions.push([box, same ? readingPosition(previous) : null]);
+      }
       const focused = root.contains(document.activeElement)
         ? Array.from(root.querySelectorAll("input,textarea,select")).indexOf(document.activeElement)
         : -1;
       const caret = document.activeElement?.selectionStart;
       root.replaceChildren(header, error, panel);
       if (view === "settings") void refreshHosts().catch(fail);
-      const list = root.querySelector(".ib-list");
-      if (list) list.scrollTop = listScroll;
+      for (const [box, position] of positions) placeReader(box, position);
       const control = root.querySelectorAll("input,textarea,select")[focused];
       if (control) {
         control.focus({ preventScroll: true });
@@ -1114,7 +1166,7 @@ window.gentInbox = (() => {
     const review = async () => {
       dismiss();
       selectTab?.();
-      await open(m);
+      await open(m, true);
     };
     if (visible()) {
       quick(m, buttons, async (v) => {
@@ -1304,6 +1356,9 @@ window.gentInbox = (() => {
         button,
         selectable,
         when,
+        timeline,
+        readingPosition,
+        placeReader,
         status,
         pageThrough,
         questionPage,
@@ -1356,8 +1411,7 @@ window.gentInbox = (() => {
     leave() {
       generation++;
       refreshing = false;
-      desktop.clearPrivateEntry();
-      desktop.cancelSearch();
+      desktop.leave();
       window.gentUI.checking("inbox", false);
     },
     desktop,

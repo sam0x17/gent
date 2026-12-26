@@ -6,6 +6,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
   function broadcast(copies, counts, expanded, selected) {
     const first = copies[0];
     const row = el("div", null, "post broadcast");
+    row.dataset.id = first.id;
     const content = el("div", null, "post-content");
     const heading = el("div", null, "post-head");
     const delivered = copies.filter((m) => m.delivery === "delivered").length;
@@ -132,7 +133,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     const groups = new Map();
     const timeline = [];
     const expanded = new Set([...feed.querySelectorAll(".deliveries[open]")].map(d => d.dataset.submission));
-    for (const m of page.messages.slice().reverse()) {
+    for (const m of api.timeline(page.messages)) {
       const batch = m.user && !m.reply_to && m.submission;
       if (batch && groups.has(batch)) groups.get(batch).push(m);
       else {

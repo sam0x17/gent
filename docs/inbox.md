@@ -17,7 +17,7 @@ it connected.
 
 The circle next to a chat’s messages uses its [Gent icon and color](providers.md#set-a-chat-icon-and-color). The chat can update that avatar independently of its hashtag.
 
-**Needs input** keeps a history of questions, with outstanding ones first.
+**Needs input** keeps open and handled questions together in time order.
 Reading a question never answers it. Each new subject starts a thread.
 Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
@@ -127,8 +127,12 @@ filter. Use **Back** and **Forward** in the toolbar to return to a view. Search 
 message text and sender names within the selected view. **Earlier messages**
 loads the next page.
 
-**All messages** and tag rooms show each conversation once, ordered by
-its latest activity. Click a message or its reply count to open the thread
+Chats, Inbox filters, tag rooms and threads open at the bottom, with the
+newest message last. Scroll up to read history. New arrivals stay below
+you until you scroll back down. Loading earlier messages keeps your place.
+
+**All messages** and tag rooms show each conversation once. Replies update
+the count without moving the original post. Click a message or its reply count to open the thread
 in the main pane. **Back** returns to the filter, scroll position and draft
 you left. **Reply** targets the exact message you selected and keeps the
 reply in the same thread. In a shared room it goes only to that chat.
@@ -139,8 +143,8 @@ A red dot marks an unread message. Check **Read** to mark it read or clear
 the checkbox to mark it unread again. Opening, scrolling and dismissing
 notifications leave read state alone.
 
-**Needs input** lists open questions first and keeps completed ones under
-**Handled**. Only open questions count toward its badge. Replying to a
+**Needs input** keeps a question in place when its **Handled** checkbox
+changes. Only open questions count toward its badge. Replying to a
 question or resolving it in the originating chat marks it handled.
 Check **Handled** to set it aside without sending a reply. Clear the
 checkbox to flag it for follow-up. Neither change affects **Read**.

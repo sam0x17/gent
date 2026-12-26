@@ -49,7 +49,7 @@ window.gentActivity = (api) => {
     lastHeight;
   feed.addEventListener("scroll", () => {
     if (feed.clientWidth === lastWidth && feed.clientHeight === lastHeight)
-      anchored = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
+      anchored = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2;
   });
   new ResizeObserver(() => {
     lastWidth = feed.clientWidth;
@@ -81,7 +81,9 @@ window.gentActivity = (api) => {
   const pages = new Map();
   const roots = () => !center().chat() && !query.pending && !query.unread && !query.search;
   const key = () => JSON.stringify([query, depth, !!center().chat()]);
-  const viewKey = () => conversation || key();
+  // Fetching older pages expands this view. Keep its rows mounted while
+  // loading instead of replacing them with a preview of the first page.
+  const viewKey = () => conversation || JSON.stringify([query, !!center().chat()]);
   const all = JSON.stringify([{}, 1, false]);
   let savedScroll, renderedKey, returnPage, revealAfterLoad;
   function remember(id, data) {
@@ -105,7 +107,13 @@ window.gentActivity = (api) => {
     const partial = pool && !query.search && pool.messages.filter(matches);
     const next = exact || (partial?.length && { messages: partial, next: null }) ||
       (conversation && {messages:[]});
-    if (renderedKey === viewKey() && page && root.classList.contains("activity")) return;
+    if (renderedKey === viewKey() && page && root.classList.contains("activity")) {
+      if (jump) {
+        feed.scrollTop = feed.scrollHeight;
+        anchored = true;
+      }
+      return;
+    }
     if (config && next) {
       // Show the clicked message and its known replies synchronously, even
       // if the current filter excludes other parts of the conversation.
@@ -126,12 +134,7 @@ window.gentActivity = (api) => {
           return message;
         }) };
       }
-      const restoring = savedScroll != null;
       render(config, next, preview, true);
-      if (conversation && !restoring) {
-        reveal();
-        revealAfterLoad = selected;
-      }
     } else {
       page = null;
       compose.replaceChildren();
@@ -225,7 +228,7 @@ window.gentActivity = (api) => {
   }
   function reset() {
     secrets.clear();
-    returnPage = savedScroll = renderedKey = undefined;
+    returnPage = savedScroll = renderedKey = revealAfterLoad = undefined;
     clearTimeout(queryTimer);
     search.value = "";
     query = {};
@@ -579,7 +582,11 @@ window.gentActivity = (api) => {
       const p = byId.get(m.reply_to);
       const summary = p ? (p.user ? "You" : p.name) + "  " + api.excerpt(p, 100)
         : "In reply to " + m.reply_to.slice(0, 8);
-      const quote = api.selectable(el("div", summary, "quote"), () => { select(p || m, true); reveal(); });
+      const quote = api.selectable(el("div", summary, "quote"), () => {
+        if (!conversation) revealAfterLoad = (p || m).id;
+        select(p || m, true);
+        reveal();
+      });
       quote.dataset.messageText = "quote:" + m.id;
       quote.prepend(icon("corner-up-left", 14));
       content.append(quote);
@@ -837,11 +844,7 @@ window.gentActivity = (api) => {
     for (const m of next.messages)
       if (settings.chats[m.chat]?.chat_tag && !agents.some((a) => a.id === m.chat))
         agents.push({ id: m.chat, name: m.name });
-    const prev = feed.scrollHeight - feed.scrollTop;
-    const oldY = feed.scrollTop;
-    const tail = (conversation ? thread : page)?.messages.at(-1)?.id;
-    const questions = query.pending && !conversation;
-    const bottom = !questions && (jump || anchored || prev - feed.clientHeight < 32);
+    const reading = jump ? null : api.readingPosition(feed);
     const fields = () => [
       ...compose.querySelectorAll(".reply-form input,.reply-form select,.reply-form textarea"),
     ];
@@ -862,7 +865,7 @@ window.gentActivity = (api) => {
       selectedMessage = null;
     }
     renderedKey = viewKey();
-    if (!conversation && selected == null && (!cached || pages.has(renderedKey)))
+    if (!conversation && selected == null && (!cached || pages.has(key())))
       selected = room() ? "" : (page.messages.find((m) => !m.user) || page.messages[0])?.id;
     if (current()) selectedMessage = current();
     const shown = conversation ? thread || {messages:[]} : page;
@@ -887,19 +890,7 @@ window.gentActivity = (api) => {
       ids.set(m.id, m);
       if (!conversation) counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
     }
-    const posts = [];
-    rooms.append(posts, shown, feed, counts, selected, m => article(m, ids, counts), settings, ids);
-    if (questions && posts.length) {
-      // Needs input is a work list. Keep outstanding requests at the top.
-      const earlier = rows.pop();
-      const ordered = posts.reverse();
-      for (const open of [true, false]) {
-        const group = ordered.filter(row => !!ids.get(row.dataset.id)?.needs_input === open);
-        if (!group.length) continue;
-        rows.push(el("h2", open ? "Needs input" : "Handled", "question-group"), ...group);
-      }
-      if (earlier) rows.push(earlier);
-    } else rows.push(...posts);
+    rooms.append(rows, shown, feed, counts, selected, m => article(m, ids, counts), settings, ids);
     if (!shown.messages.length)
       rows.push(conversation ? el("p", removing.size ? "Deleting message…" : "Loading thread…",
         "feed-empty muted") : emptyFeed());
@@ -922,16 +913,12 @@ window.gentActivity = (api) => {
     // Restore the previous width before measuring wrapped messages.
     center().drawSide();
     center().layout();
-    feed.scrollTop = questions ? (jump ? 0 : oldY) : bottom
-      ? feed.scrollHeight
-      : tail === shown.messages.at(-1)?.id
-        ? oldY
-        : feed.scrollHeight - prev;
-    anchored = bottom;
+    api.placeReader(feed, reading);
+    anchored = !reading;
     jump = false;
     if (savedScroll != null) {
       feed.scrollTop = savedScroll;
-      anchored = feed.scrollHeight - feed.scrollTop - feed.clientHeight < 32;
+      anchored = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2;
       savedScroll = undefined;
     }
     if (restore && input.isConnected && document.activeElement !== input) {
@@ -1079,7 +1066,7 @@ window.gentActivity = (api) => {
     const visibleRows = quickRows.filter(m => !removing.has(m.id));
     if (!visibleRows.length && !quickError)
       dock.append(el("p", overview ? "No messages here." : "Checking Inbox…", "muted"));
-    for (const m of visibleRows.slice(0, 4)) {
+    for (const m of api.timeline(visibleRows).slice(-4)) {
       const review = async () => {
         center().navigate("inbox");
         target(m);
@@ -1156,6 +1143,13 @@ window.gentActivity = (api) => {
     cancelSearch() {
       clearTimeout(queryTimer);
       search.value = query.search || "";
+    },
+    leave() {
+      // A new visit follows the latest message. History navigation supplies
+      // its own position via restore() and takes precedence.
+      jump = true;
+      secrets.clear();
+      this.cancelSearch();
     },
     editor: api.editor,
     openSettings: () => api.configure(center().chat()?.id || query.chat),

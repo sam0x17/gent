@@ -48,18 +48,35 @@ body[data-mobile] .toolbar {
   font-size: 13px;
   font-weight: 650;
 }
+body[data-mobile] #inbox:has(.ib-conversations),
+#inbox .ib-conversations {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
 #inbox .ib-layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   grid-template-columns: minmax(270px, 34%) minmax(0, 1fr);
   gap: 20px;
 }
-#inbox .ib-list {
-  align-self: start;
-  display: grid;
-  gap: 4px;
-  grid-template-columns: minmax(0, 1fr);
-  max-height: calc(100dvh - 176px);
+#inbox :is(.ib-list, .ib-thread) {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
   overflow: auto;
+  overflow-anchor: none;
+}
+#inbox :is(.ib-list, .ib-thread) > * {
+  flex: none;
+}
+#inbox .ib-list { gap: 4px }
+#inbox .ib-list > .ib-thread-tile:first-child,
+#inbox .ib-thread > article:first-child {
+  margin-top: auto;
 }
 #inbox .ib-thread-tile > button {
   padding: 13px;
@@ -207,10 +224,7 @@ body[data-mobile] .toolbar {
     top: -14px;
   }
   #inbox .ib-layout {
-    display: block;
-  }
-  #inbox .ib-list {
-    max-height: none;
+    grid-template-columns: minmax(0, 1fr);
   }
   #inbox .ib-layout[data-open="true"] .ib-list,
   #inbox .ib-layout[data-open="false"] .ib-thread {
@@ -253,7 +267,7 @@ body[data-mobile] .toolbar {
   text-underline-offset: 3px;
 }
 @media (max-width: 740px) {
-  #inbox:has(.ib-layout[data-open="true"]) .ib-top {
+  #inbox:has(.ib-layout[data-open="true"]) .ib-top > :not(.ib-back) {
     display: none;
   }
 }

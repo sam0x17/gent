@@ -13,7 +13,9 @@
 .avatar[data-tone="4"] {--tone:var(--rose)}
 .avatar[data-color] {--tone:var(--tag-tone)}
 .avatar svg {width:50%;height:50%}
-.feed {overflow:auto;flex:1;min-height:0;padding:6px 0;scrollbar-width:thin}
+.feed {display:flex;flex-direction:column;overflow:auto;overflow-anchor:none;flex:1;min-height:0;padding:6px 0;scrollbar-width:thin}
+.feed>* {flex:none}
+.feed>.post:first-child {margin-top:auto}
 .feed-empty {display:grid;justify-items:center;gap:10px;padding:20vh 22px 12px;text-align:center}
 .feed-empty>svg,.feed-empty p {color:var(--muted)}
 .earlier {display:block;margin:10px auto;font-size:12px}
@@ -98,7 +100,6 @@
 #inbox .thread-feed .post-tools button.thread-link {display:none}
 .message-flags {display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 13px;margin-left:auto}
 #dock .message-flags {display:flex;justify-content:flex-end}
-#inbox .question-group {margin:10px 22px 6px;padding:6px 0;border-bottom:var(--line);font-size:13px;color:var(--muted)}
 #inbox .read-control,#dock .read-control {
   display:inline-flex;gap:5px;align-items:center;min-height:24px;width:auto;
   margin:0;font-size:12px;color:var(--muted);cursor:pointer;

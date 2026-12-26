@@ -1859,11 +1859,22 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
     let page = owner(&mut p, 0, roots())?;
     let messages = &page["messages"];
     assert_eq!(messages.as_array().unwrap().len(), 2);
-    assert_eq!(messages[0]["id"], root);
-    assert_eq!(messages[1]["id"], other);
-    assert_eq!(messages[0]["reply_count"], 2);
-    assert_eq!(messages[0]["unread_replies"], 1);
-    assert!(messages[0]["reply_to"].is_null());
+    // The wire pages are newest first. Replying leaves the older root in
+    // place even when it falls on the other side of a page cursor.
+    assert_eq!(messages[0]["id"], other);
+    assert_eq!(messages[1]["id"], root);
+    assert_eq!(messages[1]["reply_count"], 2);
+    assert_eq!(messages[1]["unread_replies"], 1);
+    assert!(messages[1]["reply_to"].is_null());
+    let earlier = gent_protocol::inbox::Activity {
+        after: messages[0]["seq"].as_i64(),
+        roots: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        owner(&mut p, 0, Action::Activity(earlier))?["messages"],
+        json!([messages[1]])
+    );
     for query in [
         gent_protocol::inbox::Activity {
             handled: Some(false),
@@ -1894,7 +1905,7 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
     );
     owner(&mut p, 0, Action::Read { message_id: child })?;
     assert_eq!(
-        owner(&mut p, 0, roots())?["messages"][0]["unread_replies"],
+        owner(&mut p, 0, roots())?["messages"][1]["unread_replies"],
         0
     );
     let inbox = owner(&mut p, 0, Action::Revision)?["inbox"]

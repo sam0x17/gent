@@ -173,9 +173,10 @@ impl StoreSession<'_> {
             ensure!(filter == explicit, "chat and tag filters disagree");
         }
         let chat = chat.or(tag_chat);
-        // Root views paginate by last activity. An out-of-order or deleted
-        // root falls back to one surviving message, keeping replies reachable.
-        let (group, order, count, extra) = if roots {
+        // Page by the visible post itself. A reply updates the counter without
+        // moving the root across a page boundary. If the original is missing,
+        // show the first surviving message so the thread remains reachable.
+        let (group, count, extra) = if roots {
             ensure!(
                 open.is_none() && thread.is_none() && !unread && search.is_empty(),
                 "incompatible thread filters"
@@ -184,27 +185,26 @@ impl StoreSession<'_> {
                 "JOIN (
                 SELECT coalesce(max(CASE WHEN substr(x.k,3)=json_extract(x.doc,'$.thread')
                                         THEN x.seq END),min(x.seq)) AS root,
-                       max(x.seq) AS latest, count(*) AS copies,
+                       count(*) AS copies,
                        sum(NOT json_extract(x.doc,'$.user') AND y.seq IS NULL) AS unread
                 FROM human_items x
                 LEFT JOIN human_items y ON y.k='read/'||substr(x.k,3) AND y.unread=0
                 WHERE x.k GLOB 'm/*' AND x.deleted=0
                 GROUP BY json_extract(x.doc,'$.thread')
               ) g ON g.root=m.seq",
-                "g.latest",
                 "g.copies",
                 "g.unread",
             )
         } else {
-            ("", "m.seq", "1", "0")
+            ("", "1", "0")
         };
         let mut q=self.db.prepare(&format!("SELECT m.seq,m.doc,q.closed,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card,
-             q.manual,{order},{count},{extra}
+             q.manual,{count},{extra}
          FROM human_items m {group}
          JOIN human_questions q ON q.seq=m.seq
          LEFT JOIN human_items r ON r.k='read/'||substr(m.k,3) AND r.unread=0
          LEFT JOIN human_items d ON d.k='received/'||substr(m.k,3)
-         WHERE m.k GLOB 'm/*' AND m.deleted=0 AND {order}<?1
+         WHERE m.k GLOB 'm/*' AND m.deleted=0 AND m.seq<?1
            AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)
            AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
                (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND x.deleted=0 AND t.value=?3))
@@ -220,7 +220,7 @@ impl StoreSession<'_> {
            AND (?8 IS NULL OR EXISTS (
                 SELECT 1 FROM json_each(coalesce((SELECT doc FROM human_items
                 WHERE k='retag/'||json_extract(m.doc,'$.id')),m.doc),'$.tags') t WHERE t.value=?8))
-         ORDER BY {order} DESC LIMIT 65"))?;
+         ORDER BY m.seq DESC LIMIT 65"))?;
         let mut rows = q.query(params![
             after.unwrap_or(i64::MAX),
             thread,
@@ -244,7 +244,7 @@ impl StoreSession<'_> {
                 next = Some(last);
                 break;
             }
-            last = row.get(7)?;
+            last = row.get(0)?;
             let Doc::Entry(mut e) = serde_json::from_str(&body)? else {
                 continue;
             };
@@ -308,10 +308,10 @@ impl StoreSession<'_> {
                 obj.insert("handled".into(), json!(handled));
             }
             if roots {
-                obj.insert("reply_count".into(), json!(row.get::<_, i64>(8)? - 1));
+                obj.insert("reply_count".into(), json!(row.get::<_, i64>(7)? - 1));
                 obj.insert(
                     "unread_replies".into(),
-                    json!(row.get::<_, i64>(9)? - i64::from(!e.user && !row.get::<_, bool>(3)?)),
+                    json!(row.get::<_, i64>(8)? - i64::from(!e.user && !row.get::<_, bool>(3)?)),
                 );
             }
             if let Some(secret) = secret {
