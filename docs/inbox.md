@@ -17,9 +17,9 @@ it connected.
 
 The circle next to a chat’s messages uses its [Gent icon and color](providers.md#set-a-chat-icon-and-color). The chat can update that avatar independently of its hashtag.
 
-A question stays under **Needs input** until you answer it or the originating
-chat marks it answered or withdraws it. Reading it never answers it. Each
-new subject starts a thread. Open any message and choose **Reply** to keep
+**Needs input** keeps a history of questions, with outstanding ones first.
+Reading a question never answers it. Each new subject starts a thread.
+Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
 
 ## Your profile
@@ -127,15 +127,26 @@ filter. Use **Back** and **Forward** in the toolbar to return to a view. Search 
 message text and sender names within the selected view. **Earlier messages**
 loads the next page.
 
-Click a message to open its thread in the main pane. **Back** returns to
-the filter, scroll position and draft you left. **Reply** lets you reply
-inline. In a shared room, a reply goes only to the selected chat.
+**All messages** and tag rooms show each conversation once, ordered by
+its latest activity. Click a message or its reply count to open the thread
+in the main pane. **Back** returns to the filter, scroll position and draft
+you left. **Reply** targets the exact message you selected and keeps the
+reply in the same thread. In a shared room it goes only to that chat.
+Search, **Unread** and **Needs input** can take you directly to a reply.
+If the original post was deleted, a surviving reply opens the thread.
 
 A red dot marks an unread message. Check **Read** to mark it read or clear
 the checkbox to mark it unread again. Opening, scrolling and dismissing
-notifications leave read state alone. A question stays in **Needs input**
-until answered or resolved. Reversing a read marker syncs to other devices
-once they support it.
+notifications leave read state alone.
+
+**Needs input** lists open questions first and keeps completed ones under
+**Handled**. Only open questions count toward its badge. Replying to a
+question or resolving it in the originating chat marks it handled.
+Check **Handled** to set it aside without sending a reply. Clear the
+checkbox to flag it for follow-up. Neither change affects **Read**.
+A submitted form stays closed and private entry cannot be repeated this
+way. Read and handling changes sync to your other devices as they update.
+The CLI's `gent inbox list --pending` shows only open questions.
 
 To start a direct conversation, open **Chats** and select a registered
 chat. Check the chat name, node and provider above the composer. Gent
@@ -240,6 +251,8 @@ gent inbox list --tag incidents
 gent inbox list --thread "$thread_id"
 gent inbox read "$message_id"
 gent inbox unread "$message_id"
+gent inbox handle "$message_id"
+gent inbox unhandle "$message_id"
 gent inbox reply "$message_id" 'Use Friday morning'
 gent inbox retag "$message_id" --tag incidents
 gent inbox chat builder --clear

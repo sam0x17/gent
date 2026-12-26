@@ -125,6 +125,17 @@ impl StoreSession<'_> {
                 reason: Reason::Answered,
             })?;
         }
+        // A free-text reply to an already answered question can complete
+        // a later manual follow-up without reopening its structured form.
+        if parent.question
+            && closed
+            && self
+                .db
+                .prepare_cached("SELECT 1 FROM human_handling WHERE id=?1 AND handled=0")?
+                .exists([&message_id])?
+        {
+            self.write_handling(message_id.clone(), true)?;
+        }
         self.human_put(Doc::Read { id: message_id })?;
         self.sync_human()?;
         let mut result = result;

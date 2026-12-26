@@ -579,14 +579,14 @@ window.gentInbox = (() => {
     const d = draftFor(m.id),
       refreshers = [];
     const standalone =
-      m.needs_input && m.fields.length === 1 && ["yes_no", "single"].includes(m.fields[0].kind);
+      m.needs_input && !m.resolution && m.fields.length === 1 && ["yes_no", "single"].includes(m.fields[0].kind);
     if (standalone) {
       const choices = group(),
         f = m.fields[0];
       if (f.label !== m.text) card.append(el("p", f.label));
       quick(m, choices, (v) => submit(m, "choice", v));
       card.append(choices);
-    } else if (m.needs_input && m.fields.length) {
+    } else if (m.needs_input && !m.resolution && m.fields.length) {
       card.dataset.answerFor = m.id;
       card.inert = !!desktop?.answering(m.id);
       for (const f of m.fields) {
@@ -618,7 +618,7 @@ window.gentInbox = (() => {
       d.text = text.value;
     };
     card.append(
-      labeled(m.needs_input && m.fields.length ? "Or reply in your own words" : "Reply", text),
+      labeled(m.needs_input && !m.resolution && m.fields.length ? "Or reply in your own words" : "Reply", text),
       button("Send reply", () => submit(m, "text"), "primary"),
     );
   }
@@ -653,6 +653,7 @@ window.gentInbox = (() => {
     m.secret_entry?.submitted ? "Awaiting confirmation" :
     m.secret_entry?.state === "expired" ? "Expired" :
     m.secret_entry?.state === "entering" ? "In progress" :
+    m.needs_input && m.resolution ? "Follow-up" :
     m.needs_input
       ? "Needs input"
       : m.resolution === "answered_in_chat"
@@ -690,25 +691,27 @@ window.gentInbox = (() => {
     card.dataset.own = m.user;
     card.dataset.active = active === m.id;
     const heading = line(el("strong", m.user ? "You" : m.name), when(m));
-    if (!m.user) {
+    function flag(title, value, action) {
       const label = el("label");
       const check = el("input");
       check.type = "checkbox";
-      check.checked = m.read;
+      check.checked = value;
       check.onchange = async () => {
         check.disabled = true;
         try {
-          await call(check.checked ? "read" : "unread", { message_id: m.id });
-          m.read = check.checked;
+          await action(check.checked);
           if (card.isConnected) await load();
         } catch (error) {
-          check.checked = m.read;
+          check.checked = value;
           fail(error);
         } finally { check.disabled = false; }
       };
-      label.append(check, " Read");
+      label.append(check, " " + title);
       heading.append(label);
     }
+    if (!m.user) flag("Read", m.read, read => call(read ? "read" : "unread", {message_id:m.id}));
+    if (m.handled != null)
+      flag("Handled", m.handled, handled => call("handle", {message_id:m.id, handled}));
     card.append(heading);
     if (m.reply_to) {
       const p = messages.find((a) => a.id === m.reply_to);
@@ -733,18 +736,37 @@ window.gentInbox = (() => {
     } else card.append(button(m.needs_input ? "Answer" : "Reply", () => open(m)));
     return card;
   }
-  async function pageThrough(query, depth, kind = "list") {
+  async function pageThrough(query, depth, kind = "list", anchor) {
     let messages = [],
       next = null;
-    for (let i = 0; i < depth; i++) {
+    // A deep link can address a question older than the latest thread
+    // page. Stop at its sequence even when the selected message was deleted.
+    const version = generation;
+    let loaded = 0;
+    while (loaded < depth || (anchor?.seq && next > anchor.seq)) {
+      loaded++;
       const page = await call(kind, { ...query, after: next });
       messages = messages.concat(page.messages);
       next = page.next;
-      if (!next) break;
+      if (!next || generation !== version) break;
     }
-    return { messages, next };
+    return { messages, next, loaded };
   }
+  // Fetch both groups independently. A long archive must never push an
+  // outstanding request off the first page. A concurrent change can appear
+  // in both reads, so keep only one copy per ID.
+  async function questionPage(query, depth) {
+    const [open, done] = await Promise.all([false, true].map(handled =>
+      pageThrough({...query, handled}, depth, "activity")));
+    const entries = new Map();
+    for (const m of [...open.messages, ...done.messages])
+      if (m.handled != null || m.question || m.secret_entry) entries.set(m.id, m);
+    const messages = [...entries.values()].sort((a,b) => Number(b.needs_input) - Number(a.needs_input));
+    return {messages, next:open.next || done.next};
+  }
+  let activeMessage;
   async function open(m) {
+    activeMessage = { seq: m.seq };
     if (thread !== m.thread) threadDepth = listDepth;
     thread = m.thread;
     active = m.id;
@@ -759,7 +781,7 @@ window.gentInbox = (() => {
     } else root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
   }
   function back() {
-    active = null;
+    active = activeMessage = null;
     thread = null;
     return load();
   }
@@ -800,32 +822,28 @@ window.gentInbox = (() => {
     top.append(tag);
     panel.append(top, layout);
     const [page, opened] = await Promise.all([
-      pageThrough({ tag: filter || null, pending }, listDepth),
-      thread ? pageThrough({ thread }, threadDepth) : null,
+      pending ? questionPage({tag:filter || null}, listDepth) :
+        pageThrough({tag:filter || null, roots:true}, listDepth, "activity"),
+      thread ? pageThrough({ thread }, threadDepth, "list", activeMessage) : null,
     ]);
     if (version !== generation) return;
-    const grouped = new Map();
+    // Root pages already contain one item per thread. In Needs input
+    // each individual question gets a row, even within the same thread.
     for (const m of page.messages) {
-      if (!grouped.has(m.thread)) grouped.set(m.thread, []);
-      grouped.get(m.thread).push(m);
-    }
-    for (const items of grouped.values()) {
-      const m = items[0],
-        needs = items.some((i) => i.needs_input),
-        unread = items.some((i) => !i.read);
+      const needs = m.needs_input, unread = !m.read || m.unread_replies;
       const row = button("", () => open(m));
-      row.setAttribute("aria-current", String(thread === m.thread));
-      row.setAttribute("aria-label", m.name + " · " + excerpt(m, 180) + (needs ? " · Needs input" : ""));
+      row.setAttribute("aria-current", String(pending ? active === m.id : thread === m.thread));
+      row.setAttribute("aria-label", m.name + " · " + excerpt(m, 180) + (needs ? " · Needs input" : pending ? " · Handled" : ""));
       row.append(
         line(el("strong", m.name, unread ? "ib-unread" : ""), when(m)),
         el("span", (m.user ? "You · " : "") + excerpt(m, 180), "ib-snippet"),
-        ...(needs ? [el("span", "Needs input", "ib-state")] : []),
+        ...(needs || pending ? [el("span", needs ? "Needs input" : "Handled", "ib-state")] : []),
       );
       const tile = el("div", null, "ib-thread-tile");
       tile.append(row, group(...tags.badges(m, filterTag)));
       list.append(tile);
     }
-    if (!grouped.size)
+    if (!page.messages.length)
       list.append(
         el(
           "div",
@@ -842,6 +860,7 @@ window.gentInbox = (() => {
       );
     layout.dataset.open = !!opened;
     if (opened) {
+      threadDepth = opened.loaded;
       detail.append(button("‹ All threads", back, "ib-back"));
       if (opened.next)
         detail.append(
@@ -869,7 +888,7 @@ window.gentInbox = (() => {
     profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
     window.gentOwner?.clear();
-    updateEditor = config = directory = active = thread = selectedChat = selectedTag = null;
+    updateEditor = config = directory = active = activeMessage = thread = selectedChat = selectedTag = null;
     filter = "";
     manageTags = pending = false;
     view = "list";
@@ -885,10 +904,13 @@ window.gentInbox = (() => {
   function refreshActivity() {
     nextRefresh ??= new Promise(resolve => setTimeout(resolve, 24)).then(() => {
       nextRefresh = null;
-      if (!root.hidden && view === "list") return load();
-      if (desktopVisible) return call("revision").then(info => {
+      const page = !root.hidden && view === "list" ? load() : null;
+      // Refresh badges alongside the page after a write, even when the
+      // Inbox is already visible. Keep both reads off the click path.
+      const counts = desktop && desktopVisible && call("revision").then(info => {
         if (info.inbox === scope) return desktop.sync(info);
       }).catch(fail);
+      return Promise.all([page, counts]);
     });
     return nextRefresh;
   }
@@ -1037,7 +1059,7 @@ window.gentInbox = (() => {
     const sender = senderName(m);
     const kind = m.needs_input ? "Needs input" : m.reply_to ? "Reply" : "Update";
     const text = excerpt(m, 200);
-    const question = m.needs_input && m.fields.length === 1 && previewText(m.fields[0].label, 200);
+    const question = m.needs_input && !m.resolution && m.fields.length === 1 && previewText(m.fields[0].label, 200);
     const body = question && question !== text ? previewLine(text + " · " + question, 200) : text;
     return { title: sender + " · " + kind, body: body || "Open Gent to review the message." };
   }
@@ -1070,7 +1092,7 @@ window.gentInbox = (() => {
       buttons = group();
     card.append(sender, question);
     const f = m.fields[0];
-    const complete = !m.secret_entry && m.needs_input && m.fields.length === 1 && f.kind === "yes_no" &&
+    const complete = !m.secret_entry && m.needs_input && !m.resolution && m.fields.length === 1 && f.kind === "yes_no" &&
       sender.textContent === label && notice.body === (f.label === m.text ? m.text : m.text + " · " + f.label);
     card.append(buttons);
     document.body.append(card);
@@ -1221,7 +1243,7 @@ window.gentInbox = (() => {
       const expired = desktop?.expired();
       if (desktop && desktopVisible) void desktop.sync(info);
       const needsPage = () => view === "list" && !root.hidden &&
-        (expired || config?.revision !== info.revision) && !sending && !refreshing;
+        (expired || config?.revision !== info.revision || config?.handling_revision !== info.handling_revision) && !sending && !refreshing;
       // Render incoming room posts before deciding whether an alert is
       // redundant. Background alerts never wait for the activity feed.
       const presented = desktop?.inRoom() && needsPage();
@@ -1284,6 +1306,7 @@ window.gentInbox = (() => {
         when,
         status,
         pageThrough,
+        questionPage,
         directory: () => directory,
         pageThroughActivity: (query, n) => pageThrough(query, n, "activity"),
         draftFor,

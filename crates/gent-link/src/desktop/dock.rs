@@ -12,6 +12,8 @@ use tokio::{io::AsyncWrite, sync::Mutex, time};
 struct Revision {
     inbox: String,
     revision: u64,
+    #[serde(default)]
+    handling_revision: u64,
 }
 
 #[derive(Deserialize)]
@@ -103,7 +105,15 @@ mod tests {
                 (true, json!({"inbox":"a","revision":1})),
                 (false, json!({"inbox":"a","pending":1,"unread":2})),
                 (true, json!({"inbox":"a","revision":1})),
-                (true, json!({"inbox":"a","revision":2})),
+                (
+                    true,
+                    json!({"inbox":"a","revision":1,"handling_revision":1}),
+                ),
+                (false, json!({"inbox":"a","pending":0,"unread":2})),
+                (
+                    true,
+                    json!({"inbox":"a","revision":2,"handling_revision":1}),
+                ),
                 (false, json!({"inbox":"a","pending":0,"unread":2})),
                 (true, json!({"inbox":"b","revision":2})),
                 (false, json!({"inbox":"b","pending":0,"unread":0})),
@@ -127,7 +137,7 @@ mod tests {
             }
         });
         let mut last = None;
-        for expected in [Some(1), None, Some(2), Some(0)] {
+        for expected in [Some(1), None, Some(2), Some(2), Some(0)] {
             assert_eq!(sample(&home, &mut last).await?, expected);
         }
         server.await?;
@@ -139,6 +149,7 @@ mod tests {
         let key = Revision {
             inbox: "a".into(),
             revision: 42,
+            handling_revision: 0,
         };
         let mut totals = Overview {
             inbox: "a".into(),

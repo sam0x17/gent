@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod deletion;
 mod forms;
+mod handling;
 mod owner_profile;
 mod placement;
 mod replication;
@@ -126,6 +127,9 @@ impl Doc {
                 id(&e.thread)?;
                 if let Some(parent) = &e.reply_to {
                     id(parent)?;
+                    ensure!(e.id != *parent && e.thread != e.id, "invalid inbox reply");
+                } else {
+                    ensure!(e.thread == e.id, "invalid inbox thread root");
                 }
                 if let Some(submission) = &e.submission {
                     id(submission)?;
@@ -224,6 +228,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         INSERT OR IGNORE INTO human_usage VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS human_usage_add AFTER INSERT ON human_items BEGIN UPDATE human_usage SET bytes=bytes+length(CAST(NEW.doc AS BLOB)); END;
         CREATE TRIGGER IF NOT EXISTS human_usage_drop AFTER DELETE ON human_items BEGIN UPDATE human_usage SET bytes=bytes-length(CAST(OLD.doc AS BLOB)); END;")?;
+    handling::schema(db)?;
     // Keep signed card metadata out of every older projection. Even an
     // offline rollback can still display the public, masked history.
     if !db
@@ -270,6 +275,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     }
     db.execute_batch("CREATE INDEX IF NOT EXISTS human_reversed ON human_items(seq) WHERE unread=1;
         CREATE INDEX IF NOT EXISTS human_deletions ON human_items(seq) WHERE deleted=1;
+        CREATE INDEX IF NOT EXISTS human_threads ON human_items(
+            json_extract(doc,'$.thread'),seq,k,json_extract(doc,'$.user')
+        ) WHERE k GLOB 'm/*' AND deleted=0;
         CREATE VIEW IF NOT EXISTS human_records AS
         SELECT seq,k,clock,origin,CASE WHEN style IS NULL THEN doc ELSE json_patch(doc,style) END AS doc
         FROM human_items;
@@ -342,12 +350,17 @@ impl StoreSession<'_> {
         ))
     }
 
-    fn human_put(&self, doc: Doc) -> Result<()> {
-        let clock: i64 = self.db.query_row(
-            "SELECT coalesce(max(clock),0)+1 FROM human_items",
+    fn human_clock(&self) -> Result<i64> {
+        Ok(self.db.query_row(
+            "SELECT max(coalesce((SELECT max(clock) FROM human_items),0),
+                        coalesce((SELECT max(clock) FROM human_handling),0))+1",
             [],
             |r| r.get(0),
-        )?;
+        )?)
+    }
+
+    fn human_put(&self, doc: Doc) -> Result<()> {
+        let clock = self.human_clock()?;
         // Reserve the lowest replicated tag clock for create-only chat writes.
         // Even the first owner write on an empty replica must take precedence.
         let clock = if matches!(doc, Doc::Tag { .. } | Doc::Chat { .. }) {
@@ -740,7 +753,7 @@ impl StoreSession<'_> {
                     )
                     .optional()?;
                 return Ok(
-                    json!({"revision":revision,"inbox":self.human_scope(),"profile_revision":profiles,"owner_version":self.profile_version()?,"deleted_through":deleted_through}),
+                    json!({"revision":revision,"handling_revision":self.handling_revision()?,"inbox":self.human_scope(),"profile_revision":profiles,"owner_version":self.profile_version()?,"deleted_through":deleted_through}),
                 );
             }
             Action::Deletions { after } => return self.deletions(after),
@@ -785,6 +798,10 @@ impl StoreSession<'_> {
                 expected,
             } => self.delete_tag(&name, chat, &expected)?,
             Action::CatchAll { enabled } => Doc::CatchAll { enabled },
+            Action::Handle {
+                message_id,
+                handled,
+            } => return self.mark_handled(message_id, handled),
             Action::Read { message_id } => {
                 ensure!(
                     self.human_entry(&message_id)?.is_some_and(|e| !e.deleted),

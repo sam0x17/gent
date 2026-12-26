@@ -1739,3 +1739,179 @@ async fn human_profile_requires_valid_reviewed_edits_and_converges_offline() -> 
     assert!(final_profile == a || final_profile == b);
     Ok(())
 }
+
+#[tokio::test]
+async fn human_handling_is_independent_and_replays_after_upgrade() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let sent = p.agent(1, post(true))?;
+    let id = sent["message_id"].as_str().unwrap().to_owned();
+    p.pump();
+    let mark = |handled| Action::Handle {
+        message_id: id.clone(),
+        handled,
+    };
+    let group = |handled| {
+        Action::Activity(gent_protocol::inbox::Activity {
+            handled: Some(handled),
+            ..Default::default()
+        })
+    };
+    let revision = owner(&mut p, 0, Action::Revision)?;
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=26", [])?;
+    }
+    owner(&mut p, 0, mark(true))?;
+    p.pump();
+    let changed = owner(&mut p, 0, Action::Revision)?;
+    assert_eq!(revision["revision"], changed["revision"]);
+    assert_ne!(revision["handling_revision"], changed["handling_revision"]);
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
+    assert_eq!(owner(&mut p, 1, Action::Overview)?["pending"], 1);
+    renew(&mut p)?;
+    for i in 0..2 {
+        let overview = owner(&mut p, i, Action::Overview)?;
+        assert_eq!(overview["unread"], 1);
+        assert_eq!(overview["pending"], 0);
+        assert_eq!(owner(&mut p, i, group(false))?["messages"], json!([]));
+        let done = owner(&mut p, i, group(true))?;
+        assert_eq!(done["messages"][0]["id"], id);
+        assert_eq!(done["messages"][0]["handled"], true);
+        assert_eq!(done["messages"][0]["notify"], false);
+        assert!(done["messages"][0]["resolution"].is_null());
+    }
+    assert!(p.agent(1, AgentOp::UserContext)?.get("pending").is_none());
+    owner(&mut p, 1, mark(false))?;
+    p.pump();
+    assert_eq!(owner(&mut p, 0, group(false))?["messages"][0]["id"], id);
+    assert!(p.agent(1, AgentOp::UserContext)?["pending"].is_array());
+    p.agent(
+        1,
+        AgentOp::UserResolve {
+            message_id: id.clone(),
+            withdraw: false,
+        },
+    )?;
+    p.pump();
+    assert_eq!(owner(&mut p, 0, group(true))?["messages"][0]["id"], id);
+    owner(&mut p, 0, mark(false))?;
+    let reopened = owner(&mut p, 0, group(false))?;
+    assert_eq!(reopened["messages"][0]["resolution"], "answered_in_chat");
+    let reply = |answers| Action::Reply {
+        request_id: Uuid::now_v7().to_string(),
+        message_id: id.clone(),
+        text: "Follow-up".into(),
+        answers,
+        files: BTreeMap::new(),
+        attachments: vec![],
+    };
+    assert!(
+        owner(
+            &mut p,
+            0,
+            reply(BTreeMap::from([("go".into(), json!(true))]))
+        )
+        .is_err()
+    );
+    owner(&mut p, 0, reply(BTreeMap::new()))?;
+    p.pump();
+    assert_eq!(owner(&mut p, 1, group(true))?["messages"][0]["id"], id);
+    assert_eq!(owner(&mut p, 1, Action::Overview)?["pending"], 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let id = |v: Value| v["message_id"].as_str().unwrap().to_owned();
+    let root = id(p.agent(1, post(false))?);
+    let other = id(p.agent(1, post(false))?);
+    p.pump();
+    let parent = id(owner(
+        &mut p,
+        0,
+        Action::Reply {
+            request_id: Uuid::now_v7().to_string(),
+            message_id: root.clone(),
+            text: "Details?".into(),
+            answers: BTreeMap::new(),
+            files: BTreeMap::new(),
+            attachments: vec![],
+        },
+    )?);
+    p.pump();
+    let mut nested = post(true);
+    if let AgentOp::UserPost { reply_to, text, .. } = &mut nested {
+        *reply_to = Some(parent.clone());
+        *text = "Nested question".into();
+    }
+    let child = id(p.agent(1, nested)?);
+    p.pump();
+    let roots = || {
+        Action::Activity(gent_protocol::inbox::Activity {
+            roots: true,
+            ..Default::default()
+        })
+    };
+    let page = owner(&mut p, 0, roots())?;
+    let messages = &page["messages"];
+    assert_eq!(messages.as_array().unwrap().len(), 2);
+    assert_eq!(messages[0]["id"], root);
+    assert_eq!(messages[1]["id"], other);
+    assert_eq!(messages[0]["reply_count"], 2);
+    assert_eq!(messages[0]["unread_replies"], 1);
+    assert!(messages[0]["reply_to"].is_null());
+    for query in [
+        gent_protocol::inbox::Activity {
+            handled: Some(false),
+            ..Default::default()
+        },
+        gent_protocol::inbox::Activity {
+            search: "nested".into(),
+            ..Default::default()
+        },
+    ] {
+        let result = owner(&mut p, 0, Action::Activity(query))?;
+        assert_eq!(result["messages"].as_array().unwrap().len(), 1);
+        let question = &result["messages"][0];
+        assert_eq!(question["id"], child);
+        assert_eq!(question["thread"], root);
+        assert_eq!(question["reply_to"], parent);
+    }
+    assert!(
+        owner(
+            &mut p,
+            0,
+            Action::Handle {
+                message_id: root.clone(),
+                handled: true
+            }
+        )
+        .is_err()
+    );
+    owner(&mut p, 0, Action::Read { message_id: child })?;
+    assert_eq!(
+        owner(&mut p, 0, roots())?["messages"][0]["unread_replies"],
+        0
+    );
+    let inbox = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner(
+        &mut p,
+        0,
+        Action::DeleteMessages {
+            inbox,
+            message_ids: vec![root.clone()],
+        },
+    )?;
+    let page = owner(&mut p, 0, roots())?;
+    assert_eq!(page["messages"][0]["id"], parent);
+    assert_eq!(page["messages"][0]["thread"], root);
+    assert_eq!(page["messages"][0]["reply_count"], 1);
+    Ok(())
+}

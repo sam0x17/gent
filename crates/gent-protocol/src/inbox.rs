@@ -124,6 +124,11 @@ pub struct Activity {
     pub chat: Option<String>,
     pub tag: Option<String>,
     pub pending: bool,
+    /// Filter the question history separately from the pending-only list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handled: Option<bool>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub roots: bool,
     pub unread: bool,
     pub search: String,
 }
@@ -188,6 +193,10 @@ pub enum Action {
     },
     Read {
         message_id: String,
+    },
+    Handle {
+        message_id: String,
+        handled: bool,
     },
     Unread {
         message_id: String,

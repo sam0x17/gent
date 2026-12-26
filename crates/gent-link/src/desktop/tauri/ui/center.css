@@ -172,6 +172,5 @@ svg[role=img] polyline {fill:none;stroke:var(--blue);stroke-width:2;stroke-linej
 }
 .quick-row {position:relative}
 #dock .open-message {border:0;background:none;padding:0;min-height:0;text-align:left;color:inherit}
-#dock .quick-row .read-control {float:right;margin:0 0 3px 6px}
 #dock .open-message {display:block;overflow:hidden}
 #dock .quick-row:hover {background:var(--quiet);border-radius:10px}

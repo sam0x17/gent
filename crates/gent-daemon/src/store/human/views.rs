@@ -25,13 +25,13 @@ impl StoreSession<'_> {
             .exists([])?;
         let (hosts, replicas) = self.human_hosts()?;
         Ok(
-            json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"catch_all":self.catch_all()?,
+            json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"handling_revision":self.handling_revision()?,"catch_all":self.catch_all()?,
             "default_prompt":DEFAULT_PROMPT,"tag_versions":catalog.versions,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
         )
     }
     pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
         let mut stmt=self.db.prepare("SELECT doc FROM human_items m WHERE k GLOB 'm/*' AND deleted=0 AND json_extract(doc,'$.chat')=?1 AND json_extract(doc,'$.question') AND json_extract(doc,'$.fingerprint') NOT LIKE 'secret:%'
-        AND NOT EXISTS(SELECT 1 FROM human_items c WHERE c.k='closed/'||json_extract(m.doc,'$.id'))
+        AND EXISTS(SELECT 1 FROM human_questions q WHERE q.seq=m.seq AND q.closed IS NULL AND q.manual IS NOT 1)
         UNION ALL SELECT entry FROM human_held WHERE chat=?1 LIMIT ?2")?;
         let mut entries = Vec::new();
         for r in stmt.query_map(params![chat, MAX_OPEN as i64], |r| r.get::<_, String>(0))? {
@@ -83,15 +83,16 @@ impl StoreSession<'_> {
         let catalog = self.tag_catalog()?;
         let mut query = self.db.prepare(
             "SELECT json_extract(m.doc,'$.chat'), json_extract(coalesce(t.doc,m.doc),'$.tags'),
-                    c.k IS NULL AND json_extract(m.doc,'$.question') AND
+                    (json_extract(m.doc,'$.question') OR m.card IS NOT NULL) AND
+                    coalesce(NOT q.manual, q.closed IS NULL AND json_extract(m.doc,'$.question') AND
                      (m.card IS NULL OR (json_extract(m.doc,'$.at')>?1 AND NOT EXISTS
-                       (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3)))), r.k IS NULL
+                       (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3))))), r.k IS NULL
              FROM human_items m
-             LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
+             JOIN human_questions q ON q.seq=m.seq
              LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id') AND r.unread=0
              LEFT JOIN human_items t ON t.k='retag/'||json_extract(m.doc,'$.id')
              WHERE m.k GLOB 'm/*' AND m.deleted=0 AND NOT json_extract(m.doc,'$.user')
-               AND (r.k IS NULL OR (c.k IS NULL AND json_extract(m.doc,'$.question')))",
+               AND (r.k IS NULL OR json_extract(m.doc,'$.question') OR m.card IS NOT NULL)",
         )?;
         let mut rows = query.query([
             self.timestamp - gent_protocol::secret_handoff::ENTRY_LIFETIME_SECONDS as i64
@@ -144,10 +145,20 @@ impl StoreSession<'_> {
             chat,
             tag: channel,
             pending,
+            handled,
+            roots,
             unread,
             search,
         } = query;
         ensure!(search.len() <= 1024, "search is too long");
+        ensure!(!pending || handled.is_none(), "choose one question filter");
+        // Preserve the pending-only CLI and agent contract. Desktop pages
+        // each group separately so old requests cannot be buried by replies.
+        let open = if pending {
+            Some(true)
+        } else {
+            handled.map(|v| !v)
+        };
         let catalog = self.tag_catalog()?;
         let (thread_chat, tag) = tag
             .map(|t| catalog.filter(&t))
@@ -162,18 +173,46 @@ impl StoreSession<'_> {
             ensure!(filter == explicit, "chat and tag filters disagree");
         }
         let chat = chat.or(tag_chat);
-        let mut q=self.db.prepare("SELECT m.seq,m.doc,c.doc,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card
-         FROM human_items m
-         LEFT JOIN human_items c ON c.k='closed/'||json_extract(m.doc,'$.id')
-         LEFT JOIN human_items r ON r.k='read/'||json_extract(m.doc,'$.id') AND r.unread=0
-         LEFT JOIN human_items d ON d.k='received/'||json_extract(m.doc,'$.id')
-         WHERE m.k GLOB 'm/*' AND m.deleted=0 AND m.seq<?1
+        // Root views paginate by last activity. An out-of-order or deleted
+        // root falls back to one surviving message, keeping replies reachable.
+        let (group, order, count, extra) = if roots {
+            ensure!(
+                open.is_none() && thread.is_none() && !unread && search.is_empty(),
+                "incompatible thread filters"
+            );
+            (
+                "JOIN (
+                SELECT coalesce(max(CASE WHEN substr(x.k,3)=json_extract(x.doc,'$.thread')
+                                        THEN x.seq END),min(x.seq)) AS root,
+                       max(x.seq) AS latest, count(*) AS copies,
+                       sum(NOT json_extract(x.doc,'$.user') AND y.seq IS NULL) AS unread
+                FROM human_items x
+                LEFT JOIN human_items y ON y.k='read/'||substr(x.k,3) AND y.unread=0
+                WHERE x.k GLOB 'm/*' AND x.deleted=0
+                GROUP BY json_extract(x.doc,'$.thread')
+              ) g ON g.root=m.seq",
+                "g.latest",
+                "g.copies",
+                "g.unread",
+            )
+        } else {
+            ("", "m.seq", "1", "0")
+        };
+        let mut q=self.db.prepare(&format!("SELECT m.seq,m.doc,q.closed,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card,
+             q.manual,{order},{count},{extra}
+         FROM human_items m {group}
+         JOIN human_questions q ON q.seq=m.seq
+         LEFT JOIN human_items r ON r.k='read/'||substr(m.k,3) AND r.unread=0
+         LEFT JOIN human_items d ON d.k='received/'||substr(m.k,3)
+         WHERE m.k GLOB 'm/*' AND m.deleted=0 AND {order}<?1
            AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)
            AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
                (SELECT json_extract(x.doc,'$.thread') FROM human_items x LEFT JOIN human_items y ON y.k='retag/'||json_extract(x.doc,'$.id'),json_each(coalesce(y.doc,x.doc),'$.tags') t WHERE x.k GLOB 'm/*' AND x.deleted=0 AND t.value=?3))
-           AND (?4=0 OR (c.k IS NULL AND json_extract(m.doc,'$.question') AND
-                (m.card IS NULL OR (json_extract(m.doc,'$.at')>?9 AND NOT EXISTS
-                   (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3))))))
+           AND (?4 IS NULL OR (
+                (json_extract(m.doc,'$.question') OR m.card IS NOT NULL) AND
+                coalesce(NOT q.manual, q.closed IS NULL AND json_extract(m.doc,'$.question') AND
+                 (m.card IS NULL OR (json_extract(m.doc,'$.at')>?9 AND NOT EXISTS
+                    (SELECT 1 FROM secret_answers WHERE id=substr(m.k,3)))))=?4))
            AND (?5 IS NULL OR json_extract(m.doc,'$.chat')=?5)
            AND (?6=0 OR (r.k IS NULL AND NOT json_extract(m.doc,'$.user')))
            AND (?7='' OR instr(lower(json_extract(m.doc,'$.text')),lower(?7))>0
@@ -181,16 +220,16 @@ impl StoreSession<'_> {
            AND (?8 IS NULL OR EXISTS (
                 SELECT 1 FROM json_each(coalesce((SELECT doc FROM human_items
                 WHERE k='retag/'||json_extract(m.doc,'$.id')),m.doc),'$.tags') t WHERE t.value=?8))
-         ORDER BY m.seq DESC LIMIT 65")?;
+         ORDER BY {order} DESC LIMIT 65"))?;
         let mut rows = q.query(params![
             after.unwrap_or(i64::MAX),
             thread,
-            tag,
-            pending,
+            if roots { channel.clone() } else { tag },
+            open,
             chat,
             unread,
             search,
-            channel,
+            if roots { None } else { channel },
             self.timestamp - gent_protocol::secret_handoff::ENTRY_LIFETIME_SECONDS as i64
         ])?;
         let mut messages = vec![];
@@ -205,7 +244,7 @@ impl StoreSession<'_> {
                 next = Some(last);
                 break;
             }
-            last = row.get(0)?;
+            last = row.get(7)?;
             let Doc::Entry(mut e) = serde_json::from_str(&body)? else {
                 continue;
             };
@@ -262,16 +301,32 @@ impl StoreSession<'_> {
                 view["chat_tag"] = json!(tag.name);
             }
             let obj = view.as_object_mut().context("invalid message")?;
+            let question = e.question || secret.is_some();
+            let manual: Option<bool> = row.get(6)?;
+            let handled = manual.unwrap_or(!e.question || reason.is_some());
+            if question {
+                obj.insert("handled".into(), json!(handled));
+            }
+            if roots {
+                obj.insert("reply_count".into(), json!(row.get::<_, i64>(8)? - 1));
+                obj.insert(
+                    "unread_replies".into(),
+                    json!(row.get::<_, i64>(9)? - i64::from(!e.user && !row.get::<_, bool>(3)?)),
+                );
+            }
             if let Some(secret) = secret {
                 obj.insert("secret_entry".into(), secret);
             }
             obj.remove("fingerprint");
             obj.remove("type");
-            obj.insert("seq".into(), json!(last));
+            obj.insert("seq".into(), json!(row.get::<_, i64>(0)?));
             obj.insert("read".into(), json!(e.user || row.get::<_, bool>(3)?));
-            obj.insert("needs_input".into(), json!(e.question && reason.is_none()));
+            obj.insert("needs_input".into(), json!(question && !handled));
             obj.insert("resolution".into(), json!(reason));
-            obj.insert("notify".into(), json!(alert && reason.is_none()));
+            obj.insert(
+                "notify".into(),
+                json!(alert && reason.is_none() && (!question || !handled)),
+            );
             obj.insert("delivery".into(), json!(delivery));
             messages.push(view);
         }

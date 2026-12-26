@@ -41,7 +41,9 @@ pub const OWNER_PROFILE_CAPABILITY: u8 = 24;
 pub const ENTRY_PROMPT_CAPABILITY: u8 = 25;
 // V26 supports reversing a read marker without changing question status.
 pub const INBOX_UNREAD_CAPABILITY: u8 = 26;
-pub const CURRENT_CAPABILITY: u8 = INBOX_UNREAD_CAPABILITY;
+// V27 replicates manual Inbox handling independently of read and answer state.
+pub const INBOX_HANDLING_CAPABILITY: u8 = 27;
+pub const CURRENT_CAPABILITY: u8 = INBOX_HANDLING_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -68,6 +70,7 @@ pub const NEGOTIATED: &[u8] = &[
     OWNER_PROFILE_CAPABILITY,
     ENTRY_PROMPT_CAPABILITY,
     INBOX_UNREAD_CAPABILITY,
+    INBOX_HANDLING_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

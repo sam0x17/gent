@@ -79,10 +79,11 @@ window.gentActivity = (api) => {
   // Bounded, window-only cache. Never persist a message, answer or file.
   // The unfiltered page also supplies a first look at a never-opened filter.
   const pages = new Map();
-  const key = () => JSON.stringify([query, depth]);
+  const roots = () => !center().chat() && !query.pending && !query.unread && !query.search;
+  const key = () => JSON.stringify([query, depth, !!center().chat()]);
   const viewKey = () => conversation || key();
-  const all = JSON.stringify([{}, 1]);
-  let savedScroll, renderedKey, returnPage;
+  const all = JSON.stringify([{}, 1, false]);
+  let savedScroll, renderedKey, returnPage, revealAfterLoad;
   function remember(id, data) {
     if (data.messages.length > 128) return;
     pages.delete(id);
@@ -94,11 +95,12 @@ window.gentActivity = (api) => {
     const opened = conversation && pages.get(conversation);
     const exact = returnPage || (conversation && sourcePage) || pages.get(id);
     returnPage = null;
-    const pool = pages.get(all);
+    const pool = pages.get(all) || pages.get("recent");
     const matches = (m) =>
       (!query.chat || m.chat === query.chat) &&
       (!query.tag || m.tags.includes(query.tag)) &&
-      (!query.pending || m.needs_input) &&
+      (!roots() || !m.reply_to || m.reply_count != null) &&
+      (!query.pending || m.handled != null || m.question || m.secret_entry) &&
       (!query.unread || (!m.user && !m.read));
     const partial = pool && !query.search && pool.messages.filter(matches);
     const next = exact || (partial?.length && { messages: partial, next: null }) ||
@@ -119,7 +121,10 @@ window.gentActivity = (api) => {
       }
       const restoring = savedScroll != null;
       render(config, next, preview, true);
-      if (conversation && !restoring) reveal();
+      if (conversation && !restoring) {
+        reveal();
+        revealAfterLoad = selected;
+      }
     } else {
       page = null;
       compose.replaceChildren();
@@ -286,10 +291,10 @@ window.gentActivity = (api) => {
     return (conversation ? thread : page)?.messages.find(m => m.id === selected);
   }
   function needsForm(m) {
-    return m.needs_input && m.fields.length && !standalone(m);
+    return m.needs_input && !m.resolution && m.fields.length && !standalone(m);
   }
   function standalone(m) {
-    return m.needs_input && m.fields.length === 1 && ["yes_no", "single"].includes(m.fields[0].kind);
+    return m.needs_input && !m.resolution && m.fields.length === 1 && ["yes_no", "single"].includes(m.fields[0].kind);
   }
   function navigation(side, totals) {
     const editor = api.editor();
@@ -346,49 +351,65 @@ window.gentActivity = (api) => {
   }
   // Each click changes the control immediately. Serialize writes for one
   // message while allowing navigation and other messages to proceed.
-  function paintRead(label, read, saving) {
-    label.querySelector("input").checked = read;
-    label.title = read ? "Mark as unread" : "Mark as read";
+  function paintFlag(label, value, saving) {
+    label.querySelector("input").checked = value;
     label.setAttribute("aria-busy", String(saving));
-    label.querySelector(".red-dot").hidden = read;
+    if (label.dataset.flag === "read") {
+      label.title = value ? "Mark as unread" : "Mark as read";
+      label.querySelector(".red-dot").hidden = value;
+    } else {
+      label.title = value ? "Mark for follow-up" : "Mark handled without replying";
+    }
   }
   function readControl(m) {
-    const label = el("label", null, "read-control");
-    label.dataset.message = m.id;
-    const box = el("input");
-    box.type = "checkbox";
-    box.onchange = () => mark(m, box.checked).catch(fail);
-    label.append(el("i", null, "red-dot"), box, "Read");
-    paintRead(label, reading.get(m.id)?.desired ?? m.read, reading.has(m.id));
-    return label;
+    const controls = el("span", null, "message-flags");
+    for (const flag of m.handled == null ? ["read"] : ["handled", "read"]) {
+      const label = el("label", null, "read-control");
+      label.dataset.message = m.id;
+      label.dataset.flag = flag;
+      const box = el("input");
+      box.type = "checkbox";
+      box.onchange = () => mark(m, box.checked, flag).catch(fail);
+      if (flag === "read") label.append(el("i", null, "red-dot"));
+      label.append(box, flag === "read" ? "Read" : "Handled");
+      const job = reading.get(flag + m.id);
+      paintFlag(label, job?.desired ?? m[flag], !!job);
+      controls.append(label);
+    }
+    return controls;
   }
-  function paintFlags(id, value, saving) {
+  function paintFlags(id, flag, value, saving) {
     for (const label of document.querySelectorAll(".read-control"))
-      if (label.dataset.message === id) paintRead(label, value, saving);
+      if (label.dataset.message === id && label.dataset.flag === flag) paintFlag(label, value, saving);
   }
-  async function mark(m, desired = !m.read) {
+  async function mark(m, desired = !m.read, flag = "read") {
     if (m.user) return;
     const inbox = api.scope();
-    const active = reading.get(m.id);
-    paintFlags(m.id, desired, true);
+    const key = flag + m.id;
+    const active = reading.get(key);
+    paintFlags(m.id, flag, desired, true);
     if (active) {
       active.desired = desired;
       return;
     }
     const job = { desired };
-    reading.set(m.id, job);
-    let saved = !!m.read;
+    reading.set(key, job);
+    let saved = !!m[flag];
     try {
       while (saved !== job.desired) {
         const value = job.desired;
-        await call(value ? "read" : "unread", { message_id: m.id });
-        if (reading.get(m.id) !== job || api.scope() !== inbox) return;
+        if (flag === "handled") await call("handle", {message_id:m.id, handled:value});
+        else await call(value ? "read" : "unread", {message_id:m.id});
+        if (reading.get(key) !== job || api.scope() !== inbox) return;
         saved = value;
-        m.read = value;
+        m[flag] = value;
         for (const rows of new Set([quickRows, ...[page, thread, sourcePage, sourceThread, ...pages.values()]
           .map(p => p?.messages)])) {
           const copy = rows?.find(row => row.id === m.id);
-          if (copy) copy.read = value;
+          if (copy) {
+            copy[flag] = value;
+            if (flag === "handled") copy.needs_input = !value;
+          }
         }
         if (saved) api.clearAlerts(new Set([m.id]));
         // Reject any page or dock read begun before this write.
@@ -397,9 +418,9 @@ window.gentActivity = (api) => {
         lastRevision = undefined;
       }
     } finally {
-      if (reading.get(m.id) === job) {
-        reading.delete(m.id);
-        paintFlags(m.id, saved, false);
+      if (reading.get(key) === job) {
+        reading.delete(key);
+        paintFlags(m.id, flag, saved, false);
         void api.refresh();
       }
     }
@@ -551,7 +572,7 @@ window.gentActivity = (api) => {
       const p = byId.get(m.reply_to);
       const summary = p ? (p.user ? "You" : p.name) + "  " + api.excerpt(p, 100)
         : "In reply to " + m.reply_to.slice(0, 8);
-      const quote = api.selectable(el("div", summary, "quote"), () => select(m, true));
+      const quote = api.selectable(el("div", summary, "quote"), () => { select(p || m, true); reveal(); });
       quote.dataset.messageText = "quote:" + m.id;
       quote.prepend(icon("corner-up-left", 14));
       content.append(quote);
@@ -572,12 +593,13 @@ window.gentActivity = (api) => {
   function postTools(m, counts, row, target = row) {
     if (target === row) row.tabIndex = 0;
     const foot = el("div", null, "post-tools");
-    const replies = m.id === m.thread ? counts.get(m.thread) - 1 : 0;
+    const replies = m.reply_count ?? (m.id === m.thread ? counts.get(m.thread) - 1 : 0);
     const discussion = button(
       replies > 0 ? replies + (replies === 1 ? " reply" : " replies") : "Thread",
       () => select(m, true),
     );
     if (replies > 0) discussion.classList.add("has-replies");
+    if (m.unread_replies > 0) discussion.append(badge(m.unread_replies));
     discussion.prepend(icon("messages-square", 14));
     discussion.classList.add("thread-link");
     foot.append(discussion);
@@ -605,7 +627,7 @@ window.gentActivity = (api) => {
     // Keep the native input, IME session, open emoji picker and unsaved tag
     // edits alive while delivery receipts or other messages are changing.
     const identity = JSON.stringify(m
-      ? [m.id, m.text, m.name, m.chat_tag, m.needs_input, m.fields, editing,
+      ? [m.id, m.text, m.name, m.chat_tag, m.needs_input, m.resolution, m.fields, editing,
           editing && [m.tags, settings.tag_versions]]
       : r);
     if (refresh && input.isConnected && composition === identity) return;
@@ -756,9 +778,10 @@ window.gentActivity = (api) => {
     update();
   }
   function fetchPage() {
+    const {pending, ...filters} = query;
     return Promise.all([
-      api.pageThroughActivity({ ...query }, depth),
-      conversation ? api.pageThrough({ thread: conversation }, threadDepth) : null,
+      pending ? api.questionPage(filters, depth) : api.pageThroughActivity({...filters, roots:roots()}, depth),
+      conversation ? api.pageThrough({ thread: conversation }, threadDepth, "list", selectedMessage) : null,
       mutationVersion,
     ]);
   }
@@ -780,13 +803,16 @@ window.gentActivity = (api) => {
       page &&
       !jump &&
       (selected != null || !next.messages.length) &&
-      settings?.revision === config.revision &&
+      settings?.revision === config.revision && settings.handling_revision === config.handling_revision &&
       settings.incomplete === config.incomplete &&
       JSON.stringify([next, opened]) === JSON.stringify([sourcePage, sourceThread]);
     secrets.reconcile(next.messages);
     if (opened) secrets.reconcile(opened.messages);
     remember(key(), next);
-    if (opened) remember(conversation, opened);
+    if (opened) {
+      threadDepth = opened.loaded;
+      remember(conversation, opened);
+    }
     if (unchanged) {
       livePage = page;
       checkVisible();
@@ -807,7 +833,8 @@ window.gentActivity = (api) => {
     const prev = feed.scrollHeight - feed.scrollTop;
     const oldY = feed.scrollTop;
     const tail = (conversation ? thread : page)?.messages.at(-1)?.id;
-    const bottom = jump || anchored || prev - feed.clientHeight < 32;
+    const questions = query.pending && !conversation;
+    const bottom = !questions && (jump || anchored || prev - feed.clientHeight < 32);
     const fields = () => [
       ...compose.querySelectorAll(".reply-form input,.reply-form select,.reply-form textarea"),
     ];
@@ -853,7 +880,19 @@ window.gentActivity = (api) => {
       ids.set(m.id, m);
       counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
     }
-    rooms.append(rows, shown, feed, counts, selected, m => article(m, ids, counts), settings, ids);
+    const posts = [];
+    rooms.append(posts, shown, feed, counts, selected, m => article(m, ids, counts), settings, ids);
+    if (questions && posts.length) {
+      // Needs input is a work list. Keep outstanding requests at the top.
+      const earlier = rows.pop();
+      const ordered = posts.reverse();
+      for (const open of [true, false]) {
+        const group = ordered.filter(row => !!ids.get(row.dataset.id)?.needs_input === open);
+        if (!group.length) continue;
+        rows.push(el("h2", open ? "Needs input" : "Handled", "question-group"), ...group);
+      }
+      if (earlier) rows.push(earlier);
+    } else rows.push(...posts);
     if (!shown.messages.length)
       rows.push(conversation ? el("p", removing.size ? "Deleting message…" : "Loading thread…",
         "feed-empty muted") : emptyFeed());
@@ -876,7 +915,7 @@ window.gentActivity = (api) => {
     // Restore the previous width before measuring wrapped messages.
     center().drawSide();
     center().layout();
-    feed.scrollTop = bottom
+    feed.scrollTop = questions ? (jump ? 0 : oldY) : bottom
       ? feed.scrollHeight
       : tail === shown.messages.at(-1)?.id
         ? oldY
@@ -898,7 +937,11 @@ window.gentActivity = (api) => {
       if (position != null && field.selectionStart != null) field.setSelectionRange(position, position);
     }
     if (getSelection()?.isCollapsed) restoreSelection?.();
-    if (!cached) checkVisible();
+    if (!cached) {
+      if (conversation && selected && revealAfterLoad === selected) reveal();
+      revealAfterLoad = null;
+      checkVisible();
+    }
   }
   function emptyFeed() {
     const blank = el("div", null, "feed-empty");
@@ -936,8 +979,8 @@ window.gentActivity = (api) => {
     const text = el("div", null, "rich-text");
     text.dataset.messageText = "quick-row:" + m.id;
     text.append(format(m));
-    if (!m.user) card.append(readControl(m));
     card.append(open, text);
+    if (!m.user) card.append(readControl(m));
     card.onclick = (event) => {
       if (event.target.closest("button,label,[role=link],pre,.md-spoiler") || !getSelection()?.isCollapsed) return;
       open.click();
@@ -972,7 +1015,8 @@ window.gentActivity = (api) => {
     return page?.messages.some(due) || thread?.messages.some(due);
   }
   async function sync(info) {
-    if (overview && overview.inbox === info.inbox && lastRevision === info.revision) return;
+    const revision = JSON.stringify([info.revision, info.handling_revision]);
+    if (overview && overview.inbox === info.inbox && lastRevision === revision) return;
     if (overview && overview.inbox !== info.inbox) {
       clearCache();
       center().overview({ inbox: info.inbox });
@@ -981,14 +1025,14 @@ window.gentActivity = (api) => {
     try {
       const [totals, recent] = await Promise.all([
         call("overview"),
-        call("activity", quickFilter ? { [quickFilter]: true } : {}),
+        quickFilter === "pending" ? api.questionPage({}, 1) : call("activity", quickFilter ? { [quickFilter]: true } : {}),
       ]);
       if (version !== generation || totals.inbox !== info.inbox) return;
       quickRows = recent.messages || [];
-      if (!quickFilter) remember(all, recent);
+      if (!quickFilter) remember("recent", recent);
       quickError = null;
       overview = totals;
-      lastRevision = info.revision;
+      lastRevision = revision;
       center().overview(totals);
     } catch (e) {
       if (version !== generation) return;
@@ -1013,8 +1057,8 @@ window.gentActivity = (api) => {
       const b = button(label, async () => {
         if (quickFilter === key) return;
         quickFilter = key;
-        const pool = pages.get(all)?.messages || [];
-        quickRows = pool.filter((m) => !key || (key === "pending" ? m.needs_input : !m.read && !m.user));
+        const pool = (pages.get("recent") || pages.get(all))?.messages || [];
+        quickRows = pool.filter((m) => !key || (key === "pending" ? m.handled != null || m.question || m.secret_entry : !m.read && !m.user));
         lastRevision = null;
         center().paintDock();
         await sync(await call("revision"));
@@ -1150,7 +1194,7 @@ window.gentActivity = (api) => {
       // Even a long paginated feed that exceeds the cache is still
       // available when we pop its thread. Keep history itself ID-only.
       const previous = conversation && !saved.conversation &&
-        key() === JSON.stringify([saved.query, saved.depth]) ? sourcePage : null;
+        key() === JSON.stringify([saved.query, saved.depth, !!center().chat()]) ? sourcePage : null;
       reset();
       returnPage = previous;
       query = { ...saved.query };

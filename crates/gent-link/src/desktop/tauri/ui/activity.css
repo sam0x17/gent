@@ -96,9 +96,12 @@
 #inbox .thread-back {display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:4px 10px}
 .thread-back svg {transform:rotate(180deg)}
 #inbox .thread-feed .post-tools button.thread-link {display:none}
+.message-flags {display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 13px;margin-left:auto}
+#dock .message-flags {display:flex;justify-content:flex-end}
+#inbox .question-group {margin:10px 22px 6px;padding:6px 0;border-bottom:var(--line);font-size:13px;color:var(--muted)}
 #inbox .read-control,#dock .read-control {
   display:inline-flex;gap:5px;align-items:center;min-height:24px;width:auto;
-  margin:0 0 0 auto;font-size:12px;color:var(--muted);cursor:pointer;
+  margin:0;font-size:12px;color:var(--muted);cursor:pointer;
 }
 #inbox .read-control input,#dock .read-control input {
   width:14px;height:14px;min-height:0;padding:0;margin:0;accent-color:var(--blue);cursor:pointer;
