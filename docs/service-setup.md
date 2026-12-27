@@ -21,7 +21,7 @@ already enrolled node.
 - Codex CLI, with automatic incoming-message delivery on new installs.
 - Codex in VS Code, as a separate opt-in to the experimental editor route.
 - Claude Code, covering its CLI and VS Code extension.
-- Quip, for installations with chat-scoped MCP support. Enable the Gent server in Quip after choosing this option. [Quip setup](providers.md#quip)
+- Quip, for installations with chat-scoped MCP support. Answer **Yes** to install and enable Gent in the selected Quip profile. The default is **No**. [Quip setup](providers.md#quip)
 - Shell PATH and completions for the detected Zsh, Bash or Fish shell.
 
 Selecting Codex also starts or reuses its background server when that route

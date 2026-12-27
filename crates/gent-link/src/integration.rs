@@ -203,7 +203,7 @@ pub fn execute(home: &Path, command: Command) -> Result<Value> {
 
 /// Reuse the ordinary installer and its ownership journal during guided setup.
 pub(crate) fn setup_install(home: &Path, host: Host, vscode: bool) -> Result<Value> {
-    install::change(
+    install::guided_install(
         home,
         install::Args {
             host,
@@ -215,7 +215,6 @@ pub(crate) fn setup_install(home: &Path, host: Host, vscode: bool) -> Result<Val
             no_vscode: false,
             vscode_settings: None,
         },
-        true,
     )
 }
 

@@ -65,7 +65,7 @@ fn record(result: &mut Value, name: &str, action: Result<Value>, retry: &str, in
 
 async fn integrations(home: &Path, result: &mut Value) -> Result<()> {
     eprintln!(
-        "\nChoose the integrations you use. Quip requires a separate approval in its MCP settings."
+        "\nChoose the integrations you use. Choosing Quip installs and enables Gent in that profile."
     );
     for (host, vscode, label, default) in [
         (Host::Codex, false, "Codex CLI", true),
@@ -85,11 +85,15 @@ async fn integrations(home: &Path, result: &mut Value) -> Result<()> {
                 .push(json!({"step":label,"state":"skipped"}));
             continue;
         }
-        let retry = format!(
-            "gent integration install {}{}",
-            host.name(),
-            if vscode { " --vscode" } else { "" }
-        );
+        let retry = if host == Host::Quip {
+            "gent setup".to_owned()
+        } else {
+            format!(
+                "gent integration install {}{}",
+                host.name(),
+                if vscode { " --vscode" } else { "" }
+            )
+        };
         let installed = {
             let _progress = ui::Progress::start(&format!("Configuring {label}"));
             integration::setup_install(home, host, vscode)

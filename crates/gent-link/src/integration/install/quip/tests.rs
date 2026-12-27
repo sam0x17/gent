@@ -174,3 +174,49 @@ fn scope_probe_uses_an_isolated_profile_and_expires() {
     assert!(start.elapsed() < Duration::from_secs(5));
     assert!(!layout.server.exists() && !layout.record().exists());
 }
+
+#[test]
+fn guided_enable_checks_the_profile_and_uses_quips_saved_result() {
+    let (_root, layout, mut spec) = fixture(Host::Quip);
+    spec.binary = std::env::current_exe().unwrap();
+    let cli = layout.directory.join("quip");
+    let script = |body: &str| {
+        put(&cli, &format!("#!/bin/sh\nset -eu\n{body}\n"));
+        fs::set_permissions(&cli, fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    put(&layout.server, &format!("{BASE}{OTHER}"));
+    mutate(&layout, &spec.home, Some(spec.clone())).unwrap();
+    let before = get(&layout.server);
+    let attempt = || enable(&layout, &spec, &cli, Duration::from_secs(3));
+    for body in ["exit 9", "exit 0"] {
+        script(body);
+        let error = attempt().unwrap_err().to_string();
+        assert!(error.contains(&enable_command(&layout)));
+        assert_eq!(get(&layout.server), before);
+    }
+    script("exec sleep 15");
+    let err = enable(&layout, &spec, &cli, Duration::from_millis(60)).unwrap_err();
+    assert!(format!("{err:#}").contains("timed out"));
+    script(
+        r#"test "$#" = 5 && test "$1" = --config-dir && test "$2" = "$(dirname "$0")"
+test "$3" = mcp && test "$4" = enable && test "$5" = gent
+test ! -e "$2/attempt"
+touch "$2/attempt"
+sed 's/enabled = false/enabled = true/' "$2/settings.toml" > "$2/changed"
+cat "$2/changed" > "$2/settings.toml""#,
+    );
+    let edited = before.replace("serve\"", "other\"");
+    assert_ne!(before, edited);
+    put(&layout.server, &edited);
+    assert!(attempt().is_err());
+    assert!(!layout.directory.join("attempt").exists());
+    put(&layout.server, &before);
+    attempt().unwrap();
+    assert!(quip_installed(&spec.home, &layout.directory).unwrap());
+    fs::remove_file(&cli).unwrap();
+    attempt().unwrap();
+    assert_eq!(
+        get(&layout.server),
+        before.replace("enabled = false", "enabled = true")
+    );
+}

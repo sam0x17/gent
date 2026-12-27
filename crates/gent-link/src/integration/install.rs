@@ -688,7 +688,30 @@ fn recover(layout: &Layout) -> Result<()> {
     save(&snapshot, &state)
 }
 
+enum Operation {
+    Install,
+    GuidedInstall,
+    Uninstall,
+}
+
+pub(super) fn guided_install(home: &Path, args: Args) -> Result<Value> {
+    apply_change(home, args, Operation::GuidedInstall)
+}
+
 pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
+    apply_change(
+        home,
+        args,
+        if install {
+            Operation::Install
+        } else {
+            Operation::Uninstall
+        },
+    )
+}
+
+fn apply_change(home: &Path, args: Args, operation: Operation) -> Result<Value> {
+    let install = !matches!(operation, Operation::Uninstall);
     ensure!(
         install
             || (!args.wake
@@ -790,10 +813,13 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
             desired.claude_wake =
                 Some(existing.unwrap_or_else(|| claude_wake::Installation::new(&cfg)));
         }
-        if args.host == Host::Quip {
-            quip::check_support(&desired)?;
-        }
         Some(desired)
+    } else {
+        None
+    };
+    let enable = if let Some(spec) = desired.as_ref().filter(|_| args.host == Host::Quip) {
+        let cli = quip::check_support(spec)?;
+        matches!(operation, Operation::GuidedInstall).then(|| (cli, spec.clone()))
     } else {
         None
     };
@@ -801,7 +827,14 @@ pub fn change(home: &Path, args: Args, install: bool) -> Result<Value> {
         refresh::remember(&home, &layout)?;
     }
     mutate(&layout, &home, desired)?;
+    if let Some((cli, spec)) = &enable {
+        quip::enable(&layout, spec, cli, std::time::Duration::from_secs(10))?;
+    }
     let mut result = inspect(&layout, &home)?;
+    ensure!(
+        enable.is_none() || (result["state"] == "configured" && result["current_home"] == true),
+        "Quip settings changed during setup. Review the Gent entry in Quip settings."
+    );
     result["action"] = if install { "installed" } else { "uninstalled" }.into();
     if !install {
         result["next"] = "Restart the host's Gent MCP connection or open a new host session to load these user settings.".into();

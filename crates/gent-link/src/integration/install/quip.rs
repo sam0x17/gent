@@ -236,9 +236,10 @@ pub(super) fn edit(
 
 // Older Quip parsers reject connection_scope even on disabled entries, invalidating the
 // entire MCP table. Ask the selected CLI to parse only a synthetic profile.
-pub(super) fn check_support(spec: &Spec) -> Result<()> {
+pub(super) fn check_support(spec: &Spec) -> Result<PathBuf> {
     let binary = super::super::executable::resolve(Host::Quip)?;
-    probe(&binary, spec, Duration::from_secs(5))
+    probe(&binary, spec, Duration::from_secs(5))?;
+    Ok(binary)
 }
 
 fn probe(binary: &Path, spec: &Spec, timeout: Duration) -> Result<()> {
@@ -248,38 +249,95 @@ fn probe(binary: &Path, spec: &Spec, timeout: Duration) -> Result<()> {
     Settings::read(&path)?.set(Some(&entry), false)?.apply()?;
     // mcp list calls SettingsStore::load directly. It neither connects to a
     // daemon nor starts an enabled server. Only its parse status is needed.
-    let mut child = Command::new(binary)
-        .env_clear()
-        .env("HOME", root.path())
-        .current_dir(root.path())
-        .arg("--state-dir")
-        .arg(root.path().join("state"))
-        .arg("--config-dir")
-        .arg(path.parent().unwrap())
-        .args(["mcp", "list"])
+    let status = run(
+        Command::new(binary)
+            .env_clear()
+            .env("HOME", root.path())
+            .current_dir(root.path())
+            .arg("--state-dir")
+            .arg(root.path().join("state"))
+            .arg("--config-dir")
+            .arg(path.parent().unwrap())
+            .args(["mcp", "list"]),
+        timeout,
+    )?;
+    ensure!(
+        status.success(),
+        "Quip at {} could not read a disabled chat-scoped MCP definition. Install a Quip build with chat-scoped MCP support, then retry.",
+        binary.display()
+    );
+    Ok(())
+}
+
+fn run(command: &mut Command, timeout: Duration) -> Result<std::process::ExitStatus> {
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("check Quip chat-scoped MCP support")?;
+        .context("start Quip")?;
     let deadline = Instant::now() + timeout;
     loop {
         if let Some(status) = child.try_wait()? {
-            ensure!(
-                status.success(),
-                "Quip at {} could not read a disabled chat-scoped MCP definition. Install a Quip build with chat-scoped MCP support, then retry.",
-                binary.display()
-            );
-            break;
+            return Ok(status);
         }
         if Instant::now() >= deadline {
             let _ = child.kill();
             child.wait()?;
-            anyhow::bail!("Quip timed out checking chat-scoped MCP support");
+            anyhow::bail!("Quip timed out");
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+}
+
+// Only an explicit Yes in the interactive wizard reaches this step. Quip
+// takes settings.lock itself, so finish the install transaction first.
+pub(super) fn enable(layout: &Layout, spec: &Spec, binary: &Path, timeout: Duration) -> Result<()> {
+    let (record, state) = layout.read()?;
+    let settings = Settings::read(&layout.server)?;
+    ensure!(
+        state.pending.is_none()
+            && state
+                .installed
+                .as_ref()
+                .is_some_and(|saved| saved.home == spec.home && saved.binary == spec.binary)
+            && settings.entry == Some(fragment(spec)?)
+            && executable(&spec.binary),
+        "Quip installation changed before enablement. Review the Gent entry in Quip settings."
+    );
+    record.verify()?;
+    settings.snapshot.verify()?;
+    if settings.enabled {
+        return Ok(());
+    }
+    let status = run(
+        Command::new(binary)
+            .arg("--config-dir")
+            .arg(&layout.directory)
+            .args(["mcp", "enable", "gent"]),
+        timeout,
+    );
+    record.verify()?;
+    let current = Settings::read(&layout.server)?;
+    ensure!(
+        current.entry == settings.entry,
+        "Quip's Gent definition changed during setup. Review it in Quip settings."
+    );
+    current.snapshot.verify()?;
+    let retry = || {
+        format!(
+            "Gent was installed. To enable it, run {}.",
+            enable_command(layout)
+        )
+    };
+    let status = status.with_context(retry)?;
+    ensure!(status.success() && current.enabled, "{}", retry());
     Ok(())
+}
+
+fn enable_command(layout: &Layout) -> String {
+    let dir = super::super::shell_arg(&layout.directory.to_string_lossy());
+    format!("quip --config-dir {dir} mcp enable gent")
 }
 
 fn executable(path: &Path) -> bool {
@@ -324,7 +382,7 @@ pub(super) fn inspect(
         } else if !available {
             "Reinstall the Quip integration from the Gent executable you want to use.".into()
         } else if !settings.enabled {
-            format!("To approve Gent, run quip --config-dir {dir} mcp enable gent. In a chat where Quip permits Gent tools, call gent_register with provider quip.").into()
+            format!("To approve Gent, run {}. In a chat where Quip permits Gent tools, call gent_register with provider quip.", enable_command(layout)).into()
         } else {
             format!("In a chat where Quip permits Gent tools, call gent_register with provider quip. Check its connection with quip --config-dir {dir} mcp status gent.").into()
         };

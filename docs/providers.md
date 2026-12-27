@@ -18,7 +18,9 @@ The daemon determines the local node identity. Provider labels and model-supplie
 
 ## Quip
 
-Use a version of Quip that supports chat-scoped MCP servers and the `quip deliver` command. On the enrolled machine that runs Quip, install the integration and enable it in the intended Quip profile.
+Use a version of Quip that supports chat-scoped MCP servers and the `quip deliver` command. On the enrolled machine that runs Quip, answer **Yes** to Quip in `gent setup`. Gent installs the server, asks Quip to enable it and verifies the saved settings. Pressing Enter or answering **No** leaves the profile unchanged.
+
+If you already ran setup with an older version, rerun it and choose **Yes** for Quip. You can also install and enable the integration manually.
 
 ```sh
 gent integration install quip
