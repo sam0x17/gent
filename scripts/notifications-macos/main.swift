@@ -247,4 +247,13 @@ let inkling = (0..<CGImageSourceGetCount(source))
     .first { $0.width == 1024 && $0.height == 1024 }!
 let decoded = (0..<CGImageSourceGetCount(icon)).compactMap { CGImageSourceCreateImageAtIndex(icon, $0, nil) }
 precondition(decoded.contains { $0.width == inkling.width && $0.height == inkling.height && pixels($0) == pixels(inkling) })
+// Sample solid interiors of the hat and body, away from antialiased edges.
+for image in decoded {
+    let rgba = pixels(image)
+    for (x, y) in [(40, 27), (50, 67)] {
+        let offset = ((image.height * y / 100) * image.width + image.width * x / 100) * 4
+        precondition(rgba[offset..<(offset + 4)].allSatisfy { $0 == 255 },
+                     "Dock artwork must be opaque white at \(image.width) px")
+    }
+}
 print("Gent bundle identity and Inkling pixels verified")

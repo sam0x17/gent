@@ -53,7 +53,15 @@ func frame(_ pixels: Int) throws -> Data {
     let size: CGFloat = pixels <= 32 ? 794 : 730
     let mark = NSImage(contentsOf: source)!
     mark.cacheMode = .never
-    mark.draw(in: CGRect(x: 512 - size / 2, y: 502 - size / 2, width: size, height: size))
+    let bounds = CGRect(x: 512 - size / 2, y: 502 - size / 2, width: size, height: size)
+    // The dark Dock tile uses the night mark's silhouette in pure white.
+    // Isolate the mask so the gradient still shows through the eyes and hat.
+    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+    mark.draw(in: bounds)
+    ctx.setBlendMode(.sourceIn)
+    ctx.setFillColor(CGColor(gray: 1, alpha: 1))
+    ctx.fill(bounds)
+    ctx.endTransparencyLayer()
     return bitmap.representation(using: .png, properties: [:])!
 }
 
