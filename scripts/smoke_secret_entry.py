@@ -115,7 +115,7 @@ def codex_fallback(base, home):
         assert client.call(TOOL, args, meta=meta)[0] == dict(first, created=False)
 
 
-def direct(connect, home, enter):
+def direct(connect, home, enter, inbox_card):
     # Both endpoint roles run on one private node. The network test exercises
     # the same two signed messages across separately enrolled nodes.
     sessions = [str(uuid.uuid4()) for _ in range(3)]
@@ -176,6 +176,7 @@ def direct(connect, home, enter):
         assert sent["state"] == "sent" and "path" not in sent
         assert not (home / "secrets" / rid).exists()
         assert collector.call(TOOL, request)[0] == sent
+        card = inbox_card(request, "sent", "waiting")
         refused(enter + [rid])
         collector.call("gent_secret_accept", accept, error=True)
         other.call("gent_secret_accept", accept, error=True)
@@ -185,6 +186,7 @@ def direct(connect, home, enter):
         installed, result = resumed.call("gent_secret_accept", accept)
         assert installed["state"] == "installed" and installed["acknowledged"]
         assert installed["message_id"] == sent["message_id"]
+        assert inbox_card(request, "sent", "acknowledged") == card
         assert "AGE-SECRET-KEY" not in receiver.read_text()
         assert MARKER not in json.dumps(result).encode()
         path = Path(installed["path"])
@@ -215,10 +217,11 @@ def exercise(base, home):
             client_name="quip",
         )
 
-    def inbox_card(req, state):
+    def inbox_card(req, state, receipt=None):
         messages = json.loads(subprocess.check_output([*base, "--json", "inbox", "list"]))["messages"]
         card, = [m for m in messages if m.get("secret_entry", {}).get("request_id") == req["request_id"]]
         assert card["secret_entry"]["state"] == state and card["chat_tag"]
+        assert card["secret_entry"].get("receipt") == receipt
         assert MARKER not in json.dumps(card).encode()
         assert all(k not in card["secret_entry"] for k in ("path", "armor", "public_key"))
         assert card["needs_input"] == (state == "pending")
@@ -406,7 +409,7 @@ def exercise(base, home):
             read("••••".encode())
         refused(enter + [abandoned["request_id"]])
         assert not list((home / "secrets").iterdir())
-    direct(connect, home, enter)
+    direct(connect, home, enter, inbox_card)
     codex_fallback(base, home)
     for file in home.rglob("*"):
         if file.is_file():

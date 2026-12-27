@@ -1926,3 +1926,6 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
     assert_eq!(page["messages"][0]["reply_count"], 1);
     Ok(())
 }
+
+#[path = "secret_receipt_tests.rs"]
+mod secret_receipt_tests;

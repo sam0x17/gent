@@ -9,6 +9,7 @@ use crate::messages::{
         ENTRY_PROMPT_CAPABILITY, INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY,
         INBOX_HANDLING_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY,
         INBOX_UNREAD_CAPABILITY, OWNER_PROFILE_CAPABILITY, SECRET_ENTRY_CAPABILITY,
+        SECRET_RECEIPT_CAPABILITY,
     },
 };
 
@@ -49,6 +50,7 @@ impl StoreSession<'_> {
         // Keep the existing 0/1 projections readable by V17 and V18.
         let version = self.wire_version(peer)?;
         let projection = match version {
+            SECRET_RECEIPT_CAPABILITY.. => 7u8,
             INBOX_UNREAD_CAPABILITY.. => 6u8,
             ENTRY_PROMPT_CAPABILITY.. => 5u8,
             SECRET_ENTRY_CAPABILITY.. => 4u8,
@@ -80,7 +82,8 @@ impl StoreSession<'_> {
                         .db
                         .prepare_cached("SELECT 1 FROM human_items WHERE deleted=1")?
                         .exists([])?)
-                || (projection >= 6
+                || (old < 6
+                    && projection >= 6
                     && self
                         .db
                         .prepare_cached("SELECT 1 FROM human_items WHERE unread=1")?
@@ -97,12 +100,21 @@ impl StoreSession<'_> {
         {
             cursor = 0;
         }
+        // Older links skip proofs. On upgrade resume at the first missed
+        // proof rather than replaying unrelated history from the beginning.
+        if projection >= 7 && previous.is_some_and(|old| old < 7) && cursor > 0 {
+            cursor = self.db.query_row(
+                "SELECT coalesce(min(seq)-1,?1) FROM human_items WHERE receipt IS NOT NULL AND seq<=?1",
+                [cursor], |r| r.get(0),
+            )?;
+        }
         let mut records = Vec::new();
         let mut bytes = 0;
         // An old UI would offer an ordinary text reply on a private request.
         // Keep these rows local until that peer can handle the signed card.
         let source = match projection {
-            6.. => "human_flags",
+            7.. => "human_receipts",
+            6 => "human_flags",
             4.. => "human_cards",
             3 => "human_latest",
             2 => "human_current",
@@ -126,8 +138,13 @@ impl StoreSession<'_> {
         } else {
             "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.unread=1)"
         };
+        let receipts = if projection >= 7 {
+            ""
+        } else {
+            "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.receipt IS NOT NULL)"
+        };
         let mut q = self.db.prepare_cached(&format!(
-            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} {flags} ORDER BY seq LIMIT 65"
+            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} {flags} {receipts} ORDER BY seq LIMIT 65"
         ))?;
         let mut rows = q.query([cursor])?;
         while let Some(r) = rows.next()? {
@@ -224,6 +241,7 @@ impl StoreSession<'_> {
             if !(1..=MAX_REGISTRATION_GENERATION as i64).contains(&clock)
                 || id(&origin).is_err()
                 || matches!(&doc, Doc::Entry(e) if e.card.is_some() && self.verify_card(e).is_err())
+                || matches!(&doc, Doc::Received { id, receipt: Some(proof) } if proof.collector != origin || proof.verify(id, &self.state).is_err())
                 || doc.key().is_err()
                 || serde_json::to_vec(&doc)?.len() > MAX_RECORD
             {

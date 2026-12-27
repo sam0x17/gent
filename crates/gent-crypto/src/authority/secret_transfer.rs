@@ -104,3 +104,44 @@ pub fn verify_entry_card(bytes: &[u8], state: &VerifiedState) -> Result<EntryCar
     )?;
     Ok(signed.card)
 }
+
+// Inbox administrators can forward another node's records. Keep the collector's
+// attestation independent of the forwarding peer and of ordinary read markers.
+// The ID binds the exact signed Sent card, including both registrations.
+const RECEIPT_DOMAIN: &[u8] = b"gent/secret-message-receipt/v1\0";
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MessageReceipt {
+    pub collector: String,
+    pub acknowledged: bool,
+    signature: Vec<u8>,
+}
+
+impl NodeIdentity {
+    pub fn sign_secret_receipt(&self, id: &str, acknowledged: bool) -> Result<MessageReceipt> {
+        let input = signing_input(RECEIPT_DOMAIN, &(self.id(), id, acknowledged), 256)?;
+        Ok(MessageReceipt {
+            collector: self.id().to_owned(),
+            acknowledged,
+            signature: self.key.sign(&input).to_bytes().to_vec(),
+        })
+    }
+}
+
+impl MessageReceipt {
+    pub fn verify(&self, id: &str, state: &VerifiedState) -> Result<()> {
+        let node = state
+            .state()
+            .nodes
+            .get(&self.collector)
+            .context("unknown receipt issuer")?;
+        verify(
+            &node.signing_key,
+            RECEIPT_DOMAIN,
+            &(&self.collector, id, self.acknowledged),
+            &self.signature,
+            256,
+        )
+    }
+}

@@ -208,7 +208,10 @@ impl StoreSession<'_> {
         if self.human_entry(mid)?.is_some_and(|e| e.user)
             && self.human_doc(&format!("received/{mid}"))?.is_none()
         {
-            self.replica_result(self.human_put(Doc::Received { id: mid.to_owned() }))?;
+            self.replica_result(self.human_put(Doc::Received {
+                id: mid.to_owned(),
+                receipt: None,
+            }))?;
             self.sync_human()?;
         }
         Ok(())

@@ -1421,6 +1421,10 @@ window.gentInbox = (() => {
       deletionCursor = page.through;
     }
   }
+  function entryExpired(m) {
+    const card = m.secret_entry;
+    return (card?.state === "pending" || card?.receipt === "waiting") && card.expires_at * 1000 <= Date.now();
+  }
   async function poll() {
     if (polling || sending || (!token && mobile) || (!mobile && !window.gent)) return;
     polling = true;
@@ -1429,7 +1433,7 @@ window.gentInbox = (() => {
       checkScope(info.inbox);
       if (desktop && desktopVisible) void window.gentOwner.refresh(info, call);
       await checkDeletions(info);
-      const expired = desktop?.expired();
+      const expired = desktop ? desktop.expired() : pairedPage?.messages.some(entryExpired);
       if (desktop && desktopVisible) void desktop.sync(info);
       const needsPage = () => view === "list" && !root.hidden &&
         (expired || config?.revision !== info.revision || config?.handling_revision !== info.handling_revision) && !sending && !refreshing;
@@ -1497,6 +1501,7 @@ window.gentInbox = (() => {
         readingPosition,
         placeReader,
         status,
+        entryExpired,
         pageThrough,
         questionPage,
         directory: () => directory,

@@ -598,6 +598,7 @@ impl StoreSession<'_> {
                     self.save_message_date(&message.recipient, "gent", message.created_at)?;
                 }
                 if changed == 1 {
+                    self.record_secret_receipt(&message, delivered)?;
                     history::touch(self.db, &message.exchange_id, self.timestamp)?;
                     self.web_state_changed(&sender_node)?;
                 }

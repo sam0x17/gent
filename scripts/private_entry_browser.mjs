@@ -139,8 +139,20 @@ export function privateFixture() {
       bump();
     };
     finish("sent");
-    await row().getByText(/Sent to Staging · Receipt unconfirmed/).waitFor();
-    assert.equal(await row().getByText(/Received by/).count(), 0);
+    await row().getByText(/Staging · Receipt status unavailable/).waitFor();
+    const receipt = async (state, label) => {
+      active.secret_entry.receipt = state;
+      active.text = "Gent Secrets · Staging project\n•••••••• · Staging · " + label;
+      bump();
+      await row().getByText(active.text).waitFor();
+      assert.equal(await row().getByText(/Received by|Saved privately/).count(), 0);
+      assert.equal(await field.count(), 0);
+      assert.equal(sent.length, 1);
+    };
+    await receipt("waiting", "Awaiting message receipt");
+    await receipt("declined", "Delivery declined");
+    await receipt("unconfirmed", "Entry window closed · No receipt confirmed");
+    await receipt("acknowledged", "Message acknowledged");
 
     add(120, collector);
     await field.fill("synthetic-only");

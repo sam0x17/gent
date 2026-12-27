@@ -7,7 +7,7 @@ use gent_protocol::secret_handoff::{
     ENTRY_LIFETIME_SECONDS, EntryAction, EntryCard, EntryState, Ready, valid_purpose,
 };
 
-fn entry_id(chat: &str, request: &str) -> Result<String> {
+pub(super) fn entry_id(chat: &str, request: &str) -> Result<String> {
     Ok(gent_crypto::scoped_id(
         b"gent/inbox-secret/v1\0",
         &[
@@ -115,6 +115,7 @@ impl StoreSession<'_> {
         e.text = caption(&card);
         e.question = card.state == EntryState::Pending;
         let inline = card.prompt.is_some();
+        let sent = (card.state == EntryState::Sent).then(|| e.id.clone());
         let signed = STANDARD.encode(self.identity.node.sign_entry_card(card)?);
         e.fingerprint = fingerprint(&signed, inline);
         e.card = Some(signed);
@@ -122,6 +123,10 @@ impl StoreSession<'_> {
             self.human_put(Doc::Read { id: e.id.clone() })?;
         }
         self.human_put(Doc::Entry(e))?;
+        // A fast recipient can acknowledge before the helper reports Sent.
+        if let Some(id) = sent {
+            self.reconcile_secret_receipt(&id)?;
+        }
         self.sync_human()
     }
 
@@ -195,10 +200,27 @@ impl StoreSession<'_> {
             e.text = caption(&card);
         }
         let sent = card.state == EntryState::Pending && self.submitted(&e.id)?;
+        let receipt = if card.state == EntryState::Sent {
+            let (state, label) = match self.secret_receipt(e, &card.ready.collector.node_id)? {
+                Some(true) => ("acknowledged", "Message acknowledged"),
+                Some(false) => ("declined", "Delivery declined"),
+                None if self.timestamp >= expires => {
+                    ("unconfirmed", "Entry window closed · No receipt confirmed")
+                }
+                None => ("waiting", "Awaiting message receipt"),
+            };
+            e.text = format!(
+                "Gent Secrets · {}\n•••••••• · {} · {label}",
+                card.ready.purpose, card.ready.recipient.node_name
+            );
+            Some(state)
+        } else {
+            None
+        };
         Ok(
             json!({"purpose":card.ready.purpose,"request_id":card.ready.request_id,
             "collector":card.ready.collector,"recipient":card.ready.recipient,"expires_at":expires,
-            "state":card.state,"submitted":sent}),
+            "state":card.state,"submitted":sent,"receipt":receipt}),
         )
     }
 
@@ -280,6 +302,12 @@ impl StoreSession<'_> {
                 let mut card = self.verify_card(&entry)?;
                 ensure!(
                     card.ready.collector.node_id == local && state != EntryState::Pending,
+                    UNAVAILABLE
+                );
+                let direct = card.ready.recipient != card.ready.collector;
+                ensure!(
+                    (state != EntryState::Installed || !direct)
+                        && (state != EntryState::Sent || direct),
                     UNAVAILABLE
                 );
                 if card.state == state {

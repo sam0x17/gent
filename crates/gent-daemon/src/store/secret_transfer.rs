@@ -39,11 +39,18 @@ impl StoreSession<'_> {
         ensure!(
             m.sender == sender.id
                 && m.recipient == recipient.id
-                && m.relay.is_none()
-                && m.reply_to.is_none()
-                && m.attachments.is_empty()
                 && self.deliverable(&m)?
                 && !self.message_rejected(&m.id)?,
+            UNAVAILABLE
+        );
+        self.signed_transfer(&m)
+    }
+
+    // Also used to match a historical receipt after expiry or rejection.
+    // That path must never authorize acceptance or return a value to a caller.
+    pub(super) fn signed_transfer(&self, m: &Message) -> Result<Packet> {
+        ensure!(
+            m.relay.is_none() && m.reply_to.is_none() && m.attachments.is_empty(),
             UNAVAILABLE
         );
         let [part] = m.files.as_slice() else {

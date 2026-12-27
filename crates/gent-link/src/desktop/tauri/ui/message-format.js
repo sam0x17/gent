@@ -213,8 +213,12 @@ window.gentMessageFormat = (api, byTag) => {
       if (card.state === "pending") result.append(title);
       else if (card.state === "installed")
         result.append(title + "\n•••••••• · Received by " + card.recipient.node_name);
-      else if (card.state === "sent")
-        result.append(title + "\n•••••••• · Sent to " + card.recipient.node_name + " · Receipt unconfirmed");
+      else if (card.state === "sent") {
+        // The daemon supplies a masked, verified status for all Inbox clients.
+        // A legacy daemon only knows about submission.
+        result.append(card.receipt ? m.text :
+          title + "\n•••••••• · " + card.recipient.node_name + " · Receipt status unavailable");
+      }
       else if (card.state === "expired") result.append(title + "\nExpired · No receipt confirmed");
       else result.append(m.text);
     } else {

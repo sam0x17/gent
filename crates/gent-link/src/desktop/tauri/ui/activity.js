@@ -986,7 +986,7 @@ window.gentActivity = (api) => {
       dock.append(el("h2", "Dashboards"), el("p", "No visible dashboards.", "muted"));
   }
   function expired() {
-    const due = m => m.secret_entry?.state === "pending" && m.secret_entry.expires_at * 1000 <= Date.now();
+    const due = api.entryExpired;
     if (quickRows.some(due)) lastRevision = null;
     return page?.messages.some(due) || thread?.messages.some(due);
   }

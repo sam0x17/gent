@@ -10,6 +10,7 @@ mod forms;
 mod handling;
 mod owner_profile;
 mod placement;
+mod receipts;
 mod replication;
 mod replies;
 mod rooms;
@@ -88,6 +89,8 @@ enum Doc {
     },
     Received {
         id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        receipt: Option<gent_crypto::secret_transfer::MessageReceipt>,
     },
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -194,9 +197,14 @@ impl Doc {
                 id(msg)?;
                 format!("read/{msg}")
             }
-            Self::Received { id: msg } => {
+            Self::Received { id: msg, receipt } => {
                 id(msg)?;
-                format!("received/{msg}")
+                if let Some(proof) = receipt {
+                    id(&proof.collector)?;
+                    receipts::key(&proof.collector, msg, proof.acknowledged)
+                } else {
+                    format!("received/{msg}")
+                }
             }
             Self::Closed { id: msg, chat, .. } => {
                 id(msg)?;
@@ -273,6 +281,14 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     {
         db.execute_batch("ALTER TABLE human_items ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;")?;
     }
+    // A rollback sees an ordinary marker under a private, card-derived ID.
+    // It cannot mistake the marker for proof of a Gent Secrets receipt.
+    if !db
+        .prepare("SELECT 1 FROM pragma_table_info('human_items') WHERE name='receipt'")?
+        .exists([])?
+    {
+        db.execute_batch("ALTER TABLE human_items ADD COLUMN receipt TEXT;")?;
+    }
     db.execute_batch("CREATE INDEX IF NOT EXISTS human_reversed ON human_items(seq) WHERE unread=1;
         CREATE INDEX IF NOT EXISTS human_deletions ON human_items(seq) WHERE deleted=1;
         CREATE INDEX IF NOT EXISTS human_threads ON human_items(
@@ -298,6 +314,15 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE VIEW IF NOT EXISTS human_flags AS
         SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.unread=1 THEN json_set(c.doc,'$.type','unread') ELSE c.doc END AS doc
         FROM human_cards c JOIN human_items m ON c.seq=m.seq;
+        CREATE VIEW IF NOT EXISTS human_receipts AS
+        SELECT c.seq,c.k,c.clock,c.origin,CASE WHEN m.receipt IS NULL THEN c.doc ELSE json_set(c.doc,'$.receipt',json(m.receipt)) END AS doc
+        FROM human_flags c JOIN human_items m ON c.seq=m.seq;
+        CREATE INDEX IF NOT EXISTS human_proofs ON human_items(seq) WHERE receipt IS NOT NULL;
+        CREATE INDEX IF NOT EXISTS human_local_cards ON human_items(origin,seq) WHERE card IS NOT NULL;
+        CREATE TRIGGER IF NOT EXISTS human_receipt_add AFTER INSERT ON human_items WHEN NEW.receipt IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.receipt); END;
+        CREATE TRIGGER IF NOT EXISTS human_receipt_drop AFTER DELETE ON human_items WHEN OLD.receipt IS NOT NULL
+            BEGIN UPDATE human_usage SET bytes=bytes-length(OLD.receipt); END;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_add AFTER INSERT ON human_items WHEN NEW.lifetime IS NOT NULL
             BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.lifetime); END;
         CREATE TRIGGER IF NOT EXISTS human_lifetime_drop AFTER DELETE ON human_items WHEN OLD.lifetime IS NOT NULL
@@ -309,7 +334,7 @@ impl StoreSession<'_> {
     fn human_doc(&self, key: &str) -> Result<Option<Doc>> {
         let body: Option<String> = self
             .db
-            .query_row("SELECT doc FROM human_flags WHERE k=?1", [key], |r| {
+            .query_row("SELECT doc FROM human_receipts WHERE k=?1", [key], |r| {
                 r.get(0)
             })
             .optional()?;
@@ -387,7 +412,7 @@ impl StoreSession<'_> {
         let current: Option<(i64, String, i64, u8, bool)> = self
             .db
             .query_row(
-                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0)+coalesce(length(card),0),
+                "SELECT clock,origin,length(CAST(doc AS BLOB))+coalesce(length(style),0)+coalesce(length(lifetime),0)+coalesce(length(card),0)+coalesce(length(receipt),0),
                  8*unread+4*(card IS NOT NULL)+2*(lifetime IS NOT NULL)+(style IS NOT NULL),deleted FROM human_items WHERE k=?1",
                 [&k],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
@@ -422,6 +447,13 @@ impl StoreSession<'_> {
         } else {
             false
         };
+        let receipt = match &mut doc {
+            Doc::Received { receipt, .. } => receipt
+                .take()
+                .map(|proof| serde_json::to_string(&proof))
+                .transpose()?,
+            _ => None,
+        };
         let detail = 8 * u8::from(unread)
             + 4 * u8::from(card.is_some())
             + 2 * u8::from(lifetime.is_some())
@@ -448,7 +480,8 @@ impl StoreSession<'_> {
             return Ok(false);
         }
         let body = serde_json::to_string(&doc)?;
-        let card_bytes = card.as_ref().map_or(0, String::len);
+        let card_bytes =
+            card.as_ref().map_or(0, String::len) + receipt.as_ref().map_or(0, String::len);
         ensure!(
             body.len() + card_bytes <= MAX_RECORD,
             "inbox record too large"
@@ -488,8 +521,8 @@ impl StoreSession<'_> {
                 .execute("DELETE FROM human_items WHERE k=?1", [&k])?;
         }
         self.db.execute(
-            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted,card,unread) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-            params![k, clock, origin, body, style, lifetime, deleted, card, unread],
+            "INSERT INTO human_items(k,clock,origin,doc,style,lifetime,deleted,card,unread,receipt) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            params![k, clock, origin, body, style, lifetime, deleted, card, unread, receipt],
         )?;
         Ok(true)
     }

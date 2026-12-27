@@ -495,6 +495,7 @@ impl StoreSession<'_> {
 impl Store {
     pub(crate) fn presence_tick(&mut self) -> Result<bool> {
         self.refresh_inbox_availability()?;
+        self.backfill_secret_receipts()?;
         let tx = rusqlite::Transaction::new_unchecked(&self.db, TransactionBehavior::Immediate)?;
         let state = self.identity.state(&tx)?;
         let timestamp = requests::clock(&tx, now())?;

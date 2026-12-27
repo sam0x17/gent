@@ -135,6 +135,7 @@ pub struct Store {
     home: PathBuf,
     config: Config,
     inbox_config_modified: Option<SystemTime>,
+    secret_receipts_before: Option<i64>,
     identity: Identity,
     owner_hash: String,
     stats_cache: Option<stats_sync::Ranking>,
@@ -312,6 +313,7 @@ impl Store {
             home: home.into(),
             config,
             inbox_config_modified: None,
+            secret_receipts_before: Some(i64::MAX),
             owner_hash,
             identity,
             schedule_wakeup: Arc::default(),
@@ -703,6 +705,7 @@ impl Store {
         self.clean_invitations()?;
         self.clean_files()?;
         self.clean_direct_files()?;
+        self.backfill_secret_receipts()?;
         self.clean_history()?;
         self.clean_wake()?;
         {
@@ -2029,6 +2032,7 @@ impl StoreSession<'_> {
         if changed == 1 {
             history::touch(self.db, &message.exchange_id, self.timestamp)?;
             self.human_received(message_id)?;
+            self.record_secret_receipt(&message, true)?;
             self.web_state_changed(&sender.node_id)?;
         }
         if !self.local_node(&sender.node_id) {
