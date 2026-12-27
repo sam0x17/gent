@@ -268,6 +268,7 @@ mod tests {
     fn chats(count: usize) -> Vec<Registration> {
         (0..count)
             .map(|i| Registration {
+                moves: vec![],
                 id: format!("chat-{i}"),
                 node: "node".into(),
                 nonce: None,

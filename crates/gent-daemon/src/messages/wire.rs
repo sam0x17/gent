@@ -43,7 +43,9 @@ pub const ENTRY_PROMPT_CAPABILITY: u8 = 25;
 pub const INBOX_UNREAD_CAPABILITY: u8 = 26;
 // V27 replicates manual Inbox handling independently of read and answer state.
 pub const INBOX_HANDLING_CAPABILITY: u8 = 27;
-pub const CURRENT_CAPABILITY: u8 = INBOX_HANDLING_CAPABILITY;
+// V28 understands the source-authorized native chat handoff chain.
+pub const CHAT_MOVE_CAPABILITY: u8 = 28;
+pub const CURRENT_CAPABILITY: u8 = CHAT_MOVE_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -71,6 +73,7 @@ pub const NEGOTIATED: &[u8] = &[
     ENTRY_PROMPT_CAPABILITY,
     INBOX_UNREAD_CAPABILITY,
     INBOX_HANDLING_CAPABILITY,
+    CHAT_MOVE_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

@@ -23,6 +23,7 @@ mod lifecycle;
 mod machine;
 mod managed_file;
 mod mcp;
+mod migrate;
 mod node;
 mod node_home;
 mod owner_recovery;
@@ -211,6 +212,13 @@ enum Command {
     },
     /// List enrolled nodes and recent encrypted connectivity checks.
     Nodes,
+    /// Move a native chat, its project and associated Quip sessions over SSH.
+    #[command(visible_alias = "move")]
+    Migrate(migrate::Options),
+    #[command(hide = true)]
+    MigrationReceive,
+    #[command(hide = true)]
+    MigrationSource,
     /// Open the destination account’s interactive terminal over Gent.
     Tunnel {
         node: String,
@@ -1037,6 +1045,17 @@ async fn execute(mut cli: Cli) -> Result<()> {
         _ => None,
     };
     let output = match cli.command {
+        Some(Command::MigrationReceive) => return migrate::helper(&home, false).await,
+        Some(Command::MigrationSource) => return migrate::helper(&home, true).await,
+        Some(Command::Migrate(options)) => {
+            let result = migrate::execute(&home, options, None, None).await?;
+            if output_format.raw() {
+                output_format.print(&result)?;
+            } else {
+                println!("{}", migrate::summary(&result));
+            }
+            return Ok(());
+        }
         Some(Command::Tunnel { node, no_agent }) => {
             ensure!(!cli.json, "gent tunnel needs an interactive terminal");
             return tunnel::run(&home, node, !no_agent).await;

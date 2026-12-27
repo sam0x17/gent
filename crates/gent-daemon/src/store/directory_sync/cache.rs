@@ -61,7 +61,9 @@ impl StoreSession<'_> {
                 self.ensure_local_origin(&chat.id)?;
             }
             if let Some(registration) = self.published_registration(&chat.id, &chat.node_id)?
-                && registration.verify(&self.state, &chat.node_id).is_ok()
+                && self
+                    .verify_registration(&registration, &chat.node_id)
+                    .is_ok()
             {
                 chats.push(registration);
             }

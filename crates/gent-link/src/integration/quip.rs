@@ -97,7 +97,7 @@ impl Chat {
     }
 }
 
-fn tag(credential: &str) -> String {
+pub(super) fn tag(credential: &str) -> String {
     gent_daemon::store::wake_binding_tag(&format!("{:x}", Sha256::digest(credential.as_bytes())))
 }
 
@@ -134,7 +134,7 @@ pub(super) fn folder(home: &Path, cfg: &config::Config) -> PathBuf {
 }
 
 pub(super) struct Destination {
-    chat: Chat,
+    pub(super) chat: Chat,
     credential: String,
 }
 

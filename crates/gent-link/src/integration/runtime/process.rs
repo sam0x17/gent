@@ -23,7 +23,11 @@ async fn read(mut reader: impl AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>>
     Ok(bytes)
 }
 
-pub(super) async fn output(mut command: Command, timeout: Duration, limit: u64) -> Result<Output> {
+pub(in crate::integration) async fn output(
+    mut command: Command,
+    timeout: Duration,
+    limit: u64,
+) -> Result<Output> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

@@ -156,12 +156,18 @@ fn chats(value: Value, members: &[Value]) -> Result<Value> {
                 if entry.can_rename && entry.registration_generation.is_some() {
                     actions.push("rename_chat");
                 }
+                if admin
+                    && entry.node_kind == Some(gent_protocol::directory::NodeKind::Native)
+                    && entry.registration_generation.is_some()
+                {
+                    actions.push("migrate_chat");
+                }
                 if local.contains(chat.node_id.as_str()) || admin {
                     actions.push("unregister");
                 }
             }
             json!({
-                "actions":actions, "generation":entry.registration_generation,
+                "actions":actions, "local": local.contains(chat.node_id.as_str()), "generation":entry.registration_generation,
                 "rename_request":entry.rename_request,
                 "last_activity_at":activity,
                 "gent_volume":entry.gent_volume,
@@ -539,6 +545,7 @@ mod tests {
             for node in ["native", "web", "remote"] {
                 for (permitted, generation) in [(true, Some(4)), (false, Some(4)), (true, None)] {
                     let entry = json!({"id":"agent","name":"same","node_id":node,"provider":"test","last_seen":1,
+                        "node_kind":if node=="web" { "web_connector" } else { "native" },
                         "revoked":false,"can_rename":permitted,"registration_generation":generation});
                     let rows = chats(json!([entry]), &members).unwrap();
                     let actions = rows[0]["actions"].as_array().unwrap();
@@ -550,6 +557,11 @@ mod tests {
                         actions.contains(&json!("unregister")),
                         admin || node != "remote"
                     );
+                    assert_eq!(
+                        actions.contains(&json!("migrate_chat")),
+                        admin && node != "web" && generation.is_some()
+                    );
+                    assert_eq!(rows[0]["local"], node != "remote");
                     assert_eq!(rows[0]["generation"], json!(generation));
                 }
             }

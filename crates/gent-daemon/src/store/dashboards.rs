@@ -407,6 +407,11 @@ impl StoreSession<'_> {
                 deferred = true;
                 continue;
             }
+            if version < crate::messages::wire::CHAT_MOVE_CAPABILITY
+                && !self.chat_moves(&id)?.is_empty()
+            {
+                continue;
+            }
             let published = html.is_some();
             let event = Event::Dashboard {
                 html,

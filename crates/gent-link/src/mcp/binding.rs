@@ -34,12 +34,24 @@ pub(crate) fn normalize(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn open(path: &Path, cfg: &Config, explicit: bool) -> Result<Opened> {
+    open_inner(path, cfg, explicit, false)
+}
+
+pub(crate) fn create_new(path: &Path, cfg: &Config) -> Result<Opened> {
+    open_inner(path, cfg, false, true)
+}
+
+fn open_inner(path: &Path, cfg: &Config, explicit: bool, fresh: bool) -> Result<Opened> {
     let path = normalize(path)?;
     let stable = lock(&path)?;
     let snapshot = Snapshot::read(&path)?;
     snapshot.private()?;
     crate::agent_recovery::ensure_ready(&path, cfg)?;
     let existing = snapshot.text.is_some();
+    ensure!(
+        !fresh || !existing,
+        "destination already has a chat binding"
+    );
     let credential = gent_daemon::config::binding(&path)?;
     let file = OpenOptions::new().read(true).write(true).open(&path)?;
     file.try_lock_exclusive()

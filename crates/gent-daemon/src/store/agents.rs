@@ -217,7 +217,7 @@ impl StoreSession<'_> {
         )?;
         // In particular, a legacy certificate from a retired owner epoch must
         // not turn a label edit into an invalid record blocking the peer stream.
-        self.registration(id)?.verify(&self.state, &agent.node_id)?;
+        self.verify_registration(&self.registration(id)?, &agent.node_id)?;
         // Publication and both local updates share the enclosing transaction.
         self.announce(id)
     }

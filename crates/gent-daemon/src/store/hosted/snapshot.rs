@@ -535,6 +535,7 @@ pub(in crate::store) fn restore(
     {
         let (id, name, provider, revoked, nonce, legacy, generation) = registration?;
         let registration = crate::messages::Registration {
+            moves: vec![],
             id,
             name,
             provider,

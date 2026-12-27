@@ -299,6 +299,7 @@ Additional command families should follow the same grammar as their functionalit
 | Command | Behavior |
 | --- | --- |
 | `gent chats` | List chats the caller may discover in the selected cluster. |
+| `gent migrate CHAT SSH_TARGET [NEW_DIRECTORY]` | [Move one native registration](migrate.md) with its project and matching Quip conversations. Alias `gent move`. Use `--dry-run` to check first, `--source-dir PATH` for other hosts and `--resume [TRANSFER_ID]` to finish an interrupted handoff. |
 | `gent permission explain ACTOR_UUID PEER_UUID` | Explain current signed policy gates and matching rules under local owner authority. See [permission checks](permissions.md). |
 | `gent permission inherit ACTOR PEER --permission enumerate receive send` | Remove overrides for the exact selectors and permissions, restoring the remaining cluster rules. |
 | `gent group` / `gent group list` / `gent groups` | List owner-visible groups and members. |

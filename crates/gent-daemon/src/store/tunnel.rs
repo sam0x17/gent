@@ -49,7 +49,7 @@ impl StoreSession<'_> {
 
     fn tunnel_chat(&self, node: &str, id: Uuid) -> Result<crate::messages::Registration> {
         let chat = self.stored_registration(&id.to_string())?;
-        chat.verify(&self.state, node)?;
+        self.verify_registration(&chat, node)?;
         ensure!(
             !chat.revoked && !gent_protocol::directory::service_provider(&chat.provider),
             "expected an active native chat"

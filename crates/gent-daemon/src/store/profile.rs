@@ -47,7 +47,7 @@ fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<Profile> {
     })
 }
 
-fn save(db: &Connection, id: &str, profile: &Profile) -> Result<()> {
+pub(super) fn save(db: &Connection, id: &str, profile: &Profile) -> Result<()> {
     profile.validate()?;
     let changed = db.execute("INSERT INTO chat_profiles(agent,revision,icon,color) VALUES(?1,?2,?3,?4)
         ON CONFLICT(agent) DO UPDATE SET revision=excluded.revision,icon=excluded.icon,color=excluded.color

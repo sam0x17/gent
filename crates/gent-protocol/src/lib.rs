@@ -872,9 +872,42 @@ pub enum ConfigurationEdit {
     },
 }
 
+/// Local owner operations. Migration never grants an MCP client owner access.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Migration {
+    Inspect {
+        agent: String,
+        generation: u64,
+    },
+    Check {
+        snapshot: serde_json::Value,
+    },
+    Release {
+        agent: String,
+        destination: String,
+        transfer: uuid::Uuid,
+        digest: String,
+    },
+    Recover {
+        agent: String,
+        transfer: Option<uuid::Uuid>,
+    },
+    Activate {
+        release: serde_json::Value,
+        credential_hash: String,
+    },
+    Finish {
+        transfer: uuid::Uuid,
+    },
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum OwnerOp {
+    Migrate {
+        action: Box<Migration>,
+    },
     SecretEntry {
         action: Box<secret_handoff::EntryAction>,
     },

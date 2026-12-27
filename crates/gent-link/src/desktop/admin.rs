@@ -82,6 +82,14 @@ pub(super) enum Action {
         id: Uuid,
         at_revision: u64,
     },
+    MigrateChat {
+        id: Uuid,
+        expected_generation: u64,
+        ssh: String,
+        destination: String,
+        source_dir: Option<String>,
+        source_ssh: Option<String>,
+    },
     RenameChat {
         id: Uuid,
         name: String,
@@ -109,7 +117,7 @@ pub(super) enum Role {
     Member,
 }
 impl Action {
-    fn page(&self) -> &'static str {
+    pub(super) fn page(&self) -> &'static str {
         match self {
             Self::Invite { .. }
             | Self::RenameNode { .. }
@@ -120,7 +128,7 @@ impl Action {
             | Self::DecideSuspension { .. }
             | Self::ResumeNode { .. }
             | Self::NodeRole { .. } => "nodes",
-            Self::RenameChat { .. } | Self::Unregister { .. } => "chats",
+            Self::MigrateChat { .. } | Self::RenameChat { .. } | Self::Unregister { .. } => "chats",
             Self::SetRule { .. } => "permissions",
             _ => "cluster",
         }
@@ -313,6 +321,32 @@ impl Action {
                 .await?;
                 return change_result(&result);
             }
+            Self::MigrateChat {
+                id,
+                expected_generation,
+                ssh,
+                destination,
+                source_dir,
+                source_ssh,
+            } => {
+                let options = crate::migrate::Options {
+                    conversation: id.to_string(),
+                    ssh,
+                    destination: Some(destination.into()),
+                    source_dir: source_dir.map(Into::into),
+                    source_ssh,
+                    dry_run: false,
+                    resume: None,
+                };
+                let result = crate::migrate::execute(
+                    home,
+                    options,
+                    Some(expected_generation),
+                    Some(progress.clone()),
+                )
+                .await?;
+                crate::migrate::summary(&result)
+            }
             Self::RenameChat {
                 id,
                 name,
@@ -452,6 +486,7 @@ fn role_field() -> Value {
 pub(super) fn chat_actions() -> Value {
     json!([{"kind":"rename_chat","title":"Rename chat…","row":true,"submit":"Rename",
             "fields":[{"key":"name","title":"New chat name"}]},
+            {"kind":"migrate_chat","title":"Move chat…","row":true,"submit":"Move chat"},
             {"kind":"unregister","title":"Unregister chat…","row":true,"destructive":true,"submit":"Unregister chat",
         "confirm":"Unregister this conversation? Its Gent binding will lose access. The conversation stays in its host app."}])
 }

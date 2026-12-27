@@ -64,10 +64,20 @@ impl StoreSession<'_> {
         let previous = self
             .last_wire_version(peer, &member.signing_key)?
             .unwrap_or_default();
+        if previous < crate::messages::wire::CHAT_MOVE_CAPABILITY
+            && version >= crate::messages::wire::CHAT_MOVE_CAPABILITY
+        {
+            // Retry pages where we previously omitted moved chats.
+            self.db.execute(
+                "UPDATE directory_push SET local_hash=NULL,cursor='',complete=0 WHERE peer=?1",
+                [peer],
+            )?;
+        }
         let learned_activity = [
             crate::messages::wire::MESSAGE_DATES_VERSION,
             crate::messages::wire::CHAT_PROFILE_CAPABILITY,
             crate::messages::wire::CHAT_VOLUME_CAPABILITY,
+            crate::messages::wire::CHAT_MOVE_CAPABILITY,
         ]
         .iter()
         .any(|&threshold| previous < threshold && version >= threshold);

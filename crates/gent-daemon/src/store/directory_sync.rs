@@ -48,6 +48,9 @@ struct Progress {
 
 impl StoreSession<'_> {
     fn directory_tree(&self, carrier: &str) -> Result<tree::Tree> {
+        self.directory_tree_for(carrier, true)
+    }
+    fn directory_tree_for(&self, carrier: &str, include_moves: bool) -> Result<tree::Tree> {
         let mut chats = Vec::new();
         for chat in self.all_agents()? {
             if !self.state.may_exchange_data(&chat.node_id)
@@ -61,7 +64,9 @@ impl StoreSession<'_> {
             if self.local_node(&chat.node_id) {
                 self.ensure_local_origin(&chat.id)?;
             }
-            if let Some(registration) = self.published_registration(&chat.id, &chat.node_id)? {
+            if let Some(registration) = self.published_registration(&chat.id, &chat.node_id)?
+                && (include_moves || registration.moves.is_empty())
+            {
                 chats.push(registration);
             }
         }
@@ -140,7 +145,12 @@ impl StoreSession<'_> {
                         && (prefix.is_empty() || root.is_some()),
                     "invalid directory probe"
                 );
-                let tree = self.directory_tree(self.identity.node.id())?;
+                let tree = if self.wire_version(peer)? < crate::messages::wire::CHAT_MOVE_CAPABILITY
+                {
+                    self.directory_tree_for(self.identity.node.id(), false)?
+                } else {
+                    self.directory_tree(self.identity.node.id())?
+                };
                 let current = tree.summary("")?;
                 let result = if root.is_some_and(|root| root != current) {
                     Reply::Changed

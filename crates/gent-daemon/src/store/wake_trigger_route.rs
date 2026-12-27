@@ -19,7 +19,7 @@ impl StoreSession<'_> {
         let chat = agent
             .map(|id| -> Result<_> {
                 let reg = self.stored_registration(&id.to_string())?;
-                reg.verify(&self.state, node)?;
+                self.verify_registration(&reg, node)?;
                 ensure!(!reg.revoked, "trigger chat is no longer registered");
                 Ok((id, reg.generation))
             })

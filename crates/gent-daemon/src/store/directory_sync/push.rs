@@ -172,7 +172,13 @@ impl StoreSession<'_> {
         self.queue_directory(
             peer,
             Envelope::Push {
-                chats: records.into_iter().map(|(_, chat)| chat).collect(),
+                chats: records
+                    .into_iter()
+                    .map(|(_, chat)| chat)
+                    .filter(|r| {
+                        r.moves.is_empty() || version >= crate::messages::wire::CHAT_MOVE_CAPABILITY
+                    })
+                    .collect(),
             },
         )?;
         self.db.execute(
@@ -264,10 +270,16 @@ impl StoreSession<'_> {
             if floor > 0 && self.state.transport_host(&chat.node)? != peer {
                 continue;
             }
-            chat.verify(&self.state, &chat.node)?;
             if self.local_node(&chat.node) {
                 continue;
             }
+            // A stale replica can still be advertising the previous host.
+            // Skip only that leaf, never apply it or drop its unrelated neighbors.
+            let known = self.chat_moves(&chat.id)?;
+            if known.len() > chat.moves.len() && known.starts_with(&chat.moves) {
+                continue;
+            }
+            self.verify_registration(&chat, &chat.node)?;
             self.import_directory_registration(&chat)?;
         }
         Ok(())

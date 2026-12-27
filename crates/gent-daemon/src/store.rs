@@ -26,6 +26,7 @@ mod configuration;
 mod profile;
 pub(crate) use configuration::suspension::invalidate_requests as invalidate_suspended_requests;
 mod message_dates;
+mod migrate;
 mod notifications;
 mod ordinary_babysitter;
 mod stats_sync;
@@ -1066,6 +1067,7 @@ impl StoreSession<'_> {
     }
     fn owner(&mut self, action: OwnerOp, health: &crate::sync::health::Health) -> Result<Value> {
         match action {
+            OwnerOp::Migrate { action } => self.migrate(*action),
             OwnerOp::HumanInbox { action } => self.human_owner(*action),
             OwnerOp::SecretEntry { action } => self.secret_entry(*action),
             OwnerOp::SecretTransfer { transfer } => self.secret_transfer(*transfer),
@@ -1476,6 +1478,13 @@ impl StoreSession<'_> {
             "invalid registration credential"
         );
         let digest = hash(credential);
+        ensure!(
+            !self
+                .db
+                .prepare_cached("SELECT 1 FROM moved_credentials WHERE digest=?1")?
+                .exists([&digest])?,
+            "this chat moved to another node"
+        );
         if !self.state.may_exchange_data(node) {
             ensure!(
                 matches!(action, AgentOp::Identity),

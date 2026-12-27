@@ -7,6 +7,7 @@ pub(crate) mod codex_files;
 pub(crate) mod discovery;
 mod executable;
 pub(crate) mod install;
+pub(crate) mod migration;
 pub(crate) mod naming;
 pub(crate) mod pending;
 pub(crate) mod quip;

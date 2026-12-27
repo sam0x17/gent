@@ -8,24 +8,32 @@ use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 
 pub(super) const SCOPE: &str = "Register from an eligible Quip chat with gent_register. Its registration is visible through the cluster chat directory.";
 
-pub(in crate::integration) async fn probe(binary: &Path, profile: &Profile) -> Result<Value> {
+// Quip keeps the lifecycle query separately versioned. Ordinary queries
+// share the native daemon protocol. Plain "rpc" now opens a chat.
+const DAEMON_PROTOCOL: u32 = 17;
+
+fn connect(binary: &Path, profile: &Profile) -> Result<tokio::process::Child> {
     use std::process::Stdio;
     // "rpc" proxies one peer-credential-checked daemon connection. Keep that
     // connection across both queries so a socket replacement cannot mix profiles.
-    let mut child = tokio::process::Command::new(binary)
+    tokio::process::Command::new(binary)
         .env_clear()
         .current_dir("/")
         .arg("--state-dir")
         .arg(&profile.state)
         .arg("--config-dir")
         .arg(&profile.config)
-        .arg("rpc")
+        .args(["rpc", "--raw-ipc"])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true)
         .spawn()
-        .context("cannot run the Quip CLI")?;
+        .context("cannot run the Quip CLI")
+}
+
+pub(in crate::integration) async fn probe(binary: &Path, profile: &Profile) -> Result<Value> {
+    let mut child = connect(binary, profile)?;
     let mut input = child.stdin.take().context("missing Quip stdin")?;
     let mut output = BufReader::new(child.stdout.take().context("missing Quip stdout")?);
     let runtime = inspect(&mut input, &mut output, profile).await;
@@ -42,11 +50,11 @@ pub(in crate::integration) async fn probe(binary: &Path, profile: &Profile) -> R
     Ok(runtime)
 }
 
-async fn inspect(
+async fn verify_profile(
     input: &mut (impl AsyncWrite + Unpin),
     output: &mut (impl AsyncBufRead + Unpin),
     profile: &Profile,
-) -> Result<Value> {
+) -> Result<()> {
     let lifecycle = quip_query(
         input,
         output,
@@ -61,12 +69,68 @@ async fn inspect(
             && identity["config_dir"].as_str().map(Path::new) == Some(&profile.config),
         "Quip daemon reported a different profile"
     );
+    Ok(())
+}
+
+/// Session pages can stop at a byte limit before reaching the row limit.
+/// Continue to the empty page to avoid leaving behind a matching conversation.
+pub(in crate::integration) async fn sessions(
+    binary: &Path,
+    profile: &Profile,
+) -> Result<Vec<Value>> {
+    let mut child = connect(binary, profile)?;
+    let mut input = child.stdin.take().context("missing Quip stdin")?;
+    let mut output = BufReader::new(child.stdout.take().context("missing Quip stdout")?);
+    let query = async {
+        verify_profile(&mut input, &mut output, profile).await?;
+        let mut rows = Vec::new();
+        let mut before = Value::Null;
+        let mut seen = std::collections::HashSet::new();
+        loop {
+            let page = quip_query(
+                &mut input,
+                &mut output,
+                DAEMON_PROTOCOL,
+                json!({"type":"list_session_page","data":{"before":before,"limit":128}}),
+                "sessions",
+            )
+            .await?;
+            let page: Vec<Value> = serde_json::from_value(page)?;
+            let Some(last) = page.last() else { break };
+            before = json!({"id":last["id"],"updated_at":last["updated_at"]});
+            for row in page {
+                let id: uuid::Uuid = serde_json::from_value(row["id"].clone())?;
+                ensure!(
+                    seen.insert(id),
+                    "Quip directory changed during listing; retry"
+                );
+                rows.push(row);
+            }
+        }
+        drop(input);
+        ensure!(
+            child.wait().await?.success(),
+            "Quip session listing did not finish"
+        );
+        Ok(rows)
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), query)
+        .await
+        .context("Quip directory timed out")?
+}
+
+async fn inspect(
+    input: &mut (impl AsyncWrite + Unpin),
+    output: &mut (impl AsyncBufRead + Unpin),
+    profile: &Profile,
+) -> Result<Value> {
+    verify_profile(input, output, profile).await?;
     let mut runtime = json!({"inspected":true,"daemon_connected":true,"state_dir":profile.state,
         "config_dir":profile.config, "scope":"daemon", "conversation_verified":false});
     let rows = quip_query(
         input,
         output,
-        9,
+        DAEMON_PROTOCOL,
         json!({"type":"get_mcp_status"}),
         "mcp_statuses",
     )
@@ -184,9 +248,9 @@ mod tests {
                 if expected {
                     let request: Value =
                         serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-                    assert_eq!(request["version"], 9);
+                    assert_eq!(request["version"], DAEMON_PROTOCOL);
                     assert_eq!(request["action"], json!({"type":"get_mcp_status"}));
-                    let reply = json!({"version":9,"request_id":request["request_id"],"result":{"Ok":{
+                    let reply = json!({"version":DAEMON_PROTOCOL,"request_id":request["request_id"],"result":{"Ok":{
                         "type":"mcp_statuses","data":[
                             {"name":"gent","source":"project","project_root":"/PRIVATE","connected_sessions":8},
                             {"name":"gent","transport":"stdio","enabled":true,"connected_sessions":2,"last_error":"PRIVATE"}

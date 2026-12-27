@@ -78,6 +78,14 @@ impl StoreSession<'_> {
         } else {
             BTreeSet::new()
         };
+        // A move uses SSH to reach the native source and does not depend on
+        // a prior remote rename capability exchange. Keep rename eligibility
+        // separate from the generation observed by an administrator.
+        let migration_admin = who.is_none()
+            && self.require_local_membership().is_ok()
+            && self
+                .authorize_registration_admin(self.identity.node.id())
+                .is_ok();
         let mut inbox = if who.is_none() {
             self.inbox_volumes()?
         } else {
@@ -123,18 +131,19 @@ impl StoreSession<'_> {
                 if who.is_none() {
                     entry.rename_request = self.latest_rename(&entry.agent.id)?;
                 }
-                if !entry.retired
-                    && self
-                        .state
-                        .transport_host(&entry.agent.node_id)
-                        .is_ok_and(|host| rename_hosts.contains(host))
-                {
+                let rename = self
+                    .state
+                    .transport_host(&entry.agent.node_id)
+                    .is_ok_and(|host| rename_hosts.contains(host));
+                let native = entry.node_kind == Some(NodeKind::Native);
+                if !entry.retired && (rename || (migration_admin && native)) {
                     let generation = match published_generation {
                         Some(generation) => generation,
                         None => self.registration_generation(&entry.agent)?,
                     };
                     entry.registration_generation = Some(generation);
-                    entry.can_rename = generation < gent_protocol::MAX_REGISTRATION_GENERATION - 1;
+                    entry.can_rename =
+                        rename && generation < gent_protocol::MAX_REGISTRATION_GENERATION - 1;
                 }
                 entries.push(entry);
             }

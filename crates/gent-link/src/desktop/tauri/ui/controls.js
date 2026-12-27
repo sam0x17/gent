@@ -88,8 +88,79 @@ window.gentUI = (() => {
     const text = subject + "\n" + message;
     if (status.textContent !== text) status.textContent = text;
   }
+  function prepareMigration(row) {
+    const fields = [];
+    if (!row.local) fields.push({key:"source_ssh", title:"Connect to source via SSH", value:row.node});
+    if (row.provider !== "quip") fields.push({key:"source_dir", title:"Project directory on " + row.node});
+    fields.push({key:"ssh", title:"Destination SSH alias or user@host"},
+      {key:"destination", title:"New directory on destination"});
+    present("Move " + row.name, fields, "Move chat", values => {
+      const action = {kind:"migrate_chat", id:row.id, expected_generation:row.generation, ...values};
+      sendAction("chats", action, row.name + "   →   " + values.ssh, "1 Checking both nodes");
+    }, [
+      "From " + row.node + " · " + row.provider,
+      "Gent copies the whole project, including hidden files, and all active Quip conversations in that directory when enabled. Only this registration, dashboard and schedules move.",
+      "Pause work first. Choose a new directory. Existing files stay in place on both machines."
+    ]);
+    dialog.dataset.page = "chats";
+  }
+  function migrationStatus(pending, text, result) {
+    const done = !!result, error = !!result?.error;
+    const step = done ? pending.step || 1 : Number(text[0]) || 1;
+    const detail = done ? text : text.replace(/^[1-4] /, "");
+    pending.step = step;
+    const container = byId("chat-move");
+    if (container) {
+      container.replaceChildren();
+      container.hidden = done;
+      if (!done) container.append(button("Moving " + pending.subject + " · View progress", () => {
+        pending.hidden = false;
+        migrationStatus(pending, pending.latest);
+      }));
+    }
+    pending.latest = text;
+    if (pending.hidden || (dialog.open && dialog.dataset.page !== "moving")) return;
+    const heading = done ? error ? "Move interrupted" : "Chat moved" : "Moving chat";
+    byId("dialog-title").textContent = heading;
+    let status = byId("move-status");
+    if (!status || !dialog.open) {
+      const route = el("div",pending.subject,"move-route");
+      const list = el("ol", null, "move-steps");
+      for (const label of ["Check both nodes", "Copy project and conversations", "Verify files and import chats", "Transfer registration and schedules"]) {
+        const item = el("li");
+        item.append(el("span"), label);
+        list.append(item);
+      }
+      status = el("p",null,"lines");
+      status.id = "move-status"; status.setAttribute("role","status");
+      const track = el("progress"); track.id = "move-meter"; track.max = 100;
+      track.setAttribute("aria-label","Project transfer");
+      body.replaceChildren(route,list,track,status);
+      byId("dialog-form").onsubmit = e => e.preventDefault();
+      dialog.dataset.page = "moving";
+      if (!dialog.open) dialog.showModal();
+    }
+    [...body.querySelectorAll(".move-steps li")].forEach((item,i) => {
+      const state = (done && !error) || i+1 < step ? "done" : i+1 > step ? "next" : error ? "error" : "active";
+      item.dataset.state = state;
+      item.firstChild.textContent = state==="done" ? "✓" : state==="error" ? "!" : String(i+1);
+    });
+    const meter = byId("move-meter"), percent = detail.match(/(\d+)%$/);
+    meter.hidden = done;
+    if (percent) meter.value = Number(percent[1]); else meter.removeAttribute("value");
+    status.classList.toggle("error",error);
+    status.textContent = detail;
+    if (!footer.querySelector("[data-move]") || done) {
+      const control = button(done ? "Done" : "Hide", () => {pending.hidden=true;closeDialog();}, done ? "primary" : "");
+      control.dataset.move = ""; footer.replaceChildren(control); control.focus();
+    }
+  }
+  dialog.addEventListener("close", () => {
+    if (!dialog.open && managing?.action.kind==="migrate_chat") managing.hidden = true;
+  });
   function operationProgress(reply) {
     if (managing?.page !== reply.page || !managing.subject || typeof reply.progress !== "string" || !reply.progress.trim()) return;
+    if (managing.action.kind === "migrate_chat") { migrationStatus(managing, reply.progress); return; }
     if (managing.action.kind === "decide_suspension" && !managing.action.suspend) return;
     showOperation(managing.subject, reply.progress, true);
   }
@@ -97,7 +168,10 @@ window.gentUI = (() => {
     if (managing) return;
     const pending = {page, action, subject, reviewText};
     managing = pending; updateActions();
-    if (subject) {
+    if (action.kind === "migrate_chat") {
+      notice("chats-notice","");
+      migrationStatus(pending, initial);
+    } else if (subject) {
       notice(page + "-notice", "");
       showOperation(subject, initial, true);
     } else {
@@ -106,7 +180,7 @@ window.gentUI = (() => {
     }
     request("manage", {action}).catch(() => {
       if (managing !== pending) return;
-      const error = subject && action.kind !== "preview_web_move"
+      const error = action.kind === "migrate_chat" ? "Gent could not confirm the move. Check both chat directories before retrying." : subject && action.kind !== "preview_web_move"
         ? "Gent could not confirm the result. Refresh Nodes to check." : "Request could not be sent.";
       completed({page, error}, false);
     });
@@ -115,6 +189,7 @@ window.gentUI = (() => {
     if (spec.kind==="inbox_activity") { window.gentCenter.openChat(row); return; }
     if (spec.kind==="inbox_settings") { window.gentInbox.configure(row.id); return; }
     if (managing || (spec.row && !row?.actions.includes(spec.kind))) return;
+    if (spec.kind === "migrate_chat") { prepareMigration(row); return; }
     const action = {...spec.values, kind:spec.kind};
     if (row) action.id = row.id;
     if (spec.kind === "rename_chat") action.expected_generation = row.generation;
@@ -218,7 +293,11 @@ window.gentUI = (() => {
     const pending = managing?.page === reply.page ? managing : null;
     if (pending) managing = null;
     updateActions();
-    if (pending?.subject) {
+    if (pending?.action.kind === "migrate_chat") {
+      const message = reply.error || reply.notice || "Check the chat directory for the result.";
+      migrationStatus(pending, message, reply);
+      notice("chats-notice", message, !!reply.error);
+    } else if (pending?.subject) {
       let message = reply.error || reply.notice;
       if (reply.move_preview && !reply.error) message = "Review the connector move.";
       if (reply.review_id && !message) message = "Suspension is waiting for your decision.";
@@ -270,6 +349,8 @@ window.gentUI = (() => {
     }
     tools.append(count,actions); wrap.append(table,empty); outer.append(tools);
     if (page === "chats") {
+      const migration = el("div"); migration.id = "chat-move"; migration.hidden = true;
+      outer.append(migration);
       const active = el("section"), heading = el("div", null, "chat-group-heading");
       const list = el("div");
       list.id = "active-chats";

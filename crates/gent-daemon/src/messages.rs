@@ -26,6 +26,8 @@ pub struct Profile {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registration {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moves: Vec<gent_crypto::ChatMove>,
     pub id: String,
     pub node: String,
     pub nonce: Option<Uuid>,
@@ -37,6 +39,14 @@ pub struct Registration {
 }
 impl Registration {
     pub fn verify(&self, state: &VerifiedState, node: &str) -> Result<()> {
+        self.verify_after(state, node, &[])
+    }
+    pub(crate) fn verify_after(
+        &self,
+        state: &VerifiedState,
+        node: &str,
+        accepted: &[gent_crypto::ChatMove],
+    ) -> Result<()> {
         ensure!(
             self.node == node && state.state().nodes.contains_key(node),
             "registration belongs to another node"
@@ -47,6 +57,15 @@ impl Registration {
         );
         crate::config::label(&self.name)?;
         crate::config::label(&self.provider)?;
+        gent_crypto::ChatMove::verify_chain(
+            accepted,
+            state,
+            &self.id,
+            &self.moves,
+            node,
+            self.generation,
+        )?;
+        let node = self.moves.first().map_or(node, |m| m.from.as_str());
         match (&self.nonce, &self.legacy) {
             (Some(nonce), None) => ensure!(
                 agent_id(node, *nonce)? == self.id,

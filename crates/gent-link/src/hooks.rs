@@ -190,7 +190,7 @@ end
         Ok(format!("\n{BEGIN}{metadata}\n{body}{END}"))
     }
 }
-fn quote(value: &str) -> String {
+pub(crate) fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 fn fish_quote(value: &str) -> String {

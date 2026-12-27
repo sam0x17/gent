@@ -50,7 +50,7 @@ impl StoreSession<'_> {
         Ok(())
     }
 
-    pub(super) fn current_board_grant(&self, id: &str) -> Result<Option<String>> {
+    pub(in crate::store) fn current_board_grant(&self, id: &str) -> Result<Option<String>> {
         Ok(self
             .db
             .query_row(
@@ -61,7 +61,7 @@ impl StoreSession<'_> {
             .optional()?)
     }
 
-    pub(super) fn save_board_grant(&self, id: &str, verifier: &str) -> Result<()> {
+    pub(in crate::store) fn save_board_grant(&self, id: &str, verifier: &str) -> Result<()> {
         self.db.execute(
             "INSERT INTO dashboard_grants(agent,verifier) VALUES(?1,?2)",
             params![id, verifier],

@@ -84,6 +84,9 @@ impl StoreSession<'_> {
         }
         let timestamp = self.activity(id)?;
         let capability = self.wire_version(peer)?;
+        if capability < wire::CHAT_MOVE_CAPABILITY && !self.chat_moves(id)?.is_empty() {
+            return Ok(true);
+        }
         let profile = if capability >= wire::CHAT_PROFILE_CAPABILITY {
             self.profile(id)?
         } else {

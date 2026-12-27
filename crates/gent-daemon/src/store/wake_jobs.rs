@@ -98,6 +98,19 @@ fn job(db: &Connection, agent: &str, name: &str) -> Result<Option<Job>> {
 }
 
 impl StoreSession<'_> {
+    pub(super) fn portable_jobs(&self, id: &str) -> Result<Vec<migrate::Job>> {
+        Ok(jobs(self.db, id)?
+            .into_iter()
+            .map(|j| migrate::Job {
+                name: j.name,
+                prompt: j.prompt,
+                schedule: j.schedule,
+                action: j.action,
+                next_run_at: j.next_run_at,
+                retry_at: j.retry_at,
+            })
+            .collect())
+    }
     pub(super) fn list_wake_jobs(&self, who: &Agent) -> Result<Value> {
         Ok(json!({"jobs": jobs(self.db, &who.id)?}))
     }
@@ -129,6 +142,18 @@ impl StoreSession<'_> {
         prompt: &str,
         schedule: &Schedule,
         action: &Action,
+    ) -> Result<Value> {
+        self.install_wake(who, name, prompt, schedule, action, None)
+    }
+
+    pub(super) fn install_wake(
+        &mut self,
+        who: &Agent,
+        name: &str,
+        prompt: &str,
+        schedule: &Schedule,
+        action: &Action,
+        moved: Option<Option<i64>>,
     ) -> Result<Value> {
         ensure!(
             who.node_id == self.identity.node.id(),
@@ -169,7 +194,12 @@ impl StoreSession<'_> {
             |r| r.get(0),
         )?;
         ensure!(other_jobs < 32, "a chat can store up to 32 wake jobs");
-        let due = timing::first(schedule, self.timestamp)?;
+        // Migrating an existing schedule preserves its original occurrence,
+        // including an already completed one-time wake.
+        let due = match moved {
+            Some(due) => due,
+            None => timing::first(schedule, self.timestamp)?,
+        };
         // Persist the service identity before delivery so a restricted cluster
         // can grant this sender access even if the first wake is denied.
         self.service_agent("wake_scheduler_credential", "Gent Scheduler", "scheduler")?;

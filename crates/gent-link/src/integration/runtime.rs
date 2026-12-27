@@ -6,7 +6,7 @@ pub(in crate::integration) use claude::fresh as fresh_claude;
 pub(super) use claude::recovery as claude_recovery;
 pub(super) use codex::connect_or_start;
 pub(crate) use codex::endpoint_absent;
-mod process;
+pub(super) mod process;
 use super::{Host, install};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
@@ -177,7 +177,7 @@ async fn quip_status(
     Ok(status)
 }
 
-async fn quip_profile(binary: &Path, config: &Path) -> Result<super::quip::Profile> {
+pub(super) async fn quip_profile(binary: &Path, config: &Path) -> Result<super::quip::Profile> {
     let mut command = tokio::process::Command::new(binary);
     command.env_clear();
     if let Some(home) = std::env::var_os("HOME") {

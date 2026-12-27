@@ -28,6 +28,8 @@ mod hosted_tests;
 mod link_repair_tests;
 #[path = "../mesh/cutover_tests.rs"]
 mod mesh_repair_cutover;
+#[path = "migration_tests.rs"]
+mod migration_tests;
 #[path = "node_invite_tests.rs"]
 mod node_invite_tests;
 #[path = "owner_handoff_tests.rs"]

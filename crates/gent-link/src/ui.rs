@@ -137,6 +137,7 @@ impl Output {
             Some(C::Transport { .. }) => "Transport",
             Some(C::Mcp { .. }) => "MCP",
             Some(C::Tunnel { .. }) => "Tunnel",
+            Some(C::Migrate(_) | C::MigrationReceive | C::MigrationSource) => "Move chat",
         };
         Self {
             json: cli.json || protocol,

@@ -116,3 +116,118 @@ impl OwnerKey {
         Ok(SignedLegacyAgentBinding { binding, signature })
     }
 }
+
+/// Each change of native host is authorized by the previous one. The original
+/// nonce (or legacy certificate) still establishes the UUID's first owner.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChatMove {
+    pub from: String,
+    pub to: String,
+    pub generation: u64,
+    pub transfer: Uuid,
+    pub snapshot: String,
+    pub signature: Vec<u8>,
+}
+
+const MOVE_DOMAIN: &[u8] = b"gent/native-chat-move/v1\0";
+
+impl ChatMove {
+    fn payload(&self, state: &VerifiedState, agent: &str, prior: &[Self]) -> Result<Vec<u8>> {
+        id(agent)?;
+        id(&self.from)?;
+        id(&self.to)?;
+        ensure!(
+            self.from != self.to
+                && !self.transfer.is_nil()
+                && self.snapshot.len() == 64
+                && self.snapshot.bytes().all(|b| b.is_ascii_hexdigit())
+                && prior.len() < 32
+                && (2..=gent_protocol::MAX_REGISTRATION_GENERATION).contains(&self.generation)
+                && prior
+                    .last()
+                    .is_none_or(|p| p.to == self.from && p.generation < self.generation),
+            "invalid native chat move"
+        );
+        let previous = prior.last().map(|p| &p.signature);
+        signing_input(
+            MOVE_DOMAIN,
+            &(
+                state.anchor(),
+                agent,
+                &self.from,
+                &self.to,
+                self.generation,
+                self.transfer,
+                &self.snapshot,
+                previous,
+            ),
+            4096,
+        )
+    }
+
+    /// `accepted` must be the chain previously verified and committed for
+    /// this same chat by the local store. Only new hops need current signers.
+    pub fn verify_chain(
+        accepted: &[Self],
+        state: &VerifiedState,
+        agent: &str,
+        moves: &[Self],
+        host: &str,
+        generation: u64,
+    ) -> Result<()> {
+        if let Some(last) = moves.last() {
+            ensure!(
+                last.to == host && last.generation <= generation && moves.len() <= 32,
+                "chat move does not authorize this host"
+            );
+            ensure!(
+                moves.starts_with(accepted),
+                "chat move conflicts with accepted history"
+            );
+            for (i, step) in moves.iter().enumerate().skip(accepted.len()) {
+                let member = state
+                    .state()
+                    .nodes
+                    .get(&step.from)
+                    .context("chat move source is no longer enrolled")?;
+                ensure!(
+                    member.hosted_by.is_none() && !member.suspended,
+                    "only active native hosts can transfer chats"
+                );
+                let key = VerifyingKey::from_bytes(&member.signing_key)?;
+                key.verify_strict(
+                    &step.payload(state, agent, &moves[..i])?,
+                    &Signature::from_slice(&step.signature)?,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+impl NodeIdentity {
+    pub fn sign_chat_move(
+        &self,
+        state: &VerifiedState,
+        agent: &str,
+        prior: &[ChatMove],
+        mut step: ChatMove,
+    ) -> Result<ChatMove> {
+        ensure!(
+            step.from == self.id()
+                && state
+                    .state()
+                    .nodes
+                    .get(&step.to)
+                    .is_some_and(|member| member.hosted_by.is_none() && !member.suspended),
+            "chat move requires a different active native host"
+        );
+        step.signature = self
+            .key
+            .sign(&step.payload(state, agent, prior)?)
+            .to_bytes()
+            .to_vec();
+        Ok(step)
+    }
+}

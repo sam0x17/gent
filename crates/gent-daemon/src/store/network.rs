@@ -14,6 +14,9 @@ mod tests;
 
 pub(super) fn schema(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS network_links(peer TEXT PRIMARY KEY,peer_key BLOB NOT NULL,outgoing BLOB UNIQUE NOT NULL,incoming BLOB UNIQUE NOT NULL);
+      CREATE TABLE IF NOT EXISTS chat_moves(agent TEXT PRIMARY KEY REFERENCES agents(id) ON DELETE CASCADE, chain BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS chat_move_releases(transfer TEXT PRIMARY KEY, agent TEXT NOT NULL, release BLOB NOT NULL);
+      CREATE TABLE IF NOT EXISTS moved_credentials(digest TEXT PRIMARY KEY, agent TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS network_origins(agent TEXT PRIMARY KEY,nonce TEXT,legacy BLOB,generation INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS legacy_agent_bindings(agent TEXT PRIMARY KEY,node TEXT NOT NULL,certificate BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS network_events(id TEXT PRIMARY KEY,peer TEXT NOT NULL,body BLOB NOT NULL,offset INTEGER NOT NULL DEFAULT 0,cancelled INTEGER NOT NULL DEFAULT 0,subject TEXT);
@@ -164,6 +167,7 @@ impl StoreSession<'_> {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )?;
         Ok(Registration {
+            moves: self.chat_moves(id)?,
             id: agent.id,
             node: agent.node_id,
             nonce: nonce.map(|n| Uuid::parse_str(&n)).transpose()?,
@@ -242,6 +246,12 @@ impl StoreSession<'_> {
             if active_peer(&self.state, &peer, &key, self.timestamp).is_err() {
                 continue;
             }
+            if !registration.moves.is_empty()
+                && self.wire_version(&peer)? < messages::wire::CHAT_MOVE_CAPABILITY
+            {
+                self.request_presence(&peer)?;
+                continue;
+            }
             let event = scoped_id(
                 b"gent/registration-event/v1\0",
                 &[
@@ -278,11 +288,25 @@ impl StoreSession<'_> {
         if restore::uncertain(self.db, &message.id)? {
             return Ok(());
         }
+        let sender = self.registration(&message.sender)?;
+        if !sender.moves.is_empty() {
+            let member = self
+                .state
+                .state()
+                .nodes
+                .get(peer)
+                .context("missing recipient node")?;
+            ensure!(
+                self.last_wire_version(peer, &member.signing_key)?
+                    .is_some_and(|v| v >= messages::wire::CHAT_MOVE_CAPABILITY),
+                "the recipient must update Gent and reconnect before receiving from a moved chat"
+            );
+        }
         self.queue(
             peer,
             id,
             Event::Message {
-                sender: Box::new(self.registration(&message.sender)?),
+                sender: Box::new(sender),
                 request_id: request.into(),
                 message: message.clone(),
                 attachments: self.private_attachments(message)?,
@@ -328,7 +352,7 @@ impl StoreSession<'_> {
         )
     }
     pub(super) fn import_registration(&self, node: &str, incoming: &Registration) -> Result<()> {
-        incoming.verify(&self.state, &incoming.node)?;
+        self.verify_registration(incoming, &incoming.node)?;
         // Production imports pass data_peer's exact key and wall-clock
         // freshness check in this transaction. The retention clock can be
         // ahead; it must not be used to recheck authority freshness here.
@@ -354,6 +378,25 @@ impl StoreSession<'_> {
             )
             .optional()?
         {
+            let saved = self.chat_moves(&incoming.id)?;
+            if saved != incoming.moves {
+                ensure!(
+                    incoming.moves.starts_with(&saved)
+                        && !existing.1
+                        && !self.local_node(&existing.0),
+                    "stale or conflicting chat host handoff"
+                );
+                let old = self.stored_registration(&incoming.id)?;
+                ensure!(
+                    old.node == incoming.moves[saved.len()].from
+                        && old.generation < incoming.moves[saved.len()].generation
+                        && old.nonce == incoming.nonce
+                        && old.legacy == incoming.legacy,
+                    "chat handoff does not extend this registration"
+                );
+                self.verify_registration(incoming, node)?;
+                return self.install_move(incoming, &format!("remote:{}", incoming.id));
+            }
             ensure!(
                 existing.0 == node,
                 "chat ID already belongs to another node"
@@ -435,6 +478,10 @@ impl StoreSession<'_> {
                     incoming.generation
                 ],
             )?;
+            if !incoming.moves.is_empty() {
+                incoming.verify(&self.state, node)?;
+                self.save_moves(incoming)?;
+            }
         }
         Ok(())
     }

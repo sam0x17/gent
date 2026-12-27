@@ -327,6 +327,7 @@ async fn serve_presenter(
     tokio::pin!(watch);
     let mut jobs = tokio::task::JoinSet::new();
     let node_reviews = admin::NodeReviews::default();
+    let mut progress_page = "nodes";
     let (_, mut progress) = crate::web::suspension::Progress::channel();
     let mut channel_jobs = tokio::task::JoinSet::new();
     let mut stats_jobs = tokio::task::JoinSet::new();
@@ -354,7 +355,7 @@ async fn serve_presenter(
             _=&mut watch=>anyhow::bail!("account notification watch stopped"),
             Some(result) = jobs.join_next() => result?,
             Ok(()) = progress.changed(), if !jobs.is_empty() => {
-                json!({"page":"nodes","progress":progress.borrow_and_update().as_str()})
+                json!({"page":progress_page,"progress":progress.borrow_and_update().as_str()})
             },
             Some(result) = channel_jobs.join_next() => result?,
             Some(result) = stats_jobs.join_next() => result?,
@@ -459,6 +460,7 @@ async fn serve_presenter(
                                     // Each job owns one coalesced step. After completion we stop
                                     // reading it and give the next job a fresh channel.
                                     let (reporter, updates) = crate::web::suspension::Progress::channel();
+                                    progress_page=action.page();
                                     progress = updates;
                                     jobs.spawn(async move { action.respond(&home, &review, &reporter).await });
                                     continue;
