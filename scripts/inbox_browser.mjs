@@ -1430,6 +1430,9 @@ async function desktop() {
   await page.locator(".thread-feed").getByText("Attached extra.txt", { exact: true }).first().waitFor();
   await back.click();
   await page.locator('#side-list [title="Needs input"]').click();
+  // The cached root can be replaced by the full question row during
+  // the initial refresh. Measure the control on the live row.
+  await page.locator('#refresh[aria-busy="false"]').waitFor();
   const answered = page.locator('.feed .post[data-id="' + originalId + '"]');
   const handled = answered.getByRole("checkbox", {name:"Handled",exact:true});
   assert.equal(await answered.getByRole("checkbox", {name:"Read",exact:true}).count(), 0);
