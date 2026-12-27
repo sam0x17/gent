@@ -33,12 +33,19 @@ async function paired() {
   await page.locator("input[type=password]").fill(key);
   await click("Connect");
   await click("Needs input");
+  await page.getByRole("button", { name: "Needs input", exact: true, pressed: true }).waitFor();
+  assert.equal(await find("#all-messages").getAttribute("aria-pressed"), "false");
   await page.locator(".ib-list button").filter({ hasText: "Run tests?" }).filter({hasText:"Needs input"}).click();
   await find("No").first().waitFor();
   await snap("phone");
+  await find("Mark unread").first().waitFor();
+  await find("Mark unread").first().click();
+  await find("Mark read").first().waitFor();
+  await page.waitForTimeout(500);
+  assert.equal(await find("Mark read").count(),1);
   await find("No").first().dblclick();
   await page.getByText("Answered", { exact: true }).first().waitFor();
-  await click("‹ All threads");
+  await click("‹ Back");
   await page.locator(".ib-list button").filter({hasText:"Run tests?"}).filter({hasText:"Handled"}).first().waitFor();
   await page.locator(".ib-list button").filter({ hasText: "Review build files." }).first().click();
   const picker = page.locator("input[type=file]");
@@ -92,7 +99,9 @@ async function paired() {
   await confirmation.getByText("Cancel").click();
   await click("Back to inbox");
   await page.setViewportSize({ width: 1150, height: 850 });
-  await click("All threads");
+  await click("#all-messages");
+  await page.getByRole("button", { name: "#all-messages", exact: true, pressed: true }).waitFor();
+  assert.equal(await find("Needs input").getAttribute("aria-pressed"), "false");
   await page.locator(".ib-list button").first().click();
   await page.waitForTimeout(500);
   await snap("desktop");
@@ -716,7 +725,7 @@ async function inboxNavigation(page) {
   await page.keyboard.press("Alt+ArrowRight");
   assert.equal(await page.locator("#dashboard").isVisible(), true);
   await back.click();
-  await side("all-messages").click();
+  await side("#all-messages").click();
   assert.equal(await forward.isDisabled(), true);
   await idle();
 
@@ -788,9 +797,8 @@ async function deleteTags(page) {
   await page.locator("#tab-inbox").click();
   await side("all-messages").click();
   await idle();
-  await side("general").click({button:"right"});
-  assert.deepEqual(await menu.allTextContents(), ["Show messages", "Edit tag…"]);
-  await page.keyboard.press("Escape");
+  assert.equal(await side("general").count(), 0);
+  assert.equal(await side("all-messages").count(), 1);
   await side("incidents").click();
   await idle();
   await page.locator(".feed .post-text").filter({hasText:"Service restored."}).click({button:"right"});
@@ -851,7 +859,7 @@ async function deleteTags(page) {
   await dialog.getByText("Delete tag", {exact:true}).click();
   await side("release-notes").waitFor({state:"detached"});
   assert.equal(await draft.inputValue(), "draft");
-  console.log("Chat and shared tag deletion, safe default, protected General, history and reconnect passed");
+  console.log("Chat and shared tag deletion, safe default, single #all-messages view, history and reconnect passed");
 }
 
 async function roomMessages(page) {
@@ -879,7 +887,9 @@ async function roomMessages(page) {
     await window.gentInbox.desktop.home();
   });
   await idle();
-  await open("general");
+  await page.evaluate(() => window.gentInbox.desktop.channel({tag:"general"}));
+  await idle();
+  assert.equal(await side("all-messages").getAttribute("aria-current"), "true");
   assert.equal(await page.locator(".room-caption").count(),0);
   await open("all-messages");
   assert.equal(await page.locator(".room-caption").count(),0);
@@ -1102,19 +1112,20 @@ async function delayedActions(page) {
   assert.equal(await draft.inputValue(), "Before thread");
   await side("builder").click();
   await idle();
-  const flag = page.locator('.feed .read-control[data-flag="read"] input').last();
+  const flag = page.locator('.feed .completion').last();
+  assert.equal(await flag.locator("svg").count(),1);
   const initial = await flag.isChecked();
-  await hold(initial ? "unread" : "read");
+  await hold("handle");
   await flag.click();
   await page.waitForFunction(() => !!window.finishAction);
   assert.equal(await flag.isChecked(), !initial);
   await flag.click();
   assert.equal(await flag.isChecked(), initial);
   await finish();
-  await page.locator('.feed .read-control[aria-busy=true]').waitFor({state:"detached"});
+  await page.locator('.feed .completion[aria-busy=true]').waitFor({state:"detached"});
   await page.evaluate(() => window.gentInbox.load());
   assert.equal(await flag.isChecked(), initial);
-  await hold(initial ? "unread" : "read");
+  await hold("handle");
   await flag.click();
   await finish(false);
   await page.locator("#inbox .error").filter({hasText:"Fixture refused"}).waitFor();
@@ -1421,17 +1432,15 @@ async function desktop() {
   await page.locator('#side-list [title="Needs input"]').click();
   const answered = page.locator('.feed .post[data-id="' + originalId + '"]');
   const handled = answered.getByRole("checkbox", {name:"Handled",exact:true});
-  const read = answered.getByRole("checkbox", {name:"Read",exact:true});
+  assert.equal(await answered.getByRole("checkbox", {name:"Read",exact:true}).count(), 0);
   await answered.getByText("Answered", {exact:true}).waitFor();
   assert.equal(await handled.isChecked(),true);
-  const initiallyRead = await read.isChecked();
+  assert((await handled.boundingBox()).width >= 32);
   await handled.uncheck();
   await answered.getByText("Follow-up", {exact:true}).waitFor();
-  assert.equal(await read.isChecked(),initiallyRead);
   assert.equal(await answered.locator(".inline-choices").count(),0);
   await handled.check();
   await answered.getByText("Answered", {exact:true}).waitFor();
-  assert.equal(await read.isChecked(),initiallyRead);
   await page.locator('#side-list [title="all-messages"]').click();
   const rail = page.locator("#rail [role=tab]");
   assert.deepEqual(await rail.evaluateAll(tabs => tabs.slice(0, 4).map(t => t.id)),
@@ -1560,7 +1569,7 @@ async function alerts() {
     const settings = () => ({
       revision,
       inbox: "test",
-      tags: { General: {} },
+      tags: { general: {}, "all-messages": {} },
       chats: {builder: {chat_tag: {name:"builder",color:"blue"},tags:[]}},
       hosts: [],
       catch_all: false,
@@ -1583,7 +1592,7 @@ async function alerts() {
         notify: true,
         fields,
         text,
-        tags: ["General", "Work"],
+        tags: ["general", "work"],
         attachments: [],
       };
       pending.unshift(m);
@@ -1757,13 +1766,20 @@ async function alerts() {
     await page.evaluate(() => { document.hasFocus = () => true; });
     if (!mobile) {
       const update = text => Object.assign(post(text), {fields:[], question:false, needs_input:false});
-      await page.evaluate(() => window.gentInbox.desktop.channel({chat:"builder"}));
+      await page.evaluate(() => {
+        window.gentInbox.desktop.idle();
+        return window.gentInbox.desktop.channel({chat:"builder"});
+      });
       const live = update("Message while reading this room");
       const feed = page.locator("#inbox .feed");
       await feed.getByText(live.text).waitFor();
       await page.waitForTimeout(650);
       assert.equal(live.read, false);
-      assert.equal(ask.read, false);
+      assert.equal(await feed.getByRole("checkbox", {name:"Read",exact:true}).count(),0);
+      await page.mouse.move(530, 460);
+      await page.waitForTimeout(650);
+      assert.equal(live.read, true);
+      assert.equal(ask.needs_input, true);
       assert.equal(await banner.count(), 0);
       await feed.evaluate(el => { el.scrollTop = 0; });
       await page.waitForTimeout(350);
@@ -1773,8 +1789,12 @@ async function alerts() {
       assert.equal(away.read, false);
       await feed.evaluate(el => { el.scrollTop = el.scrollHeight; });
       await banner.waitFor({state:"detached"});
-      assert.equal(away.read, false);
-      await page.evaluate(() => {document.hasFocus = () => false;});
+      await page.waitForTimeout(650);
+      assert.equal(away.read, true);
+      await page.evaluate(() => {
+        document.hasFocus = () => false;
+        window.dispatchEvent(new Event("blur"));
+      });
       const background = update("Window in background");
       assert.equal((await received(5)).body, background.text);
       await page.waitForTimeout(400);
@@ -1791,22 +1811,38 @@ async function alerts() {
       const beforeThread = await feed.evaluate(n => n.scrollTop);
       await question.locator(".post-text").click();
       await page.locator(".thread-heading").waitFor();
-      assert.equal(ask.read, false);
       assert.equal(await feed.locator(".post").count(), 1);
-      const read = question.getByRole("checkbox", {name:"Read",exact:true});
-      await read.check();
-      await page.locator('.thread-feed .read-control[data-flag="read"][aria-busy="false"]').waitFor();
+      await page.waitForTimeout(700);
       assert.equal(ask.read, true);
+      assert.equal(ask.needs_input, true);
+      const handled = question.getByRole("checkbox", {name:"Handled",exact:true});
+      assert.equal(await handled.isChecked(),false);
+      await question.locator(".post-text").click({button:"right"});
+      await page.getByRole("menuitem",{name:"Mark as unread",exact:true}).click();
+      await page.mouse.move(500, 480);
+      await page.waitForTimeout(700);
+      assert.equal(ask.read, false);
+      assert.equal(ask.needs_input, true);
+      await handled.check();
+      await question.locator('.completion[aria-busy="false"]').waitFor();
+      assert.equal(ask.needs_input, false);
+      assert.equal(ask.read, false);
+      await handled.uncheck();
+      await question.locator('.completion[aria-busy="false"]').waitFor();
       assert.equal(ask.needs_input, true);
       await page.locator(".thread-back").click();
       await question.locator(".attention").waitFor();
       assert.equal(await feed.evaluate(n => n.scrollTop), beforeThread);
-      assert.equal(await read.isChecked(),true);
-      await read.uncheck();
-      await question.locator('.read-control[data-flag="read"][aria-busy="false"]').waitFor();
-      assert.equal(ask.read, false);
-      assert.equal(ask.needs_input, true);
-      await page.evaluate(() => window.gentInbox.desktop.channel({}));
+      const legacy = update("Older #general reference and #all-messages");
+      await question.locator(".attention").waitFor();
+      await page.evaluate(() => window.gentInbox.desktop.channel({chat:"builder"}));
+      for (const name of ["#general","#all-messages"]) {
+        const row = feed.locator('[data-id="' + legacy.id + '"]');
+        await row.getByRole("link", {name, exact:true}).click();
+        await page.locator('#side-list [aria-label="#all-messages"][aria-current=true]').waitFor();
+        assert.equal(await page.locator('#side-list [title="general"]').count(),0);
+        assert.equal(await page.locator('#side-list [title="all-messages"]').count(),1);
+      }
     }
     await entry.test(page, mobile, post, () => revision++);
     if (mobile && await page.locator(".ib-back").isVisible()) await page.locator(".ib-back").click();

@@ -236,7 +236,8 @@ window.gentInbox = (() => {
     }
   }
   function filterTag(name) {
-    filter = name;
+    filter = tags.isAll(name) ? "" : name;
+    if (!filter) pending = false;
     listDepth = 1;
     return back();
   }
@@ -686,33 +687,132 @@ window.gentInbox = (() => {
     time.title = date.toLocaleString();
     return time;
   }
+  // Shared with the paired client. Read is a receipt, Handled is an
+  // independent, reversible decision. Neither action submits a form.
+  function paintFlag(node, value, saving) {
+    node.setAttribute("aria-busy", String(saving));
+    if (node.dataset.flag === "read") {
+      node.hidden = value;
+    } else {
+      node.setAttribute("aria-checked", String(value));
+      node.title = value ? "Mark for follow-up" : "Mark handled without replying";
+    }
+  }
+  function messageFlags(m, setHandled, jobs) {
+    const controls = el("span", null, "message-flags");
+    function add(node, flag) {
+      node.dataset.message = m.id;
+      node.dataset.flag = flag;
+      const job = jobs?.get(flag + m.id);
+      paintFlag(node, job?.desired ?? !!m[flag], !!job);
+      controls.append(node);
+    }
+    const dot = el("i", null, "red-dot");
+    dot.setAttribute("role", "img");
+    dot.setAttribute("aria-label", "Unread");
+    dot.title = "Unread";
+    add(dot, "read");
+    if (m.handled != null) {
+      const control = el("button", null, "completion");
+      control.type = "button";
+      control.setAttribute("role", "checkbox");
+      control.setAttribute("aria-label", "Handled");
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS(svg.namespaceURI, "path");
+      path.setAttribute("d", "m5 12.5 4.5 4.4L19.5 7");
+      svg.append(path);
+      control.append(svg);
+      control.onclick = () => setHandled(control.getAttribute("aria-checked") !== "true", control);
+      add(control, "handled");
+    }
+    return controls;
+  }
+
+  // Only rendered message bodies count. Reading a preview, a clipped row
+  // behind a dialog or a collapsed thread must not clear its badge.
+  function visibleBodies(box, selector) {
+    const ids = new Set();
+    if (!box?.isConnected || !box.clientHeight || !focused() ||
+        document.querySelector('dialog[open], [role="menu"]:not([hidden])')) return ids;
+    const frame = box.getBoundingClientRect();
+    for (const body of box.querySelectorAll(selector)) {
+      const rect = body.getBoundingClientRect();
+      const top = Math.max(frame.top, rect.top, 0), bottom = Math.min(frame.bottom, rect.bottom, innerHeight);
+      if (bottom <= top || bottom - top < Math.min(rect.height * 0.8, 64)) continue;
+      if (body.contains(document.elementFromPoint((rect.left + rect.right) / 2, (top + bottom) / 2)))
+        ids.add(body.closest("article").dataset.id);
+    }
+    return ids;
+  }
+
+  // A recent real gesture and a short dwell, with another visibility check
+  // before writing. Continuous mouse movement must not postpone the receipt.
+  function trackReading(candidates, commit) {
+    let activeUntil = 0, timer;
+    const held = new Set();
+    const active = () => performance.now() < activeUntil && focused() && !root.hidden && view === "list";
+    function cancel() {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    function reset() {
+      cancel();
+      held.clear();
+    }
+    function check() {
+      if (!active() || timer) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!active()) return;
+        const visible = candidates().filter(m => !m.user && !m.read && !held.has(m.id));
+        if (!visible.length) return;
+        const sample = new Set(visible.map(m => m.id));
+        timer = setTimeout(() => {
+          timer = undefined;
+          if (!active()) return;
+          const current = candidates().filter(m => !m.user && !m.read && !held.has(m.id));
+          const seen = current.filter(m => sample.has(m.id));
+          if (seen.length) commit(seen);
+          // Scrolling or a live arrival can reveal another unread row while
+          // the previous sample is waiting. Give that row its own dwell.
+          if (current.length > seen.length) check();
+        }, 350);
+      }, 60);
+    }
+    function gesture(event) {
+      if (!event.isTrusted || !focused() || root.hidden || view !== "list") return;
+      activeUntil = performance.now() + 12000;
+      check();
+    }
+    for (const kind of ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"])
+      window.addEventListener(kind, gesture, {capture:true, passive:true});
+    const idle = () => { activeUntil = 0; cancel(); };
+    window.addEventListener("blur", idle);
+    document.addEventListener("visibilitychange", idle);
+    return { check, reset, idle, hold: id => held.add(id), release: id => held.delete(id) };
+  }
   function message(m, messages) {
     const card = el("article");
     card.dataset.id = m.id;
     card.dataset.own = m.user;
     card.dataset.active = active === m.id;
     const heading = line(el("strong", m.user ? "You" : m.name), when(m));
-    function flag(title, value, action) {
-      const label = el("label");
-      const check = el("input");
-      check.type = "checkbox";
-      check.checked = value;
-      check.onchange = async () => {
-        check.disabled = true;
+    if (!m.user) {
+      heading.append(messageFlags(m, async (handled, control) => {
+        if (control.disabled) return;
+        control.disabled = true;
+        paintFlag(control, handled, true);
         try {
-          await action(check.checked);
+          await call("handle", {message_id:m.id, handled});
           if (card.isConnected) await load();
         } catch (error) {
-          check.checked = value;
+          paintFlag(control, m.handled, false);
           fail(error);
-        } finally { check.disabled = false; }
-      };
-      label.append(check, " " + title);
-      heading.append(label);
+        } finally { control.disabled = false; }
+      }));
     }
-    if (!m.user) flag("Read", m.read, read => call(read ? "read" : "unread", {message_id:m.id}));
-    if (m.handled != null)
-      flag("Handled", m.handled, handled => call("handle", {message_id:m.id, handled}));
     card.append(heading);
     if (m.reply_to) {
       const p = messages.find((a) => a.id === m.reply_to);
@@ -720,7 +820,14 @@ window.gentInbox = (() => {
     }
     const body = el("p", null, "ib-message");
     body.append(tags.text(m.text, filterTag));
-    card.append(group(...tags.badges(m, filterTag)), body);
+    const badges = group(...tags.badges(m, filterTag));
+    if (!m.user && active === m.id) badges.append(button(m.read ? "Mark unread" : "Mark read", async () => {
+      if (m.read) pairedReader.hold(m.id);
+      else pairedReader.release(m.id);
+      await call(m.read ? "unread" : "read", {message_id:m.id});
+      if (card.isConnected) await load();
+    }, "ib-read-action"));
+    card.append(badges, body);
     for (const f of m.attachments)
       card.append(el("p", f.name + " · " + f.byte_length.toLocaleString() + " bytes"));
     if (m.attachments.length)
@@ -799,10 +906,30 @@ window.gentInbox = (() => {
     const messages = [...entries.values()].sort((a,b) => b.seq - a.seq);
     return {messages, next:open.next || done.next};
   }
-  let activeMessage, listPosition;
+  let activeMessage, listPosition, pairedPage;
+  const pairedReader = mobile && trackReading(() => {
+    if (!thread || pairedPage?.thread !== thread || refreshing) return [];
+    const visible = visibleBodies(pairedPage.detail, ".ib-message");
+    return pairedPage.messages.filter(m => visible.has(m.id) && !m.savingRead);
+  }, async rows => {
+    const page = pairedPage;
+    try {
+      await Promise.all(rows.map(async m => {
+        m.savingRead = true;
+        try {
+          await call("read", {message_id:m.id});
+          m.read = true;
+        } finally { delete m.savingRead; }
+      }));
+      if (page === pairedPage && page.detail.isConnected) {
+        clearAlerts(new Set(rows.map(m => m.id)));
+        await refreshActivity();
+      }
+    } catch (error) { if (page === pairedPage) fail(error); }
+  });
   async function open(m, pinpoint = false) {
     activeMessage = { seq: m.seq };
-    if (thread !== m.thread) threadDepth = 1;
+    if (thread !== m.thread) { threadDepth = 1; if (mobile) pairedReader.reset(); }
     thread = m.thread;
     active = m.id;
     view = "list";
@@ -817,6 +944,7 @@ window.gentInbox = (() => {
     }
   }
   function back() {
+    if (mobile) { pairedReader.reset(); pairedPage = null; }
     active = activeMessage = null;
     thread = null;
     return load();
@@ -829,12 +957,13 @@ window.gentInbox = (() => {
     const top = line(
       group(
         ...[false, true].map((p) => {
-          const b = button(p ? "Needs input" : "All threads", () => {
+          const b = button(p ? "Needs input" : "#all-messages", () => {
             pending = p;
+            if (!p) filter = "";
             listDepth = 1;
             return back();
           });
-          b.setAttribute("aria-pressed", String(pending));
+          b.setAttribute("aria-pressed", String(p ? pending : !pending && !filter));
           return b;
         }),
       ),
@@ -899,9 +1028,11 @@ window.gentInbox = (() => {
     layout.dataset.open = !!opened;
     list.dataset.view = JSON.stringify([config.inbox, pending, filter]);
     if (opened) {
+      pairedPage = {thread, detail, messages:opened.messages};
+      detail.addEventListener("scroll", pairedReader.check, {passive:true});
       detail.dataset.view = thread;
       threadDepth = opened.loaded;
-      top.prepend(button("‹ All threads", back, "ib-back"));
+      top.prepend(button("‹ Back", back, "ib-back"));
       if (opened.next)
         detail.append(
           button("Earlier messages", () => {
@@ -926,6 +1057,7 @@ window.gentInbox = (() => {
     drafts.clear();
     listPosition = null;
     desktop?.clearCache();
+    if (mobile) { pairedReader.reset(); pairedPage = null; }
     profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
     window.gentOwner?.clear();
@@ -1005,6 +1137,10 @@ window.gentInbox = (() => {
       ]);
       if (!valid()) return;
       if (checkScope(next.inbox)) return load();
+      // Keep reserved feed names out of the shared-tag UI without
+      // changing saved subscriptions on an unrelated edit.
+      for (const name of Object.keys(next.tags))
+        if (tags.isAll(name)) delete next.tags[name];
       if (
         cachedSettings &&
         (editingSettings ||
@@ -1072,6 +1208,7 @@ window.gentInbox = (() => {
         if (caret != null && control.selectionStart != null) control.setSelectionRange(caret, caret);
       }
       root.scrollTop = scroll;
+      if (mobile && thread) pairedReader.check();
     } catch (e) {
       if (version !== generation) return;
       if (!root.contains(error)) root.replaceChildren(header, error);
@@ -1376,6 +1513,7 @@ window.gentInbox = (() => {
         tagsFor,
         tags,
         focused,
+        paintFlag, messageFlags, trackReading, visibleBodies,
         reload: () => {
           view = "list";
           return load();
@@ -1428,7 +1566,7 @@ window.gentInbox = (() => {
     },
     visibility: (visible, select) => {
       desktopVisible = visible;
-      if (!visible) desktop?.clearPrivateEntry();
+      if (!visible) { desktop?.clearPrivateEntry(); desktop?.idle(); }
       selectTab = select;
       if (visible && desktop) poll();
     },

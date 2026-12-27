@@ -219,6 +219,7 @@ window.gentActivity = (api) => {
     outbox.clear();
     removing.clear();
     reading.clear();
+    reader.idle();
     removal.textContent = "";
     agents = [];
     quickRows = [];
@@ -227,6 +228,7 @@ window.gentActivity = (api) => {
     reset();
   }
   function reset() {
+    reader.reset();
     secrets.clear();
     returnPage = savedScroll = renderedKey = revealAfterLoad = undefined;
     clearTimeout(queryTimer);
@@ -242,6 +244,7 @@ window.gentActivity = (api) => {
     compose.replaceChildren();
   }
   function channel(next) {
+    if (api.tags.isAll(next.tag)) next = {};
     if (
       query.chat !== next.chat ||
       query.tag !== next.tag ||
@@ -321,6 +324,7 @@ window.gentActivity = (api) => {
             (key ? query[key] === value : !query.pending && !query.unread && !query.tag && !query.chat),
         ),
       );
+      if (!key) b.setAttribute("aria-label", "#all-messages");
       b.title = who ? [name, who.node, who.id].join(" · ") : name;
       if (tag) b.dataset.color = tone || "blue";
       if (tag) bindTag(b, name, who?.id);
@@ -361,39 +365,19 @@ window.gentActivity = (api) => {
   }
   // Each click changes the control immediately. Serialize writes for one
   // message while allowing navigation and other messages to proceed.
-  function paintFlag(label, value, saving) {
-    label.querySelector("input").checked = value;
-    label.setAttribute("aria-busy", String(saving));
-    if (label.dataset.flag === "read") {
-      label.title = value ? "Mark as unread" : "Mark as read";
-      label.querySelector(".red-dot").hidden = value;
-    } else {
-      label.title = value ? "Mark for follow-up" : "Mark handled without replying";
-    }
-  }
   function readControl(m) {
-    const controls = el("span", null, "message-flags");
-    for (const flag of m.handled == null ? ["read"] : ["handled", "read"]) {
-      const label = el("label", null, "read-control");
-      label.dataset.message = m.id;
-      label.dataset.flag = flag;
-      const box = el("input");
-      box.type = "checkbox";
-      box.onchange = () => mark(m, box.checked, flag).catch(fail);
-      if (flag === "read") label.append(el("i", null, "red-dot"));
-      label.append(box, flag === "read" ? "Read" : "Handled");
-      const job = reading.get(flag + m.id);
-      paintFlag(label, job?.desired ?? m[flag], !!job);
-      controls.append(label);
-    }
-    return controls;
+    return api.messageFlags(m, value => mark(m, value, "handled").catch(fail), reading);
   }
   function paintFlags(id, flag, value, saving) {
-    for (const label of document.querySelectorAll(".read-control"))
-      if (label.dataset.message === id && label.dataset.flag === flag) paintFlag(label, value, saving);
+    for (const node of document.querySelectorAll(".message-flags [data-flag]"))
+      if (node.dataset.message === id && node.dataset.flag === flag) api.paintFlag(node, value, saving);
   }
   async function mark(m, desired = !m.read, flag = "read") {
     if (m.user) return;
+    if (flag === "read") {
+      if (desired) reader.release(m.id);
+      else reader.hold(m.id);
+    }
     const inbox = api.scope();
     const key = flag + m.id;
     const active = reading.get(key);
@@ -435,27 +419,25 @@ window.gentActivity = (api) => {
       }
     }
   }
-  // Visible updates can suppress redundant alerts. Viewing an update
-  // never changes its replicated read marker or resolves a question.
   let livePage, seenTimer;
-  const inRoom = () => (conversation || ((query.chat || query.tag) && !query.search &&
-    !query.unread && !query.pending)) && !root.hidden && !api.editor() && api.focused();
+  // Search and Unread are indexes. Keep results in place until the reader
+  // opens a conversation or explicitly marks a result via the context menu.
+  const inRoom = () => (conversation || (!query.search && !query.unread)) &&
+    !root.hidden && !api.editor() && api.focused();
   function visiblePosts() {
-    const visible = new Set();
     if (!inRoom() || !page || page !== livePage || renderedKey !== viewKey() ||
-        !feed.isConnected || settings.inbox !== api.scope() || document.querySelector("dialog[open]")) return visible;
-    const frame = feed.getBoundingClientRect();
-    for (const body of feed.querySelectorAll("article.post .post-text")) {
-      const box = body.getBoundingClientRect();
-      const top = Math.max(frame.top, box.top, 0), bottom = Math.min(frame.bottom, box.bottom, innerHeight);
-      if (bottom <= top || bottom - top < Math.min(box.height * 0.8, 64)) continue;
-      const x = (box.left + box.right) / 2;
-      if (body.contains(document.elementFromPoint(x, (top + bottom) / 2)))
-        visible.add(body.dataset.messageText);
-    }
-    return visible;
+        settings?.inbox !== api.scope()) return new Set();
+    return api.visibleBodies(feed, "article.post .post-text");
   }
+  const reader = api.trackReading(() => {
+    const visible = visiblePosts();
+    return (conversation ? thread : page)?.messages.filter(m =>
+      visible.has(m.id) && !reading.has("read" + m.id)) || [];
+  }, rows => {
+    for (const m of rows) mark(m, true).catch(fail);
+  });
   function checkVisible() {
+    reader.check();
     clearTimeout(seenTimer);
     if (!inRoom()) return;
     seenTimer = setTimeout(() => {
@@ -473,7 +455,7 @@ window.gentActivity = (api) => {
   new ResizeObserver(checkVisible).observe(feed);
   function select(m, showThread = false) {
     const opening = showThread && conversation !== m.thread;
-    if (opening) window.gentHistory.record();
+    if (opening) { reader.reset(); window.gentHistory.record(); }
     editing = false;
     selected = m.id;
     selectedMessage = m;
@@ -1144,7 +1126,10 @@ window.gentActivity = (api) => {
       clearTimeout(queryTimer);
       search.value = query.search || "";
     },
+    idle: reader.idle,
     leave() {
+      reader.idle();
+      reader.reset();
       // A new visit follows the latest message. History navigation supplies
       // its own position via restore() and takes precedence.
       jump = true;
@@ -1198,7 +1183,7 @@ window.gentActivity = (api) => {
         key() === JSON.stringify([saved.query, saved.depth, !!center().chat()]) ? sourcePage : null;
       reset();
       returnPage = previous;
-      query = { ...saved.query };
+      query = api.tags.isAll(saved.query.tag) ? {} : { ...saved.query };
       search.value = query.search || "";
       selected = saved.selected;
       conversation = saved.conversation;

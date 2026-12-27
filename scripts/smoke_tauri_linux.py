@@ -355,13 +355,18 @@ def exercise_inbox(process, cli, env, publisher, agent):
         assert item["id"] == posted["message_id"] and item["needs_input"]
         return item["read"]
 
-    assert not pending()
-    click(process, pyatspi.ROLE_CHECK_BOX, "Read", exact=True, scroll=True)
-    wait_for(process, pending, "read while still needing input")
+    assert not find(pyatspi.ROLE_CHECK_BOX, "Read", exact=True)
+    # An AT-SPI activation need not deliver a real input event to WebKit.
+    window, = visible_windows("Gent Desktop")
+    subprocess.run(["xdotool", "windowactivate", "--sync", window,
+                    "mousemove", "--window", window, "340", "176"], check=True)
+    wait_for(process, pending, "visible question read while still needing input")
+    click(process, pyatspi.ROLE_CHECK_BOX, "Handled", exact=True, scroll=True)
+    wait_for(process, lambda: not inbox("list","--pending")["messages"], "checked off question")
+    click(process, pyatspi.ROLE_CHECK_BOX, "Handled", exact=True, scroll=True)
+    wait_for(process, lambda: inbox("list","--pending")["messages"] and pending(), "restored question")
     click(process, pyatspi.ROLE_PUSH_BUTTON, back, exact=True)
     wait_for(process, lambda: not find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "return to Inbox")
-    click(process, pyatspi.ROLE_CHECK_BOX, "Read", exact=True, scroll=True)
-    wait_for(process, lambda: not pending(), "mark unread again")
     click(process, pyatspi.ROLE_PUSH_BUTTON, question, scroll=True)
     wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "reopened thread")
     click(process, pyatspi.ROLE_PUSH_BUTTON, "No", exact=True, scroll=True)
@@ -372,7 +377,7 @@ def exercise_inbox(process, cli, env, publisher, agent):
     inbox("chat", agent["id"], "--clear")
     click(process, pyatspi.ROLE_PUSH_BUTTON, back, exact=True)
     wait_for(process, lambda: not find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "Inbox after reply")
-    print("PASS Gent Inbox WebKit thread, explicit read and unread, Back and one-tap No", flush=True)
+    print("PASS Gent Inbox WebKit thread, automatic read, reversible completion, Back and one-tap No", flush=True)
 
 
 def check_panels(process, home, *, restarted=False):

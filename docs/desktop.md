@@ -10,7 +10,7 @@ Use **Back** and **Forward** to revisit pages, chat activity, Inbox filters, thr
 
 Desktop shows the last available view while the refresh icon spins and the toolbar says **Checking for updates…**. Inbox keeps recent results in memory for this window. Refreshing a view never resends a reply.
 
-Keep typing or switch conversations while a message sends, a file uploads or a deletion finishes. [Inbox → all-messages](inbox.md#read-and-reply-in-desktop) also shows sends that need your attention. Keep Desktop running until Gent accepts your messages.
+Keep typing or switch conversations while a message sends, a file uploads or a deletion finishes. [Inbox → #all-messages](inbox.md#read-and-reply-in-desktop) also shows sends that need your attention. Keep Desktop running until Gent accepts your messages.
 
 On pages with side panels, use the header buttons to open and close them. Press **⌘Shift+I** or **Ctrl+Shift+I** to toggle the right panel. In smaller windows the panels slide over the current view. Press **Escape** to dismiss an overlay.
 
@@ -20,7 +20,7 @@ Drag the inner edge of either side panel to resize it. Gent remembers each width
 - **Dashboards** fills the entire window beside the navigation rail. Select **Inbox** in the rail to read or reply to messages. Use **Stack** for a single column or **Grid** to fit multiple columns. Pin a board from its header to add it to **Pinned**. **Compact view** shows [summaries](dashboards.md#compact-summaries) and links to full boards.
 - **Chats** opens the directory. Select a registered chat by name, use a sidebar shortcut or choose **Open conversation** in its row menu. You can send a Gent message or file even if the chat has never posted to Inbox. Its replies appear here and under its [chat tag](inbox.md#read-and-reply-in-desktop). Its private host transcript stays in the host. Select **Control Center** to check other questions and dashboard updates without leaving the chat.
 
-Right-click a hashtag to see its messages, edit its settings or [delete the tag](inbox.md#delete-a-tag) with confirmation. Right-click an Inbox message to reply, open its thread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
+Right-click a hashtag to see its messages, edit its settings or [delete the tag](inbox.md#delete-a-tag) with confirmation. Right-click an Inbox message to reply, open its thread, mark it unread or change its tags. Chat and node rows offer the same actions as **⋯**. Right-click a dashboard title to open it in another window, request an update or change its display. You can also press **Shift+F10** on a focused item, use the arrow keys and press **Escape** to dismiss the menu.
 
 Text fields keep their editing commands. Drag across part of a message in Chats, Inbox, a thread or Control Center. Copy the selection with **⌘C** on macOS or **Ctrl+C** on Linux. Right-click outside a selection and choose **Copy as Markdown** to copy the entire message. Empty areas and controls without secondary actions have no menu.
 

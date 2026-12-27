@@ -2,6 +2,7 @@
 // No message text, tag names or colors are interpreted as markup.
 window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, call, fail, state, directory, bindTag, confirmDelete, deleted }) => {
   const label = (name) => "#" + name;
+  const isAll = name => name === "general" || name === "all-messages";
   const enabled = (c) => (c?.chat_tag ? !c.chat_tag.disabled : !!c?.tags?.length);
   const color = (name) => state()?.tags[name]?.color || "blue";
   const slug = (s) =>
@@ -43,7 +44,7 @@ window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, 
       const name = match[2],
         start = match.index + match[1].length;
       const chat = chatFor(name);
-      if (name.length > 64 || (!chat && !Object.hasOwn(state()?.tags || {}, name))) continue;
+      if (name.length > 64 || (!chat && !isAll(name) && !Object.hasOwn(state()?.tags || {}, name))) continue;
       result.append(value.slice(pos, start), link(name, filter, chat?.[0], true));
       pos = start + name.length + 1;
     }
@@ -258,6 +259,7 @@ window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, 
       nodes: [line(el("h2", title), preview), row, swatches],
       input,
       value() {
+        if (!locked && isAll(input.value)) throw Error("Choose another name. #all-messages includes every conversation.");
         if (!valid(input.value)) {
           input.focus();
           throw Error(
@@ -294,7 +296,7 @@ window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, 
     const active = () => sorted.filter((c) => enabled(cfg.chats[c.id]));
     const unique = (c) => {
       const base = slug(c.name) || "chat";
-      return Object.hasOwn(cfg.tags, base) || chatFor(base)
+      return isAll(base) || Object.hasOwn(cfg.tags, base) || chatFor(base)
         ? base.slice(0, 51).replace(/-$/, "") + "-" + c.id.slice(0, 8)
         : base;
     };
@@ -505,5 +507,5 @@ window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, 
       feedback.textContent = label(name) + " deleted.";
     };
   }
-  return { enabled, token, badges, text, settings, hosts, sharedPicker, color, deletion };
+  return { isAll, enabled, token, badges, text, settings, hosts, sharedPicker, color, deletion };
 };

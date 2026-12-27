@@ -20,7 +20,7 @@ export async function checkTimeline(page, mobile, post) {
       b.scrollHeight - b.scrollTop - b.clientHeight <= 2), "expected newest message in view");
   };
   const channel = async pending => {
-    if (mobile) await page.getByRole("button",{name:pending ? "Needs input" : "All threads", exact:true}).click();
+    if (mobile) await page.getByRole("button",{name:pending ? "Needs input" : "#all-messages", exact:true}).click();
     else await page.evaluate(p => window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
   };
   await channel(true);

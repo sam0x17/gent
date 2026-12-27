@@ -98,18 +98,7 @@
 #inbox .thread-back {display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:4px 10px}
 .thread-back svg {transform:rotate(180deg)}
 #inbox .thread-feed .post-tools button.thread-link {display:none}
-.message-flags {display:inline-flex;flex-wrap:wrap;align-items:center;gap:4px 13px;margin-left:auto}
 #dock .message-flags {display:flex;justify-content:flex-end}
-#inbox .read-control,#dock .read-control {
-  display:inline-flex;gap:5px;align-items:center;min-height:24px;width:auto;
-  margin:0;font-size:12px;color:var(--muted);cursor:pointer;
-}
-#inbox .read-control input,#dock .read-control input {
-  width:14px;height:14px;min-height:0;padding:0;margin:0;accent-color:var(--blue);cursor:pointer;
-}
-.read-control .red-dot {margin-right:3px}
-.read-control[aria-busy=true] {color:var(--accent)}
-.read-control:hover {text-decoration:underline}
 #inbox :is(.post-text,.quote),#dock .quick-row .rich-text {
   cursor:text;-webkit-user-select:text;user-select:text;
 }

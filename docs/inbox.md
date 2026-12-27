@@ -113,7 +113,6 @@ paired phone, open the tag in **Inbox settings** to find the same action.
   gives its history a tag again.
 - **Delete tag…** removes a shared tag from messages and automatic chat
   settings across the account. Reusing its name starts with no assignments.
-  The built-in `#general` tag is permanent.
 
 To remove a shared tag from just one chat or message, right-click the tag
 in that editor and choose **Remove from chat** or **Remove from message**.
@@ -131,7 +130,11 @@ Chats, Inbox filters, tag rooms and threads open at the bottom, with the
 newest message last. Scroll up to read history. New arrivals stay below
 you until you scroll back down. Loading earlier messages keeps your place.
 
-**All messages** and tag rooms show each conversation once. Replies update
+Open `#all-messages` for the full Inbox, including messages with no shared
+tags. Older `#general` links in the app open this view. Legacy General
+assignments and alert rules remain compatible with the CLI.
+
+`#all-messages` and tag rooms show each conversation once. Replies update
 the count without moving the original post. Click a message or its reply count to open the thread
 in the main pane. **Back** returns to the filter, scroll position and draft
 you left. **Reply** targets the exact message you selected and keeps the
@@ -139,15 +142,21 @@ reply in the same thread. In a shared room it goes only to that chat.
 Search, **Unread** and **Needs input** can take you directly to a reply.
 If the original post was deleted, a surviving reply opens the thread.
 
-A red dot marks an unread message. Check **Read** to mark it read or clear
-the checkbox to mark it unread again. Opening, scrolling and dismissing
-notifications leave read state alone.
+A red dot marks an unread message. After mouse, keyboard or touch activity
+in the focused app, visible messages become read after a brief pause.
+Scrolling past a message quickly, leaving the app in the background or
+viewing a collapsed thread leaves unseen messages unread. In **Unread** and
+search results, open the thread to read it. On a paired device, open the
+thread to see full messages.
 
-**Needs input** keeps a question in place when its **Handled** checkbox
-changes. Only open questions count toward its badge. Replying to a
-question or resolving it in the originating chat marks it handled.
-Check **Handled** to set it aside without sending a reply. Clear the
-checkbox to flag it for follow-up. Neither change affects **Read**.
+Right-click a message and choose **Mark as unread** to keep it unread
+during this visit. On a paired device use **Mark unread**.
+
+Reading a question leaves it in **Needs input**. Click the circular checkmark
+to mark it handled without sending a reply. Click again to flag it for
+follow-up. Both states stay in the list. Only open questions count toward
+the badge. Replying or resolving the question in its original chat also
+marks it handled.
 A submitted form stays closed and private entry cannot be repeated this
 way. Read and handling changes sync to your other devices as they update.
 The CLI's `gent inbox list --pending` shows only open questions.
@@ -168,7 +177,7 @@ in an empty room. In a shared tag such as `#builds`, a new message goes to
 **every connected chat assigned to the tag**. Expand the recipient list above
 the text box to check the names. Adding a tag to one post does not subscribe
 that chat. If membership changes while you type, review the new list before
-sending. **All messages**, `#general`, **Unread** and **Needs input** remain
+sending. `#all-messages`, **Unread** and **Needs input** remain
 reply-only views.
 
 Choose **Reply** or **Answer** on a message to reach only its chat. In a
@@ -191,7 +200,7 @@ outgoing row shows the destination and any wait or upload progress.
 status in the conversation. Sends in one conversation stay in order,
 and a large file upload leaves other chats free to send text.
 
-If a send is unconfirmed, check **Inbox → all-messages** or the original
+If a send is unconfirmed, check **Inbox → #all-messages** or the original
 conversation. **Retry** repeats the same request with the same recipients.
 **Edit** returns the draft and its files to the original composer when
 that composer is empty. Changing the message creates a new request.
@@ -204,7 +213,7 @@ A blank prompt uses the supplied instructions. Use **Tags** in the sidebar
 or **Edit tags** beside the chat picker to create a shared hashtag such as
 `#incidents`. Give it a color, a description and any alert preferences.
 Names use lowercase letters and digits separated by single dashes, up to
-64 characters. The original General tag appears as `#general`.
+64 characters.
 
 Add shared tags under **Automatic tags** to apply them to future posts.
 A chat can also choose any shared tag for just one message. Desktop shows
@@ -248,7 +257,7 @@ name. Commands that set tags replace the entire selection.
 ```sh
 gent inbox tag work --color cyan --description 'Builds and release decisions' --updates quiet
 gent inbox tag incidents --color orange --description 'Time-sensitive decisions' --questions notify
-gent inbox chat builder --chat-tag build-bot --color violet --tag work --tag general --prompt 'Ask before shipping. Report results.'
+gent inbox chat builder --chat-tag build-bot --color violet --tag work --prompt 'Ask before shipping. Report results.'
 gent inbox list --pending
 gent inbox list --tag '#build-bot'
 gent inbox list --tag incidents

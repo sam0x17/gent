@@ -74,7 +74,7 @@ window.gentOutbox = (api, { visible, refresh, edit }) => {
         j.error = e.message || String(e);
         j.state = "Send unconfirmed";
         if (!panel.isConnected || api.root.hidden || !visible(j.m))
-          api.fail(Error("Send unconfirmed for " + (j.m.to || j.m.name) + ". Review it in Inbox → all-messages."));
+          api.fail(Error("Send unconfirmed for " + (j.m.to || j.m.name) + ". Review it in Inbox → #all-messages."));
         paint();
         return;
       }
