@@ -416,6 +416,7 @@ impl StoreSession<'_> {
             record.state = WakeState::Submitted;
             record.updated_at = self.timestamp;
             self.wake_write(&record)?;
+            self.note_quip_job_receipt(&record)?;
         }
         Ok(json!(record))
     }

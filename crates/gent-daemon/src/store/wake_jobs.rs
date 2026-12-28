@@ -17,6 +17,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         next_run_at INTEGER, retry_at INTEGER, on_start INTEGER NOT NULL,
         last_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
         PRIMARY KEY(agent,name));
+        CREATE TABLE IF NOT EXISTS quip_job_receipts(
+            message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
+                REFERENCES wake_dispatches(message_id) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS wake_spawn_budget(
             occurrence TEXT PRIMARY KEY, agent TEXT NOT NULL, claimed_at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS wake_spawn_budget_time ON wake_spawn_budget(claimed_at);
@@ -223,11 +226,12 @@ impl StoreSession<'_> {
 
     // Returns true only when the transaction created a message for transport.
     fn enqueue_wake_job(&mut self, agent: &str, name: &str) -> Result<bool> {
-        let (prompt, schedule, action, due, pending_message, run_state): (String,String,String,i64,bool, Option<String>) = self.db.query_row(
-            "SELECT j.prompt,j.schedule,j.action,j.next_run_at,EXISTS(SELECT 1 FROM messages m
+        let (prompt, schedule, action, due, pending_message, run_state): (String,String,String,i64,Option<String>, Option<String>) = self.db.query_row(
+            "SELECT j.prompt,j.schedule,j.action,j.next_run_at,(SELECT m.id FROM messages m
              LEFT JOIN wake_dispatches w ON w.message_id=m.id
              WHERE m.id=j.last_message_id AND m.acknowledged=0 AND json_extract(m.payload,'$.expires_at')>?3
-             AND json_extract(w.payload,'$.inbox_seen_at') IS NULL), r.state
+             AND json_extract(w.payload,'$.inbox_seen_at') IS NULL
+             AND NOT EXISTS(SELECT 1 FROM quip_job_receipts q WHERE q.message_id=m.id)), r.state
              FROM wake_jobs j LEFT JOIN wake_job_runs r USING(agent,name) WHERE j.agent=?1 AND j.name=?2", params![agent,name,self.timestamp],
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?)))?;
         let schedule: Schedule = serde_json::from_str(&schedule)?;
@@ -237,8 +241,15 @@ impl StoreSession<'_> {
         let new_chat = matches!(action, Action::NewChat { .. });
         let blocked = if new_chat {
             matches!(run_state.as_deref(), Some("pending" | "claimed"))
+        } else if let Some(id) = pending_message {
+            // A previous daemon may already have recorded the receipt before
+            // the upgrade. Recover it at the next deadline without resending.
+            match wake::record(self.db, &id)? {
+                Some(record) if record.agent == agent => !self.note_quip_job_receipt(&record)?,
+                _ => true,
+            }
         } else {
-            pending_message
+            false
         };
         // Preserve the original final deadline if a replacement one-shot (or
         // finite cron) comes due while the earlier child launch is unresolved.

@@ -10,7 +10,7 @@ Repeated installation preserves an existing Codex custom socket and VS Code rout
 
 ## Schedule a prompt for this chat
 
-A registered native Codex or Claude Code chat can ask Gent to send it a prompt later. Call `gent_wake_schedule` in the chat that should receive it. This example checks a dashboard every 30 minutes.
+A registered native Codex, Claude Code or Quip chat can ask Gent to send it a prompt later. Call `gent_wake_schedule` in the chat that should receive it. This example checks a dashboard every 30 minutes.
 
 ```json
 {"name":"dashboard-refresh","prompt":"Check the training run and update this chat's dashboard with the latest measurements."}
@@ -26,6 +26,8 @@ The optional `schedule` argument accepts these forms.
 | Daemon startup | `{"kind":"cron","expression":"@reboot"}` | Once at each subsequent start of this node's Gent daemon, including a service restart. Creating the job starts it waiting for the next startup. |
 
 By default, Gent queues an ordinary message for the scheduling chat (`action: {"kind":"wake_chat"}`). A native wake adapter must be available to start a turn, so the prompt can arrive after the scheduled second. After downtime, Gent queues at most one overdue prompt per job and resumes the original cadence at its first future occurrence. Each job can have one undelivered prompt. The prompt is chat input. Gent does not invoke a shell or install a system crontab.
+
+For a managed Quip chat, the next occurrence can proceed once Quip durably accepts the full scheduled prompt for that exact session and Gent message ID. Quip can start a turn, queue the mail or hold it under its existing rules. The chat need not call `gent_inbox` or `gent_ack` to keep the schedule running. A pending or uncertain delivery still coalesces later deadlines. If Quip receives only an Inbox reference, the normal read or acknowledgment is still needed. A receipt leaves `inbox_seen_at` unchanged and says nothing about whether the model ran or finished. The original message remains available in Gent.
 
 To start a fresh, single-use chat at each occurrence, add `"action":{"kind":"new_chat","context":"The daily report uses the east and west sensor readings."}`. Put the task in `prompt` and any background the child needs in `context`. Context defaults to an empty string and accepts up to 16,384 UTF-8 bytes. Each fresh chat receives the saved input.
 

@@ -144,6 +144,48 @@ impl StoreSession<'_> {
         })
     }
 
+    /// Quip durably accepts the exact mail before its model runs. Keep this
+    /// evidence separate from inbox observation, acknowledgment and work.
+    pub(in crate::store) fn note_quip_job_receipt(&self, record: &WakeRecord) -> Result<bool> {
+        let Some(direct) = &record.direct else {
+            return Ok(false);
+        };
+        if !matches!(record.target, WakeTarget::Quip { .. })
+            || record.state != WakeState::Submitted
+            || record.submission_id.as_deref() != Some(&record.message_id)
+        {
+            return Ok(false);
+        }
+        // Use the scheduler's actual occurrence, never a display name or prompt prefix.
+        let scheduled = self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM wake_jobs j JOIN agents a ON a.id=j.agent
+             JOIN messages m ON m.id=j.last_message_id AND m.recipient=j.agent
+             WHERE j.last_message_id=?1 AND j.agent=?2 AND a.provider='quip'
+             AND NOT EXISTS(SELECT 1 FROM restore_fenced_wakes WHERE message=m.id)",
+            )?
+            .exists(params![record.message_id, record.agent])?;
+        if !scheduled {
+            return Ok(false);
+        }
+        let message = self.message(&record.message_id)?;
+        let delivery = self.direct_delivery(&record.target, message)?;
+        // A NUL in the prompt makes Quip receive only an inbox lookup
+        // instruction. That receipt cannot establish delivery of the body.
+        if delivery
+            .recorded_prompt(&record.target, |p| hash(p) == direct.input_hash)
+            .is_none_or(|(_, prompt)| prompt == delivery.quip_inbox_prompt())
+        {
+            return Ok(false);
+        }
+        self.db.execute(
+            "INSERT OR IGNORE INTO quip_job_receipts(message_id) VALUES(?1)",
+            [&record.message_id],
+        )?;
+        Ok(true)
+    }
+
     pub(in crate::store) fn wake_direct_claim(
         &self,
         who: &Agent,
@@ -180,6 +222,7 @@ impl StoreSession<'_> {
                 "SELECT COUNT(*) FROM wake_dispatches w JOIN messages m ON m.id=w.message_id
                  WHERE w.agent=?1 AND json_extract(w.payload,'$.direct.finished')=0
                  AND json_extract(m.payload,'$.expires_at')>?2
+                 AND NOT EXISTS(SELECT 1 FROM quip_job_receipts q WHERE q.message_id=w.message_id)
                  AND ((json_extract(m.payload,'$.relay.kind')='request'
                        AND json_extract(w.payload,'$.target.host')!='quip')
                       OR json_extract(w.payload,'$.inbox_seen_at') IS NULL)",
@@ -288,7 +331,9 @@ impl StoreSession<'_> {
     ) -> Result<Value> {
         target(host)?;
         let mut query = self.db.prepare("SELECT w.message_id FROM wake_dispatches w JOIN messages m ON m.id=w.message_id WHERE w.agent=?1 AND json_extract(w.payload,'$.direct.finished')=0
-            AND NOT EXISTS(SELECT 1 FROM restore_fenced_wakes f WHERE f.message=w.message_id) ORDER BY w.claimed_at,w.message_id")?;
+            AND NOT EXISTS(SELECT 1 FROM restore_fenced_wakes f WHERE f.message=w.message_id)
+            AND NOT EXISTS(SELECT 1 FROM quip_job_receipts q WHERE q.message_id=w.message_id)
+            ORDER BY w.claimed_at,w.message_id")?;
         let mut pending = Vec::new();
         for id in query.query_map([&who.id], |r| r.get::<_, String>(0))? {
             let id = id?;

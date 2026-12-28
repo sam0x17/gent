@@ -5,6 +5,9 @@ use serde_json::json;
 use std::{path::Path, time::Duration};
 use tokio::{sync::oneshot, task::JoinHandle, time};
 
+#[path = "schedules/quip.rs"]
+mod quip;
+
 struct Daemon {
     stop: oneshot::Sender<()>,
     task: JoinHandle<anyhow::Result<()>>,
