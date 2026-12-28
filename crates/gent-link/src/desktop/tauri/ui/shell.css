@@ -1,0 +1,14 @@
+#shell-card {overflow-wrap:anywhere}
+#shell-card .actions {margin:0;min-width:0}
+#shell-card select {min-width:0;max-width:min(350px,55vw)}
+#shell-card .shell-warning {color:var(--negative)}
+#shell-card[aria-busy] {cursor:progress}
+#shell-card[aria-busy] button {pointer-events:none;opacity:.62}
+#shell-card h3 {font-size:14px;font-weight:650;margin:0}
+#shell-card h3 small {font-weight:500;margin-left:10px}
+#shell-card .shell-section {border-top:var(--line);margin-top:14px;padding-top:12px}
+#shell-card .card-line + .card-line,#shell-card .shell-section > .card-line:not(:first-child),
+#shell-card > .shell-section + .card-line {margin-top:10px}
+#shell-card .shell-person {min-width:0;flex:1 1 210px}
+#shell-card code {display:block;color:var(--muted);font-size:11px;letter-spacing:0;margin-top:3px}
+#shell-card .shell-follow {display:flex;align-items:center;gap:8px;margin-top:10px}

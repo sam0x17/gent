@@ -1,8 +1,8 @@
 // Only the trusted permissions page can submit decisions. The daemon binds
 // each decision to the destination, requesting chat and outstanding request.
-window.gentTunnel = (() => {
+window.gentShell = (() => {
   const {byId, el, button, present, request} = window.gentUI;
-  const card = byId("tunnel-card");
+  const card = byId("shell-card");
   const row = (...parts) => {
     const line = el("div", null, "card-line");
     line.append(...parts);
@@ -14,7 +14,7 @@ window.gentTunnel = (() => {
     return box;
   };
   const hint = text => el("p",text,"muted");
-  const agentNotice = "When the source forwards its SSH agent, processes running as the destination user can use it for SSH logins until the tunnel closes.";
+  const agentNotice = "When the source forwards its SSH agent, processes running as the destination user can use it for SSH logins until the shell closes.";
   const inspect = {op:"inspect"};
   let busy = false, selected = null, nodes = [], chats = [], rendered = "";
   function submit(action = inspect, notify) {
@@ -30,7 +30,7 @@ window.gentTunnel = (() => {
   const chat = id => chats.find(c=>c.id===id)?.name || id;
   const short = id => String(id).slice(0,8);
   function who(name,id) {
-    const label=el("div",null,"tunnel-person");
+    const label=el("div",null,"shell-person");
     label.append(el("strong",name),el("code",id));
     return label;
   }
@@ -56,7 +56,7 @@ window.gentTunnel = (() => {
     });
   }
   function section(text) {
-    const group=el("section",null,"tunnel-section");
+    const group=el("section",null,"shell-section");
     group.append(el("h3",text));
     return group;
   }
@@ -69,7 +69,7 @@ window.gentTunnel = (() => {
     if (reply.nodes) nodes=reply.nodes;
     if (reply.chats) chats=reply.chats;
     const picker=el("select");
-    picker.setAttribute("aria-label","Tunnel destination");
+    picker.setAttribute("aria-label","Shell destination");
     const local=nodes.find(n=>n.local);
     picker.append(new Option((local?.name||"This machine")+" · local",""));
     for (const n of nodes.filter(n=>!n.local)) picker.append(new Option(n.name+" · "+short(n.id),n.id));
@@ -78,22 +78,22 @@ window.gentTunnel = (() => {
       if (busy) { picker.value=selected||""; return; }
       selected=picker.value||null;
       rendered="";
-      card.replaceChildren(hint("Checking tunnel permissions…"));
+      card.replaceChildren(hint("Checking shell permissions…"));
       load();
     };
-    const head=row(el("h2","Gent Tunnel"),actions(picker,button("Refresh",load)));
+    const head=row(el("h2","Gent Shell"),actions(picker,button("Refresh",load)));
     card.replaceChildren(head);
     const view=reply.view;
     if (selected && (reply.watching || view)) {
       const input=el("input");
       input.type="checkbox"; input.checked=!!reply.watching;
       input.onchange=()=>submit(inspect,input.checked);
-      const follow=el("label",null,"tunnel-follow");
+      const follow=el("label",null,"shell-follow");
       follow.append(input,document.createTextNode("Notify here when a chat requests access to "+machine(selected)));
       card.append(follow);
     }
     if (reply.error) {
-      card.append(el("p",reply.error,"tunnel-warning"));
+      card.append(el("p",reply.error,"shell-warning"));
       if (selected) card.append(hint("On the destination, add this computer under Request reviewers. Both nodes need direct transport."));
       if (!view) return;
     }
@@ -120,7 +120,7 @@ window.gentTunnel = (() => {
       const open=section("Live terminals");
       for (const s of sessions) {
         open.append(row(who((s.chat?chat(s.chat):"Person")+" · "+machine(s.source),s.id),
-          button("Disconnect",()=>submit({op:"disconnect",session:s.id}),"tunnel-warning")));
+          button("Disconnect",()=>submit({op:"disconnect",session:s.id}),"shell-warning")));
       }
       card.append(open);
     }
@@ -141,14 +141,14 @@ window.gentTunnel = (() => {
         const name=subject==="*" ? all[scope] : scope==="chat" ? chat(subject)+" · "+machine(source) :
           (scope==="chat_node"?"All chats on ":"")+machine(subject);
         const entry=row(subject==="*"?el("strong",name):who(name,subject));
-        if (!selected || scope==="chat") entry.append(button("Revoke",()=>submit({op:"set",scope,subject,allow:false}),"tunnel-warning"));
+        if (!selected || scope==="chat") entry.append(button("Revoke",()=>submit({op:"set",scope,subject,allow:false}),"shell-warning"));
         group.append(entry);
       }
       card.append(group);
     }
     if (!selected && (grants.length || sessions.length || requests.length)) {
       card.append(row(hint("Clear all grants, reviewers and requests on this machine."),
-        button("Disable all and disconnect",()=>submit({op:"disable"}),"tunnel-warning")));
+        button("Disable all and disconnect",()=>submit({op:"disable"}),"shell-warning")));
     }
   }
   setInterval(()=>{

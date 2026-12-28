@@ -34,7 +34,7 @@ mod permission_admin;
 mod secret;
 mod service;
 mod setup;
-mod tunnel;
+mod shell;
 mod ui;
 mod update;
 mod wake;
@@ -220,7 +220,7 @@ enum Command {
     #[command(hide = true)]
     MigrationSource,
     /// Open the destination account’s interactive terminal over Gent.
-    Tunnel {
+    Shell {
         node: String,
         /// Keep this session from using your local SSH agent for authentication.
         #[arg(long, short = 'a')]
@@ -578,8 +578,8 @@ enum PermissionName {
 }
 #[derive(Subcommand)]
 enum PermissionCommand {
-    /// Inspect or manage incoming Gent Tunnel access on this node.
-    Tunnel(tunnel::Permissions),
+    /// Inspect or manage incoming Gent Shell access on this node.
+    Shell(shell::Permissions),
     /// Delegate bounded permission editing to a chat, or revoke a delegation.
     Admin {
         #[command(subcommand)]
@@ -1056,13 +1056,13 @@ async fn execute(mut cli: Cli) -> Result<()> {
             }
             return Ok(());
         }
-        Some(Command::Tunnel { node, no_agent }) => {
-            ensure!(!cli.json, "gent tunnel needs an interactive terminal");
-            return tunnel::run(&home, node, !no_agent).await;
+        Some(Command::Shell { node, no_agent }) => {
+            ensure!(!cli.json, "gent shell needs an interactive terminal");
+            return shell::run(&home, node, !no_agent).await;
         }
         Some(Command::Permission {
-            command: PermissionCommand::Tunnel(args),
-        }) => tunnel::permissions(&home, args).await?,
+            command: PermissionCommand::Shell(args),
+        }) => shell::permissions(&home, args).await?,
         Some(
             Command::Version | Command::Clean | Command::Update { .. } | Command::Setup { .. },
         ) => unreachable!(),
@@ -1490,7 +1490,7 @@ async fn execute(mut cli: Cli) -> Result<()> {
             let (actor, peer, permissions, effect) = match command {
                 PermissionCommand::Explain { .. }
                 | PermissionCommand::Admin { .. }
-                | PermissionCommand::Tunnel(_) => {
+                | PermissionCommand::Shell(_) => {
                     unreachable!()
                 }
                 PermissionCommand::Allow {

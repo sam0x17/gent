@@ -59,7 +59,7 @@ impl Route {
         let first = valid
             .next()
             .await
-            .context("no live Gent tunnel route to this destination")?;
+            .context("no live Gent Shell route to this destination")?;
         if !first.rank().0 {
             return Ok(first);
         }

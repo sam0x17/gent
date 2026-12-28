@@ -68,7 +68,7 @@ impl Peer {
                 let (current, target) = s.tunnel_target(&req)?;
                 ensure!(
                     current == *pin && target.id() == peer.id,
-                    "tunnel destination changed"
+                    "shell destination changed"
                 );
                 if peer.helper.is_none() {
                     ensure!(
@@ -115,7 +115,7 @@ async fn slot(store: SharedStore) -> Result<OwnedSemaphorePermit> {
         s.tunnel_slots
             .clone()
             .try_acquire_owned()
-            .context("no free Gent tunnel sessions")
+            .context("no free Gent Shell sessions")
     })
     .await
 }
@@ -211,7 +211,7 @@ pub(super) async fn serve(conn: Connection, store: SharedStore, helper: Option<H
             _=tokio::time::sleep(Duration::from_secs(30)),if active.is_empty()=>break,
         }
     }
-    conn.close(0u32.into(), b"tunnel ended");
+    conn.close(0u32.into(), b"shell ended");
 }
 
 struct Open {
@@ -224,8 +224,8 @@ struct Open {
 }
 
 async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Open>)> {
-    ensure!(bytes.len() <= 4096, "oversized tunnel request");
-    let req: Request = serde_json::from_slice(bytes).context("invalid Gent tunnel request")?;
+    ensure!(bytes.len() <= 4096, "oversized shell request");
+    let req: Request = serde_json::from_slice(bytes).context("invalid Gent Shell request")?;
     if req.node.is_none() {
         let value = local(store, move |s| s.local_tunnels(&req)).await?;
         return Ok((value, None));
@@ -264,17 +264,17 @@ async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Ope
     let mut len = [0; 4];
     recv.read_exact(&mut len)
         .await
-        .context("tunnel host unavailable")?;
+        .context("shell host unavailable")?;
     let response = quic::read_frame(&mut recv, len, 256 * 1024).await?;
     peer.verify(store, &conn, Some(&req), Action::Status {})
         .await?;
     let mut value = match serde_json::from_slice(&response)? {
         Response::Error(_) => anyhow::bail!(
-            "destination declined the tunnel operation, check Permissions and the registered identity"
+            "destination declined the shell operation, check Permissions and the registered identity"
         ),
         Response::Ok(value) => value,
     };
-    ensure!(value.is_object(), "invalid tunnel result");
+    ensure!(value.is_object(), "invalid shell result");
     if matches!(req.action, Action::Open { .. }) {
         value["local_agent_v1"] = (value["agent_v1"] == true).into();
     }
@@ -303,7 +303,7 @@ pub(crate) async fn local_rpc(
         Ok(Ok((v, session))) => (Response::Ok(v), session),
         Ok(Err(e)) => (Response::Error(e.to_string()), None),
         Err(_) => (
-            Response::Error("Gent tunnel connection timed out".into()),
+            Response::Error("Gent Shell connection timed out".into()),
             None,
         ),
     };

@@ -1,5 +1,5 @@
 //! Owner-facing terminal and destination permissions.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, Subcommand, ValueEnum};
 use gent_daemon::{
     config,
@@ -60,7 +60,7 @@ pub(crate) async fn manage(home: &Path, node: Option<String>, action: Action) ->
                 | Action::Disable {}
                 | Action::Disconnect { .. }
         ),
-        "invalid tunnel permission action"
+        "invalid shell permission action"
     );
     let req = Request {
         credential: config::read_private(&home.join("owner.key"))?,
@@ -127,15 +127,44 @@ fn size() -> Result<(u16, u16)> {
     Ok((s.ws_row.max(1), s.ws_col.max(1)))
 }
 
-pub(crate) async fn run(home: &Path, node: String, forward: bool) -> Result<()> {
+fn terminal_input() -> Result<async_io::Async<std::fs::File>> {
     ensure!(
-        io::stdin().is_terminal()
-            && io::stdout().is_terminal()
-            && termios::ttyname(io::stdin(), Vec::new())?
-                == termios::ttyname(io::stdout(), Vec::new())?
-            && termios::tcgetpgrp(io::stdin())? == rustix::process::getpgrp(),
-        "gent tunnel requires a foreground terminal"
+        io::stdin().is_terminal() && io::stdout().is_terminal(),
+        "gent shell requires a foreground terminal"
     );
+    let name = termios::ttyname(io::stdin(), Vec::new())?;
+    ensure!(
+        name == termios::ttyname(io::stdout(), Vec::new())?
+            && termios::tcgetpgrp(io::stdin())? == rustix::process::getpgrp(),
+        "gent shell requires a foreground terminal"
+    );
+    // Use a fresh open file description: setting nonblocking on a dup of
+    // stdin would change the caller's shell too. macOS kqueue rejects read
+    // interest on the /dev/tty alias with EINVAL, but accepts the actual PTY.
+    #[cfg(target_os = "macos")]
+    let file = {
+        use rustix::fs::{Mode, OFlags, fstat, open};
+        let fd = open(
+            name.as_c_str(),
+            OFlags::RDONLY | OFlags::NOCTTY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK,
+            Mode::empty(),
+        )?;
+        let input = fstat(io::stdin())?;
+        let opened = fstat(&fd)?;
+        ensure!(
+            (input.st_dev, input.st_ino, input.st_rdev)
+                == (opened.st_dev, opened.st_ino, opened.st_rdev),
+            "terminal changed while opening Gent Shell"
+        );
+        std::fs::File::from(fd)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let file = std::fs::File::open("/dev/tty")?;
+    Ok(async_io::Async::new(file)?)
+}
+
+pub(crate) async fn run(home: &Path, node: String, forward: bool) -> Result<()> {
+    let tty = terminal_input().context("could not open local Gent Shell input")?;
     let (rows, cols) = size()?;
     let (info, stream, _agent) = tunnel::connect_terminal(
         home,
@@ -152,10 +181,9 @@ pub(crate) async fn run(home: &Path, node: String, forward: bool) -> Result<()> 
     let mut hup = signal(SignalKind::hangup())?;
     let mut term = signal(SignalKind::terminate())?;
     let mut interrupt = signal(SignalKind::interrupt())?;
-    let tty = async_io::Async::new(std::fs::File::open("/dev/tty")?)?;
     let (mut read, mut write) = stream.into_split();
     eprintln!(
-        "Gent Tunnel · {} · {:.1} ms · SSH agent {} · exit the shell or press Enter then ~. to disconnect",
+        "Gent Shell · {} · {:.1} ms · SSH agent {} · exit the shell or press Enter then ~. to disconnect",
         info["route"]["path"].as_str().unwrap_or("connected"),
         info["route"]["rtt_ms"].as_f64().unwrap_or_default(),
         if info["ssh_agent_forwarded"] == true {
@@ -177,7 +205,7 @@ pub(crate) async fn run(home: &Path, node: String, forward: bool) -> Result<()> 
         loop {
             tokio::select! {
                 n=tty.read_with(|f|Ok(rustix::io::read(f,&mut buf[..])?))=>{
-                    let n=n?;
+                    let n=n.context("could not read local Gent Shell input")?;
                     if n==0{return Ok::<_,anyhow::Error>(0)}
                     let Some(data)=escape.filter(&buf[..n]) else{return Ok(0)};
                     if !data.is_empty(){tunnel::input(&mut write,&data).await?}
@@ -241,7 +269,7 @@ impl Escape {
 }
 
 #[test]
-fn tunnel_escape_only_at_line_start_and_across_reads() {
+fn shell_escape_only_at_line_start_and_across_reads() {
     let mut esc = Escape {
         newline: true,
         pending: false,

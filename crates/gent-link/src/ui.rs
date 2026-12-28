@@ -136,7 +136,7 @@ impl Output {
             Some(C::History { .. }) => "History",
             Some(C::Transport { .. }) => "Transport",
             Some(C::Mcp { .. }) => "MCP",
-            Some(C::Tunnel { .. }) => "Tunnel",
+            Some(C::Shell { .. }) => "Shell",
             Some(C::Migrate(_) | C::MigrationReceive | C::MigrationSource) => "Move chat",
         };
         Self {

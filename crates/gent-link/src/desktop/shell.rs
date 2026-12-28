@@ -1,7 +1,7 @@
 //! The native presenter reviews destination-owned requests. Notifications
 //! only point to Permissions. Only an explicit decision changes authority.
 use super::notification_delivery::Destination;
-use crate::{owner, tunnel::manage};
+use crate::{owner, shell::manage};
 use anyhow::{Context, Result, ensure};
 use gent_daemon::{config, tunnel::Action};
 use gent_protocol::{
@@ -68,11 +68,11 @@ impl Request {
         if let Some(id) = node {
             ensure!(
                 view["node"] == id.to_string(),
-                "unexpected tunnel destination"
+                "unexpected shell destination"
             );
             view["local"] = false.into();
             if notify == Some(true) {
-                ensure!(watched.len() < 16, "too many watched tunnel destinations");
+                ensure!(watched.len() < 16, "too many watched shell destinations");
                 watched.insert(id);
                 config::write_private(
                     &home.join("tunnel-alerts.json"),
@@ -136,12 +136,12 @@ pub(super) async fn watch(home: &Path, destination: &Destination) {
                         .filter(|c| !c.is_control())
                         .take(64)
                         .collect();
-                    format!("{name} wants terminal access. Review in Permissions → Gent Tunnel.")
+                    format!("{name} wants terminal access. Review in Permissions → Gent Shell.")
                 } else {
-                    "A chat wants terminal access. Review in Permissions → Gent Tunnel.".into()
+                    "A chat wants terminal access. Review in Permissions → Gent Shell.".into()
                 };
                 if destination
-                    .display(id, "Gent Tunnel request", body)
+                    .display(id, "Gent Shell request", body)
                     .await
                     .is_ok()
                 {

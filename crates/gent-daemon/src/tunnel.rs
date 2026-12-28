@@ -107,7 +107,7 @@ pub(crate) async fn connect_inner(
         let mut data = PREFIX.to_vec();
         serde_json::to_writer(&mut data, &request)?;
         data.push(b'\n');
-        ensure!(data.len() <= 4096, "tunnel request too large");
+        ensure!(data.len() <= 4096, "shell request too large");
         socket.write_all(&data).await?;
         // Keep any terminal bytes that arrived with the acknowledgement.
         let mut reader = tokio::io::BufReader::new(socket);
@@ -119,11 +119,11 @@ pub(crate) async fn connect_inner(
             .await?;
         ensure!(
             line.last() == Some(&b'\n') && line.len() <= 262144,
-            "invalid tunnel response"
+            "invalid shell response"
         );
         match serde_json::from_slice(&line)? {
             Response::Ok(mut value) => {
-                ensure!(reader.buffer().is_empty(), "unexpected early tunnel output");
+                ensure!(reader.buffer().is_empty(), "unexpected early shell output");
                 let mut socket = reader.into_inner();
                 if matches!(request.action, Action::Open { .. }) {
                     let supported = value.get("local_agent_v1") == Some(&Value::Bool(true));
@@ -143,13 +143,13 @@ pub(crate) async fn connect_inner(
                 Ok((value, socket, None))
             }
             Response::Error(e) if e == "invalid request" => {
-                anyhow::bail!("update the local daemon for Gent Tunnel")
+                anyhow::bail!("update the local daemon for Gent Shell")
             }
             Response::Error(e) => anyhow::bail!("{e}"),
         }
     })
     .await
-    .context("tunnel request timed out")?
+    .context("shell request timed out")?
 }
 
 pub async fn input(write: &mut (impl tokio::io::AsyncWrite + Unpin), data: &[u8]) -> Result<()> {
@@ -182,7 +182,7 @@ pub enum Output {
 }
 
 pub async fn output(read: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<Output> {
-    let len = read.read_u16().await.context("Gent Tunnel disconnected")? as usize;
+    let len = read.read_u16().await.context("Gent Shell disconnected")? as usize;
     if len == 0 {
         return Ok(Output::Exit(read.read_u32().await?));
     }

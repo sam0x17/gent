@@ -1,4 +1,4 @@
-# Gent Tunnel
+# Gent Shell
 
 Open an interactive terminal on an enrolled native Gent machine. The destination
 starts its Gent account’s normal login shell in the account home directory. This
@@ -6,13 +6,18 @@ gives the caller **full access as that OS user**, including that user’s files.
 There is no SSH service, SSH key setup, port forwarding, or login as another user.
 
 Incoming terminal access starts off on every node. Direct transport must be
-available on both ends. In Gent Desktop, open **Permissions → Gent Tunnel** on
+available on both ends. In Gent Desktop, open **Permissions → Gent Shell** on
 the destination. Add individual source machines under **People**, or select all
 enrolled nodes. Then run this on the source machine.
 
 ```sh
-gent tunnel studio
+gent shell studio
 ```
+
+Existing grants, reviewers and notification preferences carry over during
+upgrades. Update scripts to use `gent shell` and `gent permission shell`.
+If a running chat still lists the old tool, refresh its Gent connector to
+pick up `gent_shell`.
 
 Use a node ID if its name is ambiguous. Resize the terminal normally. Type
 `exit`, or press Enter followed by `~.` to disconnect. At the start of a line,
@@ -37,31 +42,32 @@ It rejects agent management and unrelated signing requests.
 
 **Use only destinations you trust.** While connected, the chat and other
 processes running as the destination user can request SSH authentication
-with identities in your source agent. Closing or revoking the tunnel removes
+with identities in your source agent. Closing or revoking the shell removes
 the socket. It cannot undo an authentication that already completed.
 
-- Use `gent tunnel --no-agent studio` (or `-a`) for a shell without forwarding.
+- Use `gent shell --no-agent studio` (or `-a`) for a shell without forwarding.
 - For a native chat, set `no_agent` to `true` on `action=open`.
-- Set `GENT_TUNNEL_NO_AGENT=1` before launching the source CLI or connector
+- Set `GENT_SHELL_NO_AGENT=1` before launching the source CLI or connector
   to disable forwarding for that process. Restart an existing connector to
-  pick up changes to its environment. A chat cannot specify an agent path.
+  pick up changes to its environment. Existing forwarding opt-outs remain
+  in effect after an upgrade. A chat cannot specify an agent path.
 
 ## Permissions and revocation
 
-On the destination, `gent permission tunnel` lists pending requests, grants and
+On the destination, `gent permission shell` lists pending requests, grants and
 live sessions. The same view in Desktop offers **Disconnect** to end one session,
 **Revoke** to remove a grant, and **Disable all and disconnect** to reset access.
 The last action also clears requests and authorized reviewers.
 
 ```sh
-gent permission tunnel allow human laptop
-gent permission tunnel revoke human laptop
-gent permission tunnel allow chat-node build-host
-gent permission tunnel revoke chat-node build-host
-gent permission tunnel allow chat CHAT_ID
-gent permission tunnel revoke chat CHAT_ID
-gent permission tunnel disconnect SESSION_ID
-gent permission tunnel off
+gent permission shell allow human laptop
+gent permission shell revoke human laptop
+gent permission shell allow chat-node build-host
+gent permission shell revoke chat-node build-host
+gent permission shell allow chat CHAT_ID
+gent permission shell revoke chat CHAT_ID
+gent permission shell disconnect SESSION_ID
+gent permission shell off
 ```
 
 Human and chat access are independent. A human grant applies to the source node’s
@@ -75,7 +81,7 @@ doesn't undo commands or stop work a user deliberately detached.
 
 ## Requests from chats
 
-A registered native chat can use `gent_tunnel` to check its own access or ask
+A registered native chat can use `gent_shell` to check its own access or ask
 for it. The destination's running Desktop shows a notification. In Permissions,
 review the destination, source machine and chat ID before approving. Approval
 persists for that chat until revoked. It doesn't open a shell automatically.
@@ -88,16 +94,16 @@ chat grants and disconnect sessions. Only the destination can enable broad
 access or add reviewers.
 
 ```sh
-gent permission tunnel allow reviewer laptop
+gent permission shell allow reviewer laptop
 ```
 
-On the reviewer laptop select the destination in **Permissions → Gent Tunnel**
+On the reviewer laptop select the destination in **Permissions → Gent Shell**
 and enable **Notify here**, or review requests from the terminal.
 
 ```sh
-gent permission tunnel --node studio
-gent permission tunnel --node studio approve REQUEST_ID
-gent permission tunnel --node studio deny REQUEST_ID
+gent permission shell --node studio
+gent permission shell --node studio approve REQUEST_ID
+gent permission shell --node studio deny REQUEST_ID
 ```
 
 ## Trust and transport

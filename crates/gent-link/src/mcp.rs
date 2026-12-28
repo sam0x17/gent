@@ -16,7 +16,7 @@ mod file_errors;
 mod receiving;
 mod relay_wait;
 mod remote;
-mod tunnel;
+mod shell;
 
 #[derive(Clone)]
 enum Credentials {
@@ -42,7 +42,7 @@ impl GentMcp {
     fn shared_tools(native: bool) -> Vec<Tool> {
         let mut tools = tools(native);
         if native {
-            tools.push(tunnel::tool());
+            tools.push(shell::tool());
         }
         let mut legacy = tools
             .iter()
@@ -719,6 +719,12 @@ impl ServerHandler for GentMcp {
         let Some(operation) = call.name.strip_prefix("gent_") else {
             return Err(ErrorData::invalid_params("unknown tool", None));
         };
+        if operation == "tunnel" && !matches!(self.credentials, Credentials::Remote(_)) {
+            return Err(ErrorData::invalid_params(
+                "Tool removed. Refresh the Gent tool list and use gent_shell.",
+                None,
+            ));
+        }
         let operation = if operation == "chats" {
             "agents"
         } else {
@@ -844,9 +850,9 @@ impl ServerHandler for GentMcp {
                 }
             }
         };
-        if operation == "tunnel" {
+        if operation == "shell" {
             let args = Value::Object(call.arguments.unwrap_or_default());
-            let result = tunnel::call(&self.home, credential, args).await;
+            let result = shell::call(&self.home, credential, args).await;
             return Ok(match result {
                 Ok(value) => CallToolResult::success(vec![ContentBlock::text(value.to_string())]),
                 Err(error) => CallToolResult::error(vec![ContentBlock::text(error.to_string())]),

@@ -42,7 +42,7 @@ impl StoreSession<'_> {
             .state()
             .nodes
             .get(node)
-            .context("unknown tunnel node")?;
+            .context("unknown shell node")?;
         network::active_peer(&self.state, node, &member.signing_key, self.timestamp)?;
         Ok(member.signing_key)
     }
@@ -61,7 +61,7 @@ impl StoreSession<'_> {
         self.require_local_membership()?;
         self.tunnel_key(source)?;
         self.tunnel_key(node)?;
-        ensure!(node != source, "select another native node for a tunnel");
+        ensure!(node != source, "select another native node for a shell");
         Ok(Pin {
             source: source.into(),
             node: node.into(),
@@ -146,7 +146,7 @@ impl StoreSession<'_> {
                 .query_row("SELECT count(*) FROM tunnel_grants", [], |r| r
                     .get::<_, i64>(0))?
                 < 256,
-            "too many tunnel grants"
+            "too many shell grants"
         );
         self.db.execute(
             "INSERT OR REPLACE INTO tunnel_grants VALUES(?1,?2,?3,?4)",
@@ -191,7 +191,7 @@ impl StoreSession<'_> {
             self.authorize_registration_admin(source)?;
             ensure!(
                 self.granted(Scope::Reviewer, source, source)?,
-                "remote tunnel review is disabled"
+                "remote shell review is disabled"
             );
             ensure!(
                 matches!(
@@ -205,7 +205,7 @@ impl StoreSession<'_> {
                             ..
                         }
                 ),
-                "only the destination can edit tunnel policy"
+                "only the destination can edit shell policy"
             );
         }
         match action {
@@ -260,7 +260,7 @@ impl StoreSession<'_> {
 
     fn tunnel_access(&self, pin: &Pin, action: &Action) -> Result<Value> {
         if action.management() {
-            ensure!(pin.chat.is_none(), "chat cannot manage tunnels");
+            ensure!(pin.chat.is_none(), "chat cannot manage shells");
             return self.manage_tunnels(&pin.source, action);
         }
         if self.allowed(pin)? {
@@ -274,7 +274,7 @@ impl StoreSession<'_> {
         }
         ensure!(
             !matches!(action, Action::Open { .. }),
-            "tunnel permission required"
+            "shell permission required"
         );
         if let Some((chat, generation)) = pin.chat {
             let key = self.tunnel_key(&pin.source)?;
@@ -294,7 +294,7 @@ impl StoreSession<'_> {
                     [&pin.source],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )?;
-                ensure!(total < 64 && from_node < 8, "too many tunnel requests");
+                ensure!(total < 64 && from_node < 8, "too many shell requests");
                 let id = Uuid::new_v4();
                 self.db.execute("INSERT INTO tunnel_requests(id,chat,source,generation,signing_key,expires) VALUES(?1,?2,?3,?4,?5,?6)",
                    params![id.to_string(),chat,pin.source,generation,key,self.timestamp+3600])?;
@@ -312,10 +312,7 @@ impl Store {
         if !action.management() {
             return Ok(view);
         }
-        let mut live = self
-            .active_tunnels
-            .lock()
-            .expect("tunnel sessions poisoned");
+        let mut live = self.active_tunnels.lock().expect("shell sessions poisoned");
         live.retain(|id, (_, tx)| {
             !tx.is_closed()
                 && !matches!(action, Action::Disable {})
@@ -341,10 +338,7 @@ impl Store {
         ensure!(matches!(action, Action::Open { .. }), "expected a terminal");
         self.accept_tunnel(endpoint, helper, &pin, &action)?;
         let (tx, rx) = oneshot::channel();
-        let mut live = self
-            .active_tunnels
-            .lock()
-            .expect("tunnel sessions poisoned");
+        let mut live = self.active_tunnels.lock().expect("shell sessions poisoned");
         live.retain(|_, (_, tx)| !tx.is_closed());
         live.insert(Uuid::new_v4(), (pin, tx));
         Ok(rx)
@@ -385,12 +379,12 @@ impl Store {
         }
         ensure!(
             matches!(self.direct_settings()?.direct, config::Direct::Auto),
-            "Gent Tunnel requires direct transport on both nodes"
+            "Gent Shell requires direct transport on both nodes"
         );
         self.tunnel_session(false, |s| {
             let me = self.local_node_id();
             let chat = if req.chat {
-                ensure!(!req.action.management(), "chat cannot manage tunnels");
+                ensure!(!req.action.management(), "chat cannot manage shells");
                 let who = s.registered_agent(me, &hash(&req.credential))?;
                 Some(Uuid::parse_str(&who.id)?)
             } else {
@@ -409,10 +403,10 @@ impl Store {
                 selector
             } else {
                 let mut matches = nodes.iter().filter(|(_, m)| m.name == selector);
-                let id = matches.next().context("unknown tunnel node")?.0;
+                let id = matches.next().context("unknown shell node")?.0;
                 ensure!(
                     matches.next().is_none(),
-                    "ambiguous tunnel name, use node ID"
+                    "ambiguous shell name, use node ID"
                 );
                 id
             };
@@ -444,14 +438,14 @@ impl Store {
             |s| {
                 let (source, _) = s
                     .endpoint_binding(endpoint, !helper)?
-                    .context("unknown tunnel endpoint")?;
+                    .context("unknown shell endpoint")?;
                 ensure!(
                     pin.source == source
                         && pin.node == self.local_node_id()
                         && s.native_target(&source)?
                             .is_some_and(|t| t.id() == endpoint)
                         && s.tunnel_pin(&source, &pin.node, pin.chat.map(|c| c.0))? == *pin,
-                    "tunnel identity changed"
+                    "shell identity changed"
                 );
                 s.tunnel_access(pin, action)
             },

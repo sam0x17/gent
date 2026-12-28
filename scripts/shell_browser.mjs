@@ -40,6 +40,7 @@ try {
   });
   await page.goto(pathToFileURL(path.resolve("crates/gent-link/src/desktop/tauri/ui/index.html")).href);
   const click=name=>page.getByRole("button",{name,exact:true}).click();
+  await page.getByRole("heading",{name:"Gent Shell",exact:true}).waitFor();
   await click("Review request");
   assert.match(await page.locator("#dialog").innerText(),/SSH agent/);
   await click("Cancel");
@@ -47,7 +48,7 @@ try {
   await click("Review request");
   await click("Allow this chat");
   assert.deepEqual(await page.evaluate(()=>actions.at(-1)),{op:"decide",request:"12345678-1234-4123-8123-000000000004",approve:true});
-  if(process.env.TUNNEL_PREVIEW) await page.screenshot({path:process.env.TUNNEL_PREVIEW});
+  if(process.env.SHELL_PREVIEW) await page.screenshot({path:process.env.SHELL_PREVIEW});
   await click("Disconnect");
   await click("Revoke");
   assert.equal((await page.evaluate(()=>actions.at(-1))).allow,false);
@@ -59,9 +60,9 @@ try {
   await click("Disable all and disconnect");
   assert.equal((await page.evaluate(()=>actions.at(-1))).op,"disable");
   await page.setViewportSize({width:640,height:720});
-  assert(await page.locator("#tunnel-card").evaluate(e=>e.scrollWidth<=e.clientWidth));
+  assert(await page.locator("#shell-card").evaluate(e=>e.scrollWidth<=e.clientWidth));
   assert.deepEqual(errors,[]);
-  console.log("Tunnel permissions, confirmation, disconnect, revoke, off and compact layout passed.");
+  console.log("Gent Shell permissions, confirmation, disconnect, revoke, off and compact layout passed.");
 } finally {
   await browser.close();
 }

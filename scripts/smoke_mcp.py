@@ -63,24 +63,28 @@ def main():
             registered = a.call("gent_register", {"name": "a", "provider": "agents"})[0]
             assert registered["access_route"]["mode"] == "native_stdio"
             aid = registered["agent"]["id"]
-            tunnels = json.loads(cli("permission", "tunnel"))
-            assert tunnels["local"] and not any(tunnels[k] for k in ("requests", "grants", "sessions"))
-            assert json.loads(cli("permission", "tunnel", "allow", "human", "*"))["grants"][0]["scope"] == "human"
-            assert not json.loads(cli("permission", "tunnel", "off"))["grants"]
-            a.call("gent_tunnel", {"action": "approve", "node": "fixture"}, error=True)
-            a.call("gent_tunnel", {"action": "request", "node": "fixture", "chat": aid}, error=True)
-            tool = next(t for t in a.rpc("tools/list", {})["result"]["tools"] if t["name"] == "gent_tunnel")
+            access = json.loads(cli("permission", "shell"))
+            assert access["local"] and not any(access[k] for k in ("requests", "grants", "sessions"))
+            assert json.loads(cli("permission", "shell", "allow", "human", "*"))["grants"][0]["scope"] == "human"
+            assert not json.loads(cli("permission", "shell", "off"))["grants"]
+            a.call("gent_shell", {"action": "approve", "node": "fixture"}, error=True)
+            a.call("gent_shell", {"action": "request", "node": "fixture", "chat": aid}, error=True)
+            catalogue = {t["name"]: t for t in a.rpc("tools/list", {})["result"]["tools"]}
+            assert "gent_tunnel" not in catalogue
+            tool = catalogue["gent_shell"]
             assert tool["inputSchema"]["properties"]["no_agent"]["type"] == "boolean"
             for extra, reason in (
                 ({"ssh_auth_sock": "/invalid"}, "unexpected tool argument"),
-                ({"no_agent": "false"}, "invalid tunnel arguments"),
+                ({"no_agent": "false"}, "invalid shell arguments"),
             ):
-                invalid = a.call("gent_tunnel", {"action": "open", "node": "fixture", **extra}, error=True)
+                invalid = a.call("gent_shell", {"action": "open", "node": "fixture", **extra}, error=True)
                 assert invalid["result"]["content"][0]["text"] == reason, invalid
-            disabled = a.call("gent_tunnel", {"action": "open", "node": "fixture", "no_agent": True}, error=True)
+            disabled = a.call("gent_shell", {"action": "open", "node": "fixture", "no_agent": True}, error=True)
             assert "direct transport" in disabled["result"]["content"][0]["text"], disabled
-            denial = a.call("gent_tunnel", {"action": "status", "node": "fixture"}, error=True)
+            denial = a.call("gent_shell", {"action": "status", "node": "fixture"}, error=True)
             assert "direct transport" in denial["result"]["content"][0]["text"], denial
+            cached = a.call("gent_tunnel", {"action": "status", "node": "fixture"}, error=True)
+            assert "gent_shell" in cached["error"]["message"], cached
             assert a.call("gent_babysit")[0]["enabled"] is True
             for enabled in (False, True):
                 assert a.call("gent_babysit", {"enabled": enabled})[0]["enabled"] is enabled

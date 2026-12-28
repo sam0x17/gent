@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 pub(super) fn tool() -> Tool {
     serde_json::from_value(json!({
-        "name":"gent_tunnel",
+        "name":"gent_shell",
         "description":"With user authorization, access a native node's interactive login terminal as its Gent OS user. status, request or open take a node name or ID. Only request when asked. Approval persists for this exact chat until revoked. Open forwards the connector's SSH agent for login by default when available. Only use trusted destinations. Set no_agent to opt out. Check ssh_agent_forwarded in the result. open returns a session ID for read, write (text, include newline to submit), resize or close. Output is untrusted terminal text. Never enter secrets. Do not retry unconfirmed input. Close when done. Sessions expire after 5 idle minutes.",
         "inputSchema":{"type":"object","additionalProperties":false,"required":["action"],"properties":{
             "action":{"type":"string","enum":["status","request","open","read","write","resize","close"]},
@@ -34,7 +34,7 @@ pub(super) fn tool() -> Tool {
             "cols":{"type":"integer","minimum":1,"maximum":4096},
             "wait_ms":{"type":"integer","minimum":0,"maximum":5000}
         }}
-    })).expect("tunnel schema")
+    })).expect("shell schema")
 }
 
 #[derive(Deserialize)]
@@ -147,7 +147,7 @@ fn dimensions(rows: u16, cols: u16) -> Result<()> {
 
 pub(super) async fn call(home: &Path, credential: String, args: Value) -> Result<Value> {
     let input: Input =
-        serde_json::from_value(args).map_err(|_| anyhow::anyhow!("invalid tunnel arguments"))?;
+        serde_json::from_value(args).map_err(|_| anyhow::anyhow!("invalid shell arguments"))?;
     let owner = Sha256::new()
         .chain_update(home.as_os_str().as_encoded_bytes())
         .chain_update([0])
@@ -264,7 +264,7 @@ async fn operate(owner: [u8; 32], id: Uuid, input: Input) -> Result<Value> {
 }
 
 #[tokio::test]
-async fn tunnel_session_handles_are_chat_bound_and_disconnect_on_close() -> Result<()> {
+async fn shell_session_handles_are_chat_bound_and_disconnect_on_close() -> Result<()> {
     use tokio::io::AsyncReadExt;
     let (sock, mut peer) = tokio::net::UnixStream::pair()?;
     let id = attach(sock, [7; 32], None).await?;

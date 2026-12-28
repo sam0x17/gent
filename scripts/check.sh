@@ -62,6 +62,7 @@ target_dir="$(cargo metadata --no-deps --format-version 1 --locked |
     python3 -c 'import json, sys; print(json.load(sys.stdin)["target_directory"])')"
 binary="$target_dir/debug/gent"
 python3 scripts/smoke_cli.py "$binary"
+python3 scripts/smoke_shell.py "$binary"
 python3 scripts/smoke_mcp.py "$binary"
 python3 scripts/smoke_inbox.py "$binary"
 python3 scripts/smoke_host_bindings.py "$binary"

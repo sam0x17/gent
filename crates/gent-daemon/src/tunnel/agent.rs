@@ -54,7 +54,10 @@ pub(crate) struct Source {
 
 impl Source {
     pub(super) async fn local() -> Option<Self> {
-        if std::env::var_os("GENT_TUNNEL_NO_AGENT").is_some() {
+        // A rolling upgrade must never turn forwarding back on for an opted-out source.
+        if std::env::var_os("GENT_SHELL_NO_AGENT").is_some()
+            || std::env::var_os("GENT_TUNNEL_NO_AGENT").is_some()
+        {
             return None;
         }
         Self::available(Path::new(&std::env::var_os("SSH_AUTH_SOCK")?)).await
