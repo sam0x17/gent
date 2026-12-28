@@ -61,8 +61,10 @@ async fn answer(
 
 #[tokio::test]
 async fn only_selected_live_waiter_gets_an_idle_thread_and_last_release_retires_wakes() {
-    let home = tempfile::tempdir().unwrap();
-    config::private_dir(home.path()).unwrap();
+    let home = tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+        .unwrap();
     config::initialize(home.path(), "fixture").unwrap();
     let socket = home.path().join("host.sock");
     let listener = UnixListener::bind(&socket).unwrap();
