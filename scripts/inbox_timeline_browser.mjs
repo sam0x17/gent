@@ -9,8 +9,9 @@ export async function checkTimeline(page, mobile, post) {
     if (parent) Object.assign(m, {thread:parent.id, reply_to:parent.id, question:false, needs_input:false});
     return m;
   };
-  const roots = Array.from({length:32}, (_,i) => add("Question " + i));
+  const roots = Array.from({length:47}, (_,i) => add("Question " + i));
   const last = roots.at(-1);
+  last.needs_input = false;
   const replies = Array.from({length:16}, (_,i) => add("Reply " + i, last));
   const box = page.locator(mobile ? ".ib-list" : ".feed");
   const item = (box,m) => box.locator('[data-id="' + m.id + '"]');
@@ -20,23 +21,50 @@ export async function checkTimeline(page, mobile, post) {
       b.scrollHeight - b.scrollTop - b.clientHeight <= 2), "expected newest message in view");
   };
   const channel = async pending => {
-    if (mobile) await page.getByRole("button",{name:pending ? "Needs input" : "#all-messages", exact:true}).click();
-    else await page.evaluate(p => window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
+    if (mobile) {
+      const name = pending ? "Needs input" : "#all-messages";
+      await page.getByRole("button",{name, exact:true}).click();
+      await page.getByRole("button",{name, exact:true, pressed:true}).waitFor();
+    } else await page.evaluate(p => window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
   };
-  await channel(true);
-  await item(box,roots[0]).waitFor();
-  assert.deepEqual(await ids(box), roots.map(m => m.id));
-  await atBottom(box);
-  await channel(false);
   const earlier = box.getByRole("button",{name:mobile ? "Older threads" : "Earlier messages"});
+  const grouped = (limit = roots.length) => [false,true].flatMap(open =>
+    roots.filter(m => m.needs_input === open).slice(-limit).map(m => m.id));
+  await channel(true);
+  await box.locator(".ib-section").first().waitFor();
   await earlier.waitFor();
-  assert.deepEqual(await ids(box), roots.slice(-20).map(m => m.id));
+  assert.deepEqual(await ids(box), grouped(20));
   await atBottom(box);
-  await box.evaluate(b => { b.scrollTop = 0; });
-  const anchor = item(box,roots[12]);
-  const y = (await anchor.boundingBox()).y;
   await earlier.click();
   await item(box,roots[0]).waitFor();
+  assert.deepEqual(await ids(box), grouped());
+  assert.deepEqual(await box.locator(".ib-section").allTextContents(), ["Handled", "Needs input"]);
+  if (!mobile) {
+    const open = roots.findLast(m => m.needs_input);
+    const control = item(box,open).getByRole("checkbox", {name:"Handled",exact:true});
+    await control.check();
+    await item(box,open).locator('.completion[aria-busy="false"][aria-checked="true"]').waitFor();
+    await box.locator('[data-id="' + open.id + '"] ~ .ib-section').waitFor();
+    assert.equal(open.needs_input, false);
+    assert.deepEqual(await ids(box), grouped());
+    await control.uncheck();
+    await box.locator('.post:last-child[data-id="' + open.id + '"]').waitFor();
+    assert.equal(open.needs_input, true);
+    assert.deepEqual(await ids(box), grouped());
+  }
+  await channel(false);
+  await box.locator(".ib-section").first().waitFor({state:"detached"});
+  await earlier.waitFor();
+  assert.equal(await box.locator(".ib-section").count(), 0);
+  assert.deepEqual(await ids(box), roots.slice(-20).map(m => m.id));
+  await atBottom(box);
+  await earlier.scrollIntoViewIfNeeded();
+  await box.evaluate(b => { b.scrollTop = 0; });
+  const anchor = item(box,roots.at(-20));
+  const y = (await anchor.boundingBox()).y;
+  assert(y >= (await box.boundingBox()).y, "history anchor was offscreen before loading");
+  await earlier.click();
+  await item(box,roots.at(-40)).waitFor();
   assert(Math.abs((await anchor.boundingBox()).y - y) <= 2, "loading history moved the reader");
   const latest = add("New while reading");
   await item(box,latest).waitFor();
@@ -45,6 +73,10 @@ export async function checkTimeline(page, mobile, post) {
   const live = add("New at bottom");
   await item(box,live).waitFor();
   await atBottom(box);
+  await page.mouse.move(480, 440);
+  await page.waitForTimeout(600);
+  assert(replies.every(m => !m.read), "a collapsed thread was marked read");
+  assert.equal(roots[0].read, false, "mixed feed cleared offscreen questions");
   await box.evaluate(b => { b.scrollTop -= 100; });
   const before = await box.evaluate(b => b.scrollTop);
   await item(box,last).locator(mobile ? "button" : ".thread-link").first().click();
@@ -52,6 +84,8 @@ export async function checkTimeline(page, mobile, post) {
   await item(thread,replies.at(-1)).waitFor();
   assert.deepEqual(await ids(thread), [last,...replies].map(m => m.id));
   await atBottom(thread);
+  await page.waitForTimeout(700);
+  assert(replies.every(m => m.read), "reaching the end should read through this thread");
   await page.locator(mobile ? ".ib-back" : ".thread-back").click();
   await item(box,live).waitFor();
   assert(Math.abs(await box.evaluate(b => b.scrollTop) - before) <= 2, "Back lost reading position");

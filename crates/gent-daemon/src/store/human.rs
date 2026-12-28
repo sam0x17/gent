@@ -835,6 +835,35 @@ impl StoreSession<'_> {
                 message_id,
                 handled,
             } => return self.mark_handled(message_id, handled),
+            Action::ReadMessages { inbox, message_ids } => {
+                ensure!(
+                    self.human_scope() == inbox,
+                    "Inbox changed, review the messages again"
+                );
+                ensure!(
+                    (1..=64).contains(&message_ids.len()),
+                    "select up to 64 messages"
+                );
+                let mut saved = 0;
+                for mid in message_ids {
+                    id(&mid)?;
+                    // A peer can remove a post during the dwell. Don't lose
+                    // the rest of the receipts or recreate a deleted entry.
+                    if self
+                        .human_entry(&mid)?
+                        .is_some_and(|e| !e.deleted && !e.user)
+                        && !self.human_read(&mid)?
+                    {
+                        self.human_put(Doc::Read { id: mid })?;
+                        saved += 1;
+                    }
+                }
+                if saved > 0 {
+                    self.publish_held()?;
+                    self.sync_human()?;
+                }
+                return Ok(json!({"saved":saved}));
+            }
             Action::Read { message_id } => {
                 ensure!(
                     self.human_entry(&message_id)?.is_some_and(|e| !e.deleted),

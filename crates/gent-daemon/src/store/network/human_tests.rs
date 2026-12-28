@@ -1741,6 +1741,65 @@ async fn human_profile_requires_valid_reviewed_edits_and_converges_offline() -> 
 }
 
 #[tokio::test]
+async fn human_read_batch_is_scoped_atomic_and_does_not_handle_questions() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let mut send = |question| -> Result<String> {
+        Ok(p.agent(1, post(question))?["message_id"]
+            .as_str()
+            .unwrap()
+            .to_owned())
+    };
+    let first = send(true)?;
+    let next = send(false)?;
+    let skipped = send(false)?;
+    let removed = send(false)?;
+    p.pump();
+    let inbox = owner(&mut p, 0, Action::Overview)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let read = |message_ids| Action::ReadMessages {
+        inbox: inbox.clone(),
+        message_ids,
+    };
+    let wrong = Action::ReadMessages {
+        inbox: Uuid::new_v4().to_string(),
+        message_ids: vec![first.clone()],
+    };
+    assert!(owner(&mut p, 0, wrong).is_err());
+    assert!(owner(&mut p, 0, read(vec![first.clone(); 65])).is_err());
+    assert!(owner(&mut p, 0, read(vec![first.clone(), "bad".into()])).is_err());
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["unread"], 4);
+    owner(
+        &mut p,
+        0,
+        Action::DeleteMessages {
+            inbox: inbox.clone(),
+            message_ids: vec![removed.clone()],
+        },
+    )?;
+    let batch = read(vec![first.clone(), removed, next, first.clone()]);
+    assert_eq!(owner(&mut p, 0, batch.clone())?["saved"], 2);
+    assert_eq!(owner(&mut p, 0, batch)?["saved"], 0);
+    p.pump();
+    for node in 0..2 {
+        let counts = owner(&mut p, node, Action::Overview)?;
+        assert_eq!(counts["pending"], 1);
+        assert_eq!(counts["unread"], 1);
+        let messages = list(&mut p, node)?;
+        let messages = messages.as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert!(messages.iter().all(|m| m["read"] == (m["id"] != skipped)));
+    }
+    owner(&mut p, 1, Action::Unread { message_id: first })?;
+    p.pump();
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["unread"], 2);
+    Ok(())
+}
+
+#[tokio::test]
 async fn human_handling_is_independent_and_replays_after_upgrade() -> Result<()> {
     let mut p = cluster().await?;
     enroll(&mut p, 1, &["General"])?;

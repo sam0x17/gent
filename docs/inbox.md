@@ -17,7 +17,8 @@ it connected.
 
 The circle next to a chat’s messages uses its [Gent icon and color](providers.md#set-a-chat-icon-and-color). The chat can update that avatar independently of its hashtag.
 
-**Needs input** keeps open and handled questions together in time order.
+**Needs input** opens at the newest open question. Scroll up past the
+open questions to see **Handled**. Each group runs from oldest to newest.
 Reading a question never answers it. Each new subject starts a thread.
 Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
@@ -126,9 +127,8 @@ filter. Use **Back** and **Forward** in the toolbar to return to a view. Search 
 message text and sender names within the selected view. **Earlier messages**
 loads the next page.
 
-Chats, Inbox filters, tag rooms and threads open at the bottom, with the
-newest message last. Scroll up to read history. New arrivals stay below
-you until you scroll back down. Loading earlier messages keeps your place.
+Chats, Inbox filters, tag rooms and threads open at the bottom. Scroll up
+to read history. Loading earlier messages keeps your place.
 
 Open `#all-messages` for the full Inbox, including messages with no shared
 tags. Older `#general` links in the app open this view. Legacy General
@@ -143,19 +143,26 @@ Search, **Unread** and **Needs input** can take you directly to a reply.
 If the original post was deleted, a surviving reply opens the thread.
 
 A red dot marks an unread message. After mouse, keyboard or touch activity
-in the focused app, visible messages become read after a brief pause.
-Scrolling past a message quickly, leaving the app in the background or
-viewing a collapsed thread leaves unseen messages unread. In **Unread** and
-search results, open the thread to read it. On a paired device, open the
-thread to see full messages.
+in the focused app, Gent waits briefly to see where you stop.
+
+- At the bottom of a chat, tag room or thread, seeing the last message
+  marks the loaded conversation read through that message. Collapsed
+  replies keep their own unread counts.
+- While you’re scrolled up, only visible messages become read. New messages
+  below you wait until you scroll down. **#all-messages** and **Needs input**
+  always use this visible-message rule.
+- In **Unread**, hover over one message to mark it read. Letting the next
+  message slide under the pointer keeps it unread.
+- In search results and on paired devices, open a thread to read it.
+  Returning focus to the app alone leaves messages unread.
 
 Right-click a message and choose **Mark as unread** to keep it unread
 during this visit. On a paired device use **Mark unread**.
 
 Reading a question leaves it in **Needs input**. Click the circular checkmark
 to mark it handled without sending a reply. Click again to flag it for
-follow-up. Both states stay in the list. Only open questions count toward
-the badge. Replying or resolving the question in its original chat also
+follow-up. The question moves between groups and stays in the list. Only
+open questions count toward the badge. Replying or resolving it in its original chat also
 marks it handled.
 A submitted form stays closed and private entry cannot be repeated this
 way. Read and handling changes sync to your other devices as they update.

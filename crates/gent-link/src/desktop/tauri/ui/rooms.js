@@ -123,7 +123,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     rendered.clear();
     tagState = null;
   }
-  function append(rows, page, feed, counts, selected, article, config, ids) {
+  function append(rows, messages, {feed, counts, selected, article, config, ids, grouped}) {
     const tags = JSON.stringify([config.inbox, config.tag_versions]);
     if (tags !== tagState) clear();
     tagState = tags;
@@ -133,7 +133,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     const groups = new Map();
     const timeline = [];
     const expanded = new Set([...feed.querySelectorAll(".deliveries[open]")].map(d => d.dataset.submission));
-    for (const m of api.timeline(page.messages)) {
+    for (const m of messages) {
       const batch = m.user && !m.reply_to && m.submission;
       if (batch && groups.has(batch)) groups.get(batch).push(m);
       else {
@@ -142,8 +142,13 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
         timeline.push(copies);
       }
     }
+    let section;
     for (const copies of timeline) {
       const first = copies[0];
+      if (grouped && section !== first.needs_input) {
+        rows.push(api.questionHeading(first));
+        section = first.needs_input;
+      }
       const parent = ids.get(first.reply_to);
       const signature = JSON.stringify([
         copies.map(({read, ...content}) => content), copies.map(m => counts.get(m.thread)), parent?.name, parent?.text.slice(0, 100),

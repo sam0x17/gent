@@ -74,6 +74,22 @@ body[data-mobile] #inbox:has(.ib-conversations),
   flex: none;
 }
 #inbox .ib-list { gap: 4px }
+#inbox .ib-section {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 14px 16px 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+#inbox .ib-section::after {
+  content: "";
+  flex: 1;
+  border-top: var(--line);
+}
+#inbox .ib-section:first-child,
 #inbox .ib-list > .ib-thread-tile:first-child,
 #inbox .ib-thread > article:first-child {
   margin-top: auto;

@@ -372,7 +372,7 @@ window.gentActivity = (api) => {
     for (const node of document.querySelectorAll(".message-flags [data-flag]"))
       if (node.dataset.message === id && node.dataset.flag === flag) api.paintFlag(node, value, saving);
   }
-  async function mark(m, desired = !m.read, flag = "read") {
+  async function mark(m, desired = !m.read, flag = "read", receipt) {
     if (m.user) return;
     if (flag === "read") {
       if (desired) reader.release(m.id);
@@ -392,7 +392,10 @@ window.gentActivity = (api) => {
     try {
       while (saved !== job.desired) {
         const value = job.desired;
-        if (flag === "handled") await call("handle", {message_id:m.id, handled:value});
+        if (receipt) {
+          await receipt;
+          receipt = null;
+        } else if (flag === "handled") await call("handle", {message_id:m.id, handled:value});
         else await call(value ? "read" : "unread", {message_id:m.id});
         if (reading.get(key) !== job || api.scope() !== inbox) return;
         saved = value;
@@ -420,21 +423,26 @@ window.gentActivity = (api) => {
     }
   }
   let livePage, seenTimer;
-  // Search and Unread are indexes. Keep results in place until the reader
-  // opens a conversation or explicitly marks a result via the context menu.
+  // Neither index should be swept by ordinary room activity. In Unread
+  // a deliberate hover can read just the message under the pointer.
   const inRoom = () => (conversation || (!query.search && !query.unread)) &&
     !root.hidden && !api.editor() && api.focused();
-  function visiblePosts() {
-    if (!inRoom() || !page || page !== livePage || renderedKey !== viewKey() ||
+  function visiblePosts(hover) {
+    const target = !conversation && query.unread && !query.search && hover?.closest("article.post");
+    if ((!inRoom() && !target) || !page || page !== livePage || renderedKey !== viewKey() ||
         settings?.inbox !== api.scope()) return new Set();
-    return api.visibleBodies(feed, "article.post .post-text");
+    const visible = api.visibleBodies(feed, ".post .post-text", hover);
+    if (!target) return visible;
+    return new Set(visible.has(target.dataset.id) ? [target.dataset.id] : []);
   }
-  const reader = api.trackReading(() => {
-    const visible = visiblePosts();
+  const reader = api.trackReading(hover => {
+    const visible = visiblePosts(hover);
+    const caughtUp = (conversation || query.chat || query.tag) && api.atEnd(feed, visible);
     return (conversation ? thread : page)?.messages.filter(m =>
-      visible.has(m.id) && !reading.has("read" + m.id)) || [];
+      (caughtUp || visible.has(m.id)) && !reading.has("read" + m.id)) || [];
   }, rows => {
-    for (const m of rows) mark(m, true).catch(fail);
+    const receipt = api.saveReads(rows);
+    Promise.all(rows.map(m => mark(m, true, "read", receipt))).catch(fail);
   });
   function checkVisible() {
     reader.check();
@@ -847,10 +855,14 @@ window.gentActivity = (api) => {
       selectedMessage = null;
     }
     renderedKey = viewKey();
-    if (!conversation && selected == null && (!cached || pages.has(key())))
-      selected = room() ? "" : (page.messages.find((m) => !m.user) || page.messages[0])?.id;
-    if (current()) selectedMessage = current();
     const shown = conversation ? thread || {messages:[]} : page;
+    const grouped = query.pending && !conversation && !query.search;
+    const messages = api.timeline(shown.messages, grouped);
+    if (!conversation && selected == null && (!cached || pages.has(key()))) {
+      const latest = grouped ? messages.at(-1) : page.messages.find(m => !m.user) || page.messages[0];
+      selected = room() ? "" : latest?.id;
+    }
+    if (current()) selectedMessage = current();
     feed.classList.toggle("thread-feed", !!conversation);
     feed.setAttribute("aria-label", conversation ? "Thread messages" : "Inbox messages");
     const rows = [];
@@ -872,7 +884,9 @@ window.gentActivity = (api) => {
       ids.set(m.id, m);
       if (!conversation) counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
     }
-    rooms.append(rows, shown, feed, counts, selected, m => article(m, ids, counts), settings, ids);
+    rooms.append(rows, messages, {
+      feed, counts, selected, ids, grouped, config:settings, article:m => article(m, ids, counts),
+    });
     if (!shown.messages.length)
       rows.push(conversation ? el("p", removing.size ? "Deleting message…" : "Loading thread…",
         "feed-empty muted") : emptyFeed());
@@ -1048,7 +1062,8 @@ window.gentActivity = (api) => {
     const visibleRows = quickRows.filter(m => !removing.has(m.id));
     if (!visibleRows.length && !quickError)
       dock.append(el("p", overview ? "No messages here." : "Checking Inbox…", "muted"));
-    for (const m of api.timeline(visibleRows).slice(-4)) {
+    const recent = api.timeline(visibleRows, quickFilter === "pending").slice(-4);
+    for (const m of recent) {
       const review = async () => {
         center().navigate("inbox");
         target(m);
@@ -1060,10 +1075,10 @@ window.gentActivity = (api) => {
       who.append(avatar(m.chat, m.user), m.user ? window.gentOwner.label() : el("strong", m.name), api.when(m));
       const row = dockMessage(m, review, who);
       if (m.needs_input) row.append(el("small", "Needs input", "attention"));
-      // Only the first question can offer an inline answer. Render the
+      // Only the last visible question can offer an inline answer. Render the
       // whole prompt. Recheck focus, clipping and current state on every tap.
       if (
-        m === visibleRows[0] &&
+        m === recent.at(-1) &&
         standalone(m) &&
         m.fields[0].kind === "yes_no" &&
         m.text.length < 360 &&

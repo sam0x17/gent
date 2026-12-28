@@ -194,6 +194,11 @@ pub enum Action {
     Read {
         message_id: String,
     },
+    /// Save one bounded set of receipts from the same Inbox view.
+    ReadMessages {
+        inbox: String,
+        message_ids: Vec<String>,
+    },
     Handle {
         message_id: String,
         handled: bool,

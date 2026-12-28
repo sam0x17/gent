@@ -1621,12 +1621,19 @@ async function alerts() {
       if (a.kind === "overview") return { inbox:"test", pending:pending.filter(m => m.needs_input).length };
       if (a.kind === "list" || a.kind === "activity") {
         const messages = pending.filter(m => (!a.thread || a.thread === m.thread) &&
+            (!a.unread || (!m.user && !m.read)) &&
             (!a.roots || m.thread === m.id) && (!a.after || m.seq < a.after))
           .map(m => m.question || m.secret_entry ? {...m,handled:!m.needs_input} : m)
           .filter(m => a.handled == null || m.handled === a.handled);
         return {messages:messages.slice(0,limit), next:messages.length > limit ? messages[limit-1].seq : null};
       }
       const item = pending.find((m) => m.id === a.message_id);
+      if (a.kind === "read_messages") {
+        assert.equal(a.inbox, "test");
+        assert(a.message_ids.length > 1 && a.message_ids.length <= 64);
+        for (const m of pending) if (a.message_ids.includes(m.id)) m.read = true;
+        revision++;
+      }
       if (a.kind === "handle") {
         item.needs_input = !a.handled;
         revision++;
@@ -1808,6 +1815,40 @@ async function alerts() {
       });
       await page.waitForTimeout(500);
       assert.equal(background.read, false);
+      // In Unread the row under the mouse can disappear after the receipt.
+      // Don't clear the adjacent row that moves into its place.
+      const other = Object.assign(update("Keep this unread"), {notify:false});
+      const hover = Object.assign(post("Read me without answering"), {notify:false});
+      await page.evaluate(() => window.gentInbox.desktop.channel({unread:true}));
+      const unreadRow = m => feed.locator('[data-id="' + m.id + '"]');
+      await unreadRow(other).locator(".post-text").hover();
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(600);
+      assert.equal(other.read, false, "quick pass marked a message read");
+      assert.equal(hover.read, false, "opening Unread cleared visible messages");
+      await unreadRow(hover).locator(".post-text").hover();
+      await page.waitForTimeout(700);
+      assert.equal(hover.read, true, "dwelling on an Unread message should read it");
+      assert.equal(hover.needs_input, true);
+      await unreadRow(hover).waitFor({state:"detached"});
+      await page.waitForTimeout(600);
+      assert.equal(other.read, false, "stationary mouse cleared another row");
+      // A refresh overlay can cover the center of the body while its
+      // left edge is plainly visible and directly under the cursor.
+      const body = unreadRow(other).locator(".post-text");
+      await body.evaluate(el => {
+        const rect = el.getBoundingClientRect();
+        const cover = document.createElement("div");
+        cover.id = "reading-test-cover";
+        Object.assign(cover.style, {position:"fixed", zIndex:999, background:"black",
+          left:rect.left + rect.width / 2 - 20 + "px", top:rect.top + "px",
+          height:rect.height + "px", width:"40px"});
+        document.body.append(cover);
+      });
+      await body.hover({position:{x:8,y:8}});
+      await unreadRow(other).waitFor({state:"detached"});
+      assert.equal(other.read, true);
+      await page.locator("#reading-test-cover").evaluate(el => el.remove());
       await page.evaluate(() => window.gentInbox.desktop.channel({pending:true}));
       const question = feed.locator('[data-id="' + ask.id + '"]');
       await question.locator(".post-text").scrollIntoViewIfNeeded();

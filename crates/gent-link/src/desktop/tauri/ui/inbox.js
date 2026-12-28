@@ -732,7 +732,7 @@ window.gentInbox = (() => {
 
   // Only rendered message bodies count. Reading a preview, a clipped row
   // behind a dialog or a collapsed thread must not clear its badge.
-  function visibleBodies(box, selector) {
+  function visibleBodies(box, selector, hover) {
     const ids = new Set();
     if (!box?.isConnected || !box.clientHeight || !focused() ||
         document.querySelector('dialog[open], [role="menu"]:not([hidden])')) return ids;
@@ -740,17 +740,26 @@ window.gentInbox = (() => {
     for (const body of box.querySelectorAll(selector)) {
       const rect = body.getBoundingClientRect();
       const top = Math.max(frame.top, rect.top, 0), bottom = Math.min(frame.bottom, rect.bottom, innerHeight);
-      if (bottom <= top || bottom - top < Math.min(rect.height * 0.8, 64)) continue;
-      if (body.contains(document.elementFromPoint((rect.left + rect.right) / 2, (top + bottom) / 2)))
-        ids.add(body.closest("article").dataset.id);
+      if (bottom <= top) continue;
+      // A direct hit also works at the edge of a long post, or when a
+      // floating control covers the midpoint but the text is still visible.
+      if (body.contains(hover) || (bottom - top >= Math.min(rect.height * 0.8, 64) &&
+          body.contains(document.elementFromPoint((rect.left + rect.right) / 2, (top + bottom) / 2))))
+        ids.add(body.closest("[data-id]").dataset.id);
     }
     return ids;
+  }
+  // Only a conversation with its latest post actually in view can advance
+  // past older posts. Mixed feeds use individual visible rows instead.
+  function atEnd(box, visible) {
+    return visible.has(box.lastElementChild?.dataset.id) &&
+      box.scrollHeight - box.scrollTop - box.clientHeight <= 2;
   }
 
   // A recent real gesture and a short dwell, with another visibility check
   // before writing. Continuous mouse movement must not postpone the receipt.
   function trackReading(candidates, commit) {
-    let activeUntil = 0, timer;
+    let activeUntil = 0, timer, pointer;
     const held = new Set();
     const active = () => performance.now() < activeUntil && focused() && !root.hidden && view === "list";
     function cancel() {
@@ -759,21 +768,29 @@ window.gentInbox = (() => {
     }
     function reset() {
       cancel();
+      pointer = null;
       held.clear();
+    }
+    function unread() {
+      // Recheck the hit on both samples. Scrolling, refreshing or removing
+      // a read message can put a different post under a stationary mouse.
+      const hit = pointer && document.elementFromPoint(pointer.x, pointer.y);
+      const hover = hit && hit.closest("article")?.dataset.id === pointer.id ? hit : null;
+      return candidates(hover).filter(m => !m.user && !m.read && !held.has(m.id));
     }
     function check() {
       if (!active() || timer) return;
       timer = setTimeout(() => {
         timer = undefined;
         if (!active()) return;
-        const visible = candidates().filter(m => !m.user && !m.read && !held.has(m.id));
+        const visible = unread();
         if (!visible.length) return;
         const sample = new Set(visible.map(m => m.id));
         timer = setTimeout(() => {
           timer = undefined;
           if (!active()) return;
-          const current = candidates().filter(m => !m.user && !m.read && !held.has(m.id));
-          const seen = current.filter(m => sample.has(m.id));
+          const current = unread();
+          const seen = current.filter(m => sample.has(m.id)).slice(0, 64);
           if (seen.length) commit(seen);
           // Scrolling or a live arrival can reveal another unread row while
           // the previous sample is waiting. Give that row its own dwell.
@@ -783,15 +800,29 @@ window.gentInbox = (() => {
     }
     function gesture(event) {
       if (!event.isTrusted || !focused() || root.hidden || view !== "list") return;
+      if (event.type === "pointermove" || event.type === "mousemove") {
+        const id = event.target.closest?.("article")?.dataset.id;
+        pointer = id ? {id, x:event.clientX, y:event.clientY} : null;
+      } else pointer = null;
       activeUntil = performance.now() + 12000;
       check();
     }
-    for (const kind of ["pointermove", "pointerdown", "keydown", "wheel", "touchstart"])
+    for (const kind of ["pointermove", "mousemove", "pointerdown", "keydown", "wheel", "touchstart"])
       window.addEventListener(kind, gesture, {capture:true, passive:true});
-    const idle = () => { activeUntil = 0; cancel(); };
+    // Opening Inbox or a Chat starts with the feed hidden on pointerdown.
+    // Count the completed navigation once its click reaches the window.
+    window.addEventListener("click", gesture);
+    window.addEventListener("mouseout", event => { if (!event.relatedTarget) pointer = null; });
+    const idle = () => { activeUntil = 0; pointer = null; cancel(); };
     window.addEventListener("blur", idle);
     document.addEventListener("visibilitychange", idle);
     return { check, reset, idle, hold: id => held.add(id), release: id => held.delete(id) };
+  }
+  // One owner transaction per sample. A screenful of individual requests
+  // can otherwise fill the Desktop supervisor's concurrent request slots.
+  function saveReads(rows) {
+    return rows.length === 1 ? call("read", {message_id:rows[0].id}) :
+      call("read_messages", {inbox:scope, message_ids:rows.map(m => m.id)});
   }
   function message(m, messages) {
     const card = el("article");
@@ -846,8 +877,13 @@ window.gentInbox = (() => {
   }
   // API pages run backwards for pagination. Merge the displayed timestamps
   // without changing that cursor order, including on a partial cache hit.
-  function timeline(messages) {
-    return messages.slice().sort((a, b) => a.at - b.at || a.seq - b.seq);
+  function timeline(messages, groupQuestions = false) {
+    return messages.slice().sort((a, b) =>
+      (groupQuestions && Number(a.needs_input) - Number(b.needs_input)) ||
+      a.at - b.at || a.seq - b.seq);
+  }
+  function questionHeading(m) {
+    return el("h2", m.needs_input ? "Needs input" : "Handled", "ib-section");
   }
   // Anchor to a visible message, not to total height. Earlier pages, a new
   // arrival and a removal can all land in the same refresh.
@@ -910,22 +946,20 @@ window.gentInbox = (() => {
   const pairedReader = mobile && trackReading(() => {
     if (!thread || pairedPage?.thread !== thread || refreshing) return [];
     const visible = visibleBodies(pairedPage.detail, ".ib-message");
-    return pairedPage.messages.filter(m => visible.has(m.id) && !m.savingRead);
+    const caughtUp = atEnd(pairedPage.detail, visible);
+    return pairedPage.messages.filter(m => (caughtUp || visible.has(m.id)) && !m.savingRead);
   }, async rows => {
     const page = pairedPage;
+    for (const m of rows) m.savingRead = true;
     try {
-      await Promise.all(rows.map(async m => {
-        m.savingRead = true;
-        try {
-          await call("read", {message_id:m.id});
-          m.read = true;
-        } finally { delete m.savingRead; }
-      }));
+      await saveReads(rows);
+      for (const m of rows) m.read = true;
       if (page === pairedPage && page.detail.isConnected) {
         clearAlerts(new Set(rows.map(m => m.id)));
         await refreshActivity();
       }
     } catch (error) { if (page === pairedPage) fail(error); }
+    finally { for (const m of rows) delete m.savingRead; }
   });
   async function open(m, pinpoint = false) {
     activeMessage = { seq: m.seq };
@@ -995,8 +1029,13 @@ window.gentInbox = (() => {
     if (version !== generation) return;
     // Root pages already contain one item per thread. In Needs input
     // each individual question gets a row, even within the same thread.
-    for (const m of timeline(page.messages)) {
+    let section;
+    for (const m of timeline(page.messages, pending)) {
       const needs = m.needs_input, unread = !m.read || m.unread_replies;
+      if (pending && section !== needs) {
+        list.append(questionHeading(m));
+        section = needs;
+      }
       const row = button("", () => open(m));
       row.setAttribute("aria-current", String(pending ? active === m.id : thread === m.thread));
       row.setAttribute("aria-label", m.name + " · " + excerpt(m, 180) + (needs ? " · Needs input" : pending ? " · Handled" : ""));
@@ -1497,7 +1536,7 @@ window.gentInbox = (() => {
         button,
         selectable,
         when,
-        timeline,
+        timeline, questionHeading,
         readingPosition,
         placeReader,
         status,
@@ -1518,7 +1557,7 @@ window.gentInbox = (() => {
         tagsFor,
         tags,
         focused,
-        paintFlag, messageFlags, trackReading, visibleBodies,
+        paintFlag, messageFlags, trackReading, visibleBodies, atEnd, saveReads,
         reload: () => {
           view = "list";
           return load();
