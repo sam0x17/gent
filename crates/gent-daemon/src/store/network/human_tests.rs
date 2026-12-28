@@ -1451,6 +1451,25 @@ async fn direct_chat_replies_follow_the_chat_tag_without_enrolling() -> Result<(
         assert_eq!(rows[0]["text"], "Yes");
         assert_eq!(owner(&mut p, i, Action::Overview)?["chats"][&chat], 1);
     }
+    // A direct reply is still the agent's own message, even without enrollment.
+    let reply_id = response["message_id"].as_str().unwrap();
+    owner(
+        &mut p,
+        0,
+        Action::React {
+            inbox: scope.clone(),
+            message_id: reply_id.into(),
+            reaction: Some(gent_protocol::inbox::Reaction::ThumbsUp),
+        },
+    )?;
+    p.pump();
+    let identity = p.agent(1, AgentOp::Identity)?;
+    assert_eq!(identity["user_inbox"]["enrolled"], false);
+    assert_eq!(
+        identity["user_inbox"]["message_feedback"]["items"],
+        json!([{"message_id":reply_id,"reaction":"👍"}])
+    );
+    assert_eq!(p.agent(1, AgentOp::Inbox)?, json!([]));
     let next = owner(
         &mut p,
         0,
@@ -1796,6 +1815,204 @@ async fn human_read_batch_is_scoped_atomic_and_does_not_handle_questions() -> Re
     owner(&mut p, 1, Action::Unread { message_id: first })?;
     p.pump();
     assert_eq!(owner(&mut p, 0, Action::Overview)?["unread"], 2);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_feedback_is_passive_private_and_independent_of_answers() -> Result<()> {
+    use gent_protocol::inbox::Reaction::*;
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let msg = p.agent(1, post(true))?;
+    let mid = msg["message_id"].as_str().unwrap().to_owned();
+    p.pump();
+    let scope = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let react = |reaction| Action::React {
+        inbox: scope.clone(),
+        message_id: mid.clone(),
+        reaction,
+    };
+    let before = p.agent(1, AgentOp::UserContext)?;
+    assert!(before.get("message_feedback").is_none());
+    let sequences = [
+        list(&mut p, 0)?[0]["seq"].clone(),
+        list(&mut p, 1)?[0]["seq"].clone(),
+    ];
+    owner(
+        &mut p,
+        0,
+        Action::Read {
+            message_id: mid.clone(),
+        },
+    )?;
+    p.pump();
+    let read = p.agent(1, AgentOp::UserContext)?;
+    assert_eq!(
+        read["message_feedback"]["items"],
+        json!([{"message_id":mid,"read":"👀"}])
+    );
+    for (value, emoji) in [(ThumbsUp, "👍"), (Hundred, "💯"), (Check, "✅")] {
+        owner(&mut p, 0, react(Some(value)))?;
+        let revision = owner(&mut p, 0, Action::Revision)?;
+        owner(&mut p, 0, react(Some(value)))?;
+        assert_eq!(owner(&mut p, 0, Action::Revision)?, revision);
+        p.pump();
+        let context = p.agent(1, AgentOp::UserContext)?;
+        assert_eq!(context["message_feedback"]["reply_expected"], false);
+        assert_eq!(
+            context["message_feedback"]["items"],
+            json!([{"message_id":mid,"read":"👀","reaction":emoji}])
+        );
+        assert_eq!(context["pending"], before["pending"]);
+        assert_eq!(
+            p.agent(1, AgentOp::Identity)?["user_inbox"]["message_feedback"],
+            context["message_feedback"]
+        );
+        assert!(
+            p.agent(0, AgentOp::UserContext)?
+                .get("message_feedback")
+                .is_none()
+        );
+        for (i, initial) in sequences.iter().enumerate() {
+            assert_eq!(p.agent(i, AgentOp::WakePending)?["pending"], json!([]));
+            assert_eq!(p.agent(i, AgentOp::Inbox)?, json!([]));
+            let all = list(&mut p, i)?;
+            assert_eq!(all.as_array().unwrap().len(), 1);
+            assert_eq!(&all[0]["seq"], initial);
+            assert_eq!(all[0]["reaction"], emoji);
+            assert_eq!(all[0]["handled"], false);
+            assert_eq!(all[0]["needs_input"], true);
+            assert!(all[0]["resolution"].is_null());
+            assert_eq!(owner(&mut p, i, Action::Overview)?["pending"], 1);
+        }
+    }
+    owner(
+        &mut p,
+        1,
+        Action::Handle {
+            message_id: mid.clone(),
+            handled: true,
+        },
+    )?;
+    owner(
+        &mut p,
+        1,
+        Action::Unread {
+            message_id: mid.clone(),
+        },
+    )?;
+    p.pump();
+    let unread = p.agent(1, AgentOp::UserContext)?;
+    assert_eq!(
+        unread["message_feedback"]["items"],
+        json!([{"message_id":mid,"reaction":"✅"}])
+    );
+    assert!(unread.get("pending").is_none());
+    owner(&mut p, 0, react(None))?;
+    p.pump();
+    assert!(
+        p.agent(1, AgentOp::UserContext)?
+            .get("message_feedback")
+            .is_none()
+    );
+    let done = list(&mut p, 1)?;
+    assert_eq!(done[0]["handled"], true);
+    assert_eq!(done[0]["read"], false);
+    assert!(done[0].get("reaction").is_none());
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_reactions_replay_after_upgrade_and_reject_invalid_targets() -> Result<()> {
+    use gent_protocol::inbox::Reaction::ThumbsUp;
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let msg = p.agent(1, post(false))?;
+    let mid = msg["message_id"].as_str().unwrap().to_owned();
+    p.pump();
+    let before = owner(&mut p, 0, Action::Revision)?;
+    let scope = before["inbox"].as_str().unwrap().to_owned();
+    let react = |inbox: &str, id: &str| Action::React {
+        inbox: inbox.into(),
+        message_id: id.into(),
+        reaction: Some(ThumbsUp),
+    };
+    for invalid in ["👀", "ok", "✅ proceed"] {
+        assert!(
+            serde_json::from_value::<Action>(
+                json!({"kind":"react","inbox":scope,"message_id":mid,"reaction":invalid})
+            )
+            .is_err()
+        );
+    }
+    assert!(owner(&mut p, 0, react("different", &mid)).is_err());
+    assert!(owner(&mut p, 0, react(&scope, &Uuid::new_v4().to_string())).is_err());
+    for store in &p.stores {
+        store.db.execute("UPDATE wire_peers SET version=29", [])?;
+    }
+    owner(&mut p, 0, react(&scope, &mid))?;
+    p.pump();
+    let after = owner(&mut p, 0, Action::Revision)?;
+    assert_eq!(before["revision"], after["revision"]);
+    assert_eq!(before["handling_revision"], after["handling_revision"]);
+    assert_ne!(before["reaction_revision"], after["reaction_revision"]);
+    assert!(list(&mut p, 1)?[0].get("reaction").is_none());
+    renew(&mut p)?;
+    assert_eq!(list(&mut p, 1)?[0]["reaction"], "👍");
+    // A removal made on the upgraded peer survives restart before delivery.
+    owner(
+        &mut p,
+        1,
+        Action::React {
+            inbox: scope.clone(),
+            message_id: mid.clone(),
+            reaction: None,
+        },
+    )?;
+    p.reopen(1);
+    p.pump();
+    assert!(list(&mut p, 0)?[0].get("reaction").is_none());
+    owner(&mut p, 0, react(&scope, &mid))?;
+    let reply = owner(
+        &mut p,
+        0,
+        Action::Reply {
+            request_id: Uuid::now_v7().to_string(),
+            message_id: mid.clone(),
+            text: "Thanks".into(),
+            answers: BTreeMap::new(),
+            files: BTreeMap::new(),
+            attachments: vec![],
+        },
+    )?;
+    assert!(
+        owner(
+            &mut p,
+            0,
+            react(&scope, reply["message_id"].as_str().unwrap())
+        )
+        .is_err()
+    );
+    owner(
+        &mut p,
+        0,
+        Action::DeleteMessages {
+            inbox: scope.clone(),
+            message_ids: vec![mid.clone()],
+        },
+    )?;
+    assert!(owner(&mut p, 0, react(&scope, &mid)).is_err());
+    p.pump();
+    assert!(
+        p.agent(1, AgentOp::UserContext)?
+            .get("message_feedback")
+            .is_none()
+    );
     Ok(())
 }
 

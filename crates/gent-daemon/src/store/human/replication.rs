@@ -7,9 +7,9 @@ use crate::messages::{
     Event,
     wire::{
         ENTRY_PROMPT_CAPABILITY, INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY,
-        INBOX_HANDLING_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY, INBOX_TAGS_CAPABILITY,
-        INBOX_UNREAD_CAPABILITY, OWNER_PROFILE_CAPABILITY, SECRET_ENTRY_CAPABILITY,
-        SECRET_RECEIPT_CAPABILITY,
+        INBOX_HANDLING_CAPABILITY, INBOX_REACTION_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY,
+        INBOX_TAGS_CAPABILITY, INBOX_UNREAD_CAPABILITY, OWNER_PROFILE_CAPABILITY,
+        SECRET_ENTRY_CAPABILITY, SECRET_RECEIPT_CAPABILITY,
     },
 };
 
@@ -68,7 +68,10 @@ impl StoreSession<'_> {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
         if version >= INBOX_HANDLING_CAPABILITY {
-            self.sync_handling(peer, &link)?;
+            self.sync_marks(markers::HANDLING, peer, &link)?;
+        }
+        if version >= INBOX_REACTION_CAPABILITY {
+            self.sync_marks(markers::REACTIONS, peer, &link)?;
         }
         if version >= OWNER_PROFILE_CAPABILITY {
             self.sync_owner_profile(peer, &link)?;
@@ -217,6 +220,9 @@ impl StoreSession<'_> {
     pub(in crate::store) fn receive_human(&self, peer: &str, value: Value) -> Result<()> {
         if !self.inbox_link_allowed(peer) {
             return Ok(());
+        }
+        if value.get("reactions").is_some() {
+            return self.receive_reactions(value);
         }
         if value.get("handling").is_some() {
             return self.receive_handling(value);

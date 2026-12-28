@@ -369,7 +369,7 @@ window.gentActivity = (api) => {
     return api.messageFlags(m, value => mark(m, value, "handled").catch(fail), reading);
   }
   function paintFlags(id, flag, value, saving) {
-    for (const node of document.querySelectorAll(".message-flags [data-flag]"))
+    for (const node of document.querySelectorAll(".message-flags [data-flag], .reactions[data-flag]"))
       if (node.dataset.message === id && node.dataset.flag === flag) api.paintFlag(node, value, saving);
   }
   async function mark(m, desired = !m.read, flag = "read", receipt) {
@@ -388,7 +388,7 @@ window.gentActivity = (api) => {
     }
     const job = { desired };
     reading.set(key, job);
-    let saved = !!m[flag];
+    let saved = flag === "reaction" ? m.reaction ?? null : !!m[flag];
     try {
       while (saved !== job.desired) {
         const value = job.desired;
@@ -396,6 +396,7 @@ window.gentActivity = (api) => {
           await receipt;
           receipt = null;
         } else if (flag === "handled") await call("handle", {message_id:m.id, handled:value});
+        else if (flag === "reaction") await call("react", {inbox, message_id:m.id, reaction:value});
         else await call(value ? "read" : "unread", {message_id:m.id});
         if (reading.get(key) !== job || api.scope() !== inbox) return;
         saved = value;
@@ -408,7 +409,7 @@ window.gentActivity = (api) => {
             if (flag === "handled") copy.needs_input = !value;
           }
         }
-        if (saved) api.clearAlerts(new Set([m.id]));
+        if (saved && flag !== "reaction") api.clearAlerts(new Set([m.id]));
         // Reject any page or dock read begun before this write.
         mutationVersion++;
         generation++;
@@ -606,6 +607,8 @@ window.gentActivity = (api) => {
     if (m.unread_replies > 0) discussion.append(badge(m.unread_replies));
     discussion.prepend(icon("messages-square", 14));
     discussion.classList.add("thread-link");
+    if (!m.user) foot.append(api.reactions(m,
+      value => mark(m, value, "reaction").catch(fail), reading.get("reaction" + m.id)));
     foot.append(discussion);
     boardLink(foot, m);
     const edit = button("Tags", async () => {
@@ -808,6 +811,7 @@ window.gentActivity = (api) => {
       !jump &&
       (selected != null || !next.messages.length) &&
       settings?.revision === config.revision && settings.handling_revision === config.handling_revision &&
+      settings.reaction_revision === config.reaction_revision &&
       settings.incomplete === config.incomplete &&
       JSON.stringify([next, opened]) === JSON.stringify([sourcePage, sourceThread]);
     secrets.reconcile(next.messages);
@@ -1005,7 +1009,7 @@ window.gentActivity = (api) => {
     return page?.messages.some(due) || thread?.messages.some(due);
   }
   async function sync(info) {
-    const revision = JSON.stringify([info.revision, info.handling_revision]);
+    const revision = JSON.stringify([info.revision, info.handling_revision, info.reaction_revision]);
     if (overview && overview.inbox === info.inbox && lastRevision === revision) return;
     if (overview && overview.inbox !== info.inbox) {
       clearCache();

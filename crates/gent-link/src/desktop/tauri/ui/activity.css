@@ -43,7 +43,7 @@
 #inbox .post-tools button {display:flex;align-items:center;width:auto;gap:5px;color:var(--muted);font-weight:500;font-size:12px}
 #inbox .post-tools button:hover,#inbox .quote:hover {color:var(--accent)}
 @media(hover:hover) {
-  .post:not(:hover,:focus-within,[data-active=true]) .post-tools button:not(.board-link,.has-replies) {opacity:0}
+  .post:not(:hover,:focus-within,[data-active=true]) .post-tools button:not(.board-link,.has-replies,[aria-pressed=true]) {opacity:0}
 }
 .inline-choices {margin-top:10px}
 .inline-choices strong {font-size:14px;font-weight:600;margin-right:6px}

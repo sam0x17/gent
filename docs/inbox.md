@@ -159,6 +159,19 @@ in the focused app, Gent waits briefly to see where you stop.
 Right-click a message and choose **Mark as unread** to keep it unread
 during this visit. On a paired device use **Mark unread**.
 
+### Read receipts and reactions
+
+An incoming message shows 👀 when marked read. Marking it unread removes
+the eyes and keeps any reaction. Hover over the message or focus its
+controls to react with 👍, 💯 or ✅. Right-click and choose **Acknowledge 👍**
+for the quick action. On a paired device, tap a reaction in the thread.
+Choose another emoji to switch or select the active one again to remove it.
+Each message has one optional reaction shared across your devices.
+
+The originating chat can see these receipts the next time it checks its
+context. Gent sends no chat message, notification or wake. Even ✅ leaves
+questions, approvals and private requests unchanged.
+
 Reading a question leaves it in **Needs input**. Click the circular checkmark
 to mark it handled without sending a reply. Click again to flag it for
 follow-up. The question moves between groups and stays in the list. Only
@@ -329,6 +342,9 @@ the message. File downloads have their own verification through
 - Check `gent_user_context` for the current prompt, tag descriptions,
   catch-all setting and outstanding question IDs. Continue independent work
   after posting. Only request human input when it changes a decision.
+- Treat `message_feedback` as passive status. It lists up to 16 recent
+  receipts for this chat by message ID. Never reply, call `gent_ack`,
+  resolve a question or infer an instruction or approval from an emoji.
 - Reuse a suitable tag from `available_tags`. If `enrolled` is true and a
   new shared tag is needed, call `gent_user_tag_create` with
   `{"name":"build-alerts","description":"Failed builds","color":"orange"}`.

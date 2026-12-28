@@ -1553,6 +1553,7 @@ impl StoreSession<'_> {
                     if context["enrolled"] == true
                         || context["catch_all"] == true
                         || context.get("pending").is_some()
+                        || context.get("message_feedback").is_some()
                     {
                         value["user_inbox"] = context;
                     }

@@ -151,7 +151,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
       }
       const parent = ids.get(first.reply_to);
       const signature = JSON.stringify([
-        copies.map(({read, ...content}) => content), copies.map(m => counts.get(m.thread)), parent?.name, parent?.text.slice(0, 100),
+        copies.map(({read, reaction, ...content}) => content), copies.map(m => counts.get(m.thread)), parent?.name, parent?.text.slice(0, 100),
       ]);
       let entry = rendered.get(first.id);
       // Private controls are retired when settings detach the feed.
@@ -162,8 +162,10 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
       } else if (copies.length === 1) {
         // A receipt must not replace a focused private field or selection.
         entry.first.read = first.read;
-        const dot = entry.row.querySelector('.message-flags [data-flag="read"]');
-        if (dot && dot.getAttribute("aria-busy") !== "true") api.paintFlag(dot, first.read, false);
+        entry.first.reaction = first.reaction;
+        for (const node of entry.row.querySelectorAll('.message-flags [data-flag="read"], .reactions')) {
+          if (node.getAttribute("aria-busy") !== "true") api.paintFlag(node, first[node.dataset.flag], false);
+        }
         entry.row.dataset.active = String(first.id === selected);
       } else {
         for (const item of entry.row.querySelectorAll(".delivery"))

@@ -153,6 +153,17 @@ pub fn valid_username(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
 }
 
+/// Explicit feedback only. The eyes receipt is derived from the current read state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reaction {
+    #[serde(rename = "👍")]
+    ThumbsUp,
+    #[serde(rename = "💯")]
+    Hundred,
+    #[serde(rename = "✅")]
+    Check,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -198,6 +209,11 @@ pub enum Action {
     ReadMessages {
         inbox: String,
         message_ids: Vec<String>,
+    },
+    React {
+        inbox: String,
+        message_id: String,
+        reaction: Option<Reaction>,
     },
     Handle {
         message_id: String,

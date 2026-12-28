@@ -237,6 +237,18 @@ def check_browser(base, home, sender, qa):
             ["node", script, str(port), key, json.dumps(icons), json.dumps(volumes)],
             cwd=script.parent.parent, check=True, timeout=90,
         )
+        history = json.loads(subprocess.check_output(
+            [*base, "--json", "inbox", "list"], timeout=10,
+        ))["messages"]
+        for client in (sender, qa):
+            identity = client.call("gent_identity")[0]
+            own = {m["id"] for m in history if m["chat"] == identity["agent"]["id"] and not m["user"]}
+            feedback = client.call("gent_user_context")[0].get("message_feedback", {})
+            if client is sender:
+                assert feedback["reply_expected"] is False
+                assert any(item.get("reaction") == "👍" for item in feedback["items"])
+            assert all(item["message_id"] in own for item in feedback.get("items", []))
+            assert feedback == identity.get("user_inbox", {}).get("message_feedback", {})
         items = sender.call("gent_inbox")[0]
         assert sum(m["text"].endswith("\nNo") for m in items) == 1
         assert any(len(m.get("attachments", [])) == 2 for m in items)

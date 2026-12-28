@@ -47,7 +47,9 @@ pub const INBOX_HANDLING_CAPABILITY: u8 = 27;
 pub const CHAT_MOVE_CAPABILITY: u8 = 28;
 // V29 carries collector-signed Gent Secrets message receipts.
 pub const SECRET_RECEIPT_CAPABILITY: u8 = 29;
-pub const CURRENT_CAPABILITY: u8 = SECRET_RECEIPT_CAPABILITY;
+/// Independent per-message reactions, including removals.
+pub const INBOX_REACTION_CAPABILITY: u8 = 30;
+pub const CURRENT_CAPABILITY: u8 = INBOX_REACTION_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -77,6 +79,7 @@ pub const NEGOTIATED: &[u8] = &[
     INBOX_HANDLING_CAPABILITY,
     CHAT_MOVE_CAPABILITY,
     SECRET_RECEIPT_CAPABILITY,
+    INBOX_REACTION_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

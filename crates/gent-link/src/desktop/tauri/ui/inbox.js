@@ -692,7 +692,14 @@ window.gentInbox = (() => {
   function paintFlag(node, value, saving) {
     node.setAttribute("aria-busy", String(saving));
     if (node.dataset.flag === "read") {
-      node.hidden = value;
+      node.hidden = node.classList.contains("seen") ? !value : value;
+    } else if (node.dataset.flag === "reaction") {
+      for (const option of node.children) {
+        const selected = option.dataset.emoji === value;
+        option.setAttribute("aria-pressed", String(selected));
+        option.title = (selected ? "Remove reaction" : option.getAttribute("aria-label")) +
+          " · No reply requested" + (node.dataset.question === "true" ? " · Leaves Handled unchanged" : "");
+      }
     } else {
       node.setAttribute("aria-checked", String(value));
       node.title = value ? "Mark for follow-up" : "Mark handled without replying";
@@ -712,6 +719,11 @@ window.gentInbox = (() => {
     dot.setAttribute("aria-label", "Unread");
     dot.title = "Unread";
     add(dot, "read");
+    const seen = el("span", "👀", "seen");
+    seen.setAttribute("role", "img");
+    seen.setAttribute("aria-label", "Read");
+    seen.title = "Read · The chat can see this receipt";
+    add(seen, "read");
     if (m.handled != null) {
       const control = el("button", null, "completion");
       control.type = "button";
@@ -728,6 +740,25 @@ window.gentInbox = (() => {
       add(control, "handled");
     }
     return controls;
+  }
+
+  function reactions(m, change, job) {
+    const strip = el("span", null, "reactions");
+    strip.setAttribute("role", "group");
+    strip.setAttribute("aria-label", "React without replying");
+    strip.dataset.message = m.id;
+    strip.dataset.flag = "reaction";
+    strip.dataset.question = String(m.handled != null);
+    for (const [emoji, label] of [["👍", "thumbs up"], ["💯", "100"], ["✅", "check mark"]]) {
+      const option = el("button", emoji);
+      option.type = "button";
+      option.dataset.emoji = emoji;
+      option.setAttribute("aria-label", "React with " + label);
+      option.onclick = () => change(option.getAttribute("aria-pressed") === "true" ? null : emoji, strip);
+      strip.append(option);
+    }
+    paintFlag(strip, job ? job.desired : m.reaction, !!job);
+    return strip;
   }
 
   // Only rendered message bodies count. Reading a preview, a clipped row
@@ -824,6 +855,39 @@ window.gentInbox = (() => {
     return rows.length === 1 ? call("read", {message_id:rows[0].id}) :
       call("read_messages", {inbox:scope, message_ids:rows.map(m => m.id)});
   }
+  // A paired thread can redraw mid-request (for example on a read
+  // receipt). Keep the newest tap visible and serialize writes by ID.
+  const pairedReactions = new Map();
+  async function pairedReact(m, value, strip) {
+    paintFlag(strip, value, true);
+    const active = pairedReactions.get(m.id);
+    if (active) {
+      active.desired = value;
+      return;
+    }
+    const job = { desired:value };
+    pairedReactions.set(m.id, job);
+    const inbox = scope;
+    let saved = m.reaction ?? null;
+    try {
+      while (saved !== job.desired && pairedReactions.get(m.id) === job) {
+        const reaction = job.desired;
+        await call("react", { inbox, message_id:m.id, reaction });
+        saved = reaction;
+      }
+    } catch (error) {
+      if (pairedReactions.get(m.id) === job) fail(error);
+    } finally {
+      if (pairedReactions.get(m.id) === job) {
+        pairedReactions.delete(m.id);
+        const visible = pairedPage?.messages.find(row => row.id === m.id);
+        if (visible) visible.reaction = saved;
+        for (const node of root.querySelectorAll(".reactions"))
+          if (node.dataset.message === m.id) paintFlag(node, saved, false);
+        void refreshActivity();
+      }
+    }
+  }
   function message(m, messages) {
     const card = el("article");
     card.dataset.id = m.id;
@@ -864,6 +928,8 @@ window.gentInbox = (() => {
     if (m.attachments.length)
       card.append(muted("Delivery confirms the message only. File download is unconfirmed."));
     if (status(m)) card.append(el("p", status(m), "ib-state"));
+    if (!m.user) card.append(reactions(m,
+      (value, strip) => pairedReact(m, value, strip), pairedReactions.get(m.id)));
     if (m.secret_entry) {
       if (m.secret_entry.submitted) card.append(muted("••••••••"));
       else if (m.needs_input) card.append(muted("Use private entry in Gent Desktop or your trusted terminal."));
@@ -978,7 +1044,7 @@ window.gentInbox = (() => {
     }
   }
   function back() {
-    if (mobile) { pairedReader.reset(); pairedPage = null; }
+    if (mobile) { pairedReader.reset(); pairedPage = null; pairedReactions.clear(); }
     active = activeMessage = null;
     thread = null;
     return load();
@@ -1096,7 +1162,7 @@ window.gentInbox = (() => {
     drafts.clear();
     listPosition = null;
     desktop?.clearCache();
-    if (mobile) { pairedReader.reset(); pairedPage = null; }
+    if (mobile) { pairedReader.reset(); pairedPage = null; pairedReactions.clear(); }
     profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
     window.gentOwner?.clear();
@@ -1475,7 +1541,8 @@ window.gentInbox = (() => {
       const expired = desktop ? desktop.expired() : pairedPage?.messages.some(entryExpired);
       if (desktop && desktopVisible) void desktop.sync(info);
       const needsPage = () => view === "list" && !root.hidden &&
-        (expired || config?.revision !== info.revision || config?.handling_revision !== info.handling_revision) && !sending && !refreshing;
+        (expired || config?.revision !== info.revision || config?.handling_revision !== info.handling_revision ||
+         config?.reaction_revision !== info.reaction_revision) && !sending && !refreshing;
       // Render incoming room posts before deciding whether an alert is
       // redundant. Background alerts never wait for the activity feed.
       const presented = desktop?.inRoom() && needsPage();
@@ -1557,7 +1624,7 @@ window.gentInbox = (() => {
         tagsFor,
         tags,
         focused,
-        paintFlag, messageFlags, trackReading, visibleBodies, atEnd, saveReads,
+        paintFlag, messageFlags, reactions, trackReading, visibleBodies, atEnd, saveReads,
         reload: () => {
           view = "list";
           return load();

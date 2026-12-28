@@ -25,7 +25,7 @@ impl StoreSession<'_> {
             .exists([])?;
         let (hosts, replicas) = self.human_hosts()?;
         Ok(
-            json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"handling_revision":self.handling_revision()?,"catch_all":self.catch_all()?,
+            json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"handling_revision":self.mark_revision(markers::HANDLING)?,"reaction_revision":self.mark_revision(markers::REACTIONS)?,"catch_all":self.catch_all()?,
             "default_prompt":DEFAULT_PROMPT,"tag_versions":catalog.versions,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
         )
     }
@@ -42,7 +42,7 @@ impl StoreSession<'_> {
     }
     pub(in crate::store) fn user_context(&self, chat: &str) -> Result<Value> {
         // Most chats are unconnected. Their per-step context should only
-        // read their own routing record and outstanding questions.
+        // read their own routing record, outstanding questions and recent receipts.
         let enrolled = self.enrollment(chat)?.active();
         let away = self.catch_all()?;
         let mut context = json!({"enrolled":enrolled,"catch_all":away});
@@ -66,6 +66,9 @@ impl StoreSession<'_> {
                 .map(|(k, v)| (k, &v.description))
                 .collect::<BTreeMap<_, _>>();
             context["available_tags"] = json!(tags);
+        }
+        if let Some(feedback) = self.message_feedback(chat)? {
+            context["message_feedback"] = feedback;
         }
         let pending = self.pending_questions(chat)?;
         if !pending.is_empty() {
@@ -199,11 +202,12 @@ impl StoreSession<'_> {
             ("", "1", "0")
         };
         let mut q=self.db.prepare(&format!("SELECT m.seq,m.doc,q.closed,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card,
-             q.manual,{count},{extra}
+             q.manual,{count},{extra},a.reaction
          FROM human_items m {group}
          JOIN human_questions q ON q.seq=m.seq
          LEFT JOIN human_items r ON r.k='read/'||substr(m.k,3) AND r.unread=0
          LEFT JOIN human_items d ON d.k='received/'||substr(m.k,3)
+         LEFT JOIN human_reactions a ON a.id=substr(m.k,3)
          WHERE m.k GLOB 'm/*' AND m.deleted=0 AND m.seq<?1
            AND (?2 IS NULL OR json_extract(m.doc,'$.thread')=?2)
            AND (?3 IS NULL OR json_extract(m.doc,'$.thread') IN
@@ -301,6 +305,11 @@ impl StoreSession<'_> {
                 view["chat_tag"] = json!(tag.name);
             }
             let obj = view.as_object_mut().context("invalid message")?;
+            if !e.user
+                && let Some(reaction) = row.get::<_, Option<String>>(9)?
+            {
+                obj.insert("reaction".into(), json!(reaction));
+            }
             let question = e.question || secret.is_some();
             let manual: Option<bool> = row.get(6)?;
             let handled = manual.unwrap_or(!e.question || reason.is_some());

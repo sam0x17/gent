@@ -89,6 +89,9 @@ window.gentMessageActions = (api, { scope, mark, removeMessages }) => {
       const m = copies[0];
       const items = actions();
       if (!m.user) items.push({
+        title: m.reaction ? "Remove reaction " + m.reaction : "Acknowledge 👍",
+        run: () => mark(m, m.reaction ? null : "👍", "reaction").catch(api.fail),
+      }, {
         title: m.read ? "Mark as unread" : "Mark as read",
         run: () => mark(m).catch(api.fail),
       });

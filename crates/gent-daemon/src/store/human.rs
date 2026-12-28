@@ -8,8 +8,10 @@ use uuid::Uuid;
 mod deletion;
 mod forms;
 mod handling;
+mod markers;
 mod owner_profile;
 mod placement;
+mod reactions;
 mod receipts;
 mod replication;
 mod replies;
@@ -236,6 +238,7 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         INSERT OR IGNORE INTO human_usage VALUES(1,0);
         CREATE TRIGGER IF NOT EXISTS human_usage_add AFTER INSERT ON human_items BEGIN UPDATE human_usage SET bytes=bytes+length(CAST(NEW.doc AS BLOB)); END;
         CREATE TRIGGER IF NOT EXISTS human_usage_drop AFTER DELETE ON human_items BEGIN UPDATE human_usage SET bytes=bytes-length(CAST(OLD.doc AS BLOB)); END;")?;
+    markers::schema(db)?;
     handling::schema(db)?;
     // Keep signed card metadata out of every older projection. Even an
     // offline rollback can still display the public, masked history.
@@ -378,7 +381,8 @@ impl StoreSession<'_> {
     fn human_clock(&self) -> Result<i64> {
         Ok(self.db.query_row(
             "SELECT max(coalesce((SELECT max(clock) FROM human_items),0),
-                        coalesce((SELECT max(clock) FROM human_handling),0))+1",
+                        coalesce((SELECT max(clock) FROM human_handling),0),
+                        coalesce((SELECT max(clock) FROM human_reactions),0))+1",
             [],
             |r| r.get(0),
         )?)
@@ -786,7 +790,7 @@ impl StoreSession<'_> {
                     )
                     .optional()?;
                 return Ok(
-                    json!({"revision":revision,"handling_revision":self.handling_revision()?,"inbox":self.human_scope(),"profile_revision":profiles,"owner_version":self.profile_version()?,"deleted_through":deleted_through}),
+                    json!({"revision":revision,"handling_revision":self.mark_revision(markers::HANDLING)?,"reaction_revision":self.mark_revision(markers::REACTIONS)?,"inbox":self.human_scope(),"profile_revision":profiles,"owner_version":self.profile_version()?,"deleted_through":deleted_through}),
                 );
             }
             Action::Deletions { after } => return self.deletions(after),
@@ -831,6 +835,17 @@ impl StoreSession<'_> {
                 expected,
             } => self.delete_tag(&name, chat, &expected)?,
             Action::CatchAll { enabled } => Doc::CatchAll { enabled },
+            Action::React {
+                inbox,
+                message_id,
+                reaction,
+            } => {
+                ensure!(
+                    self.human_scope() == inbox,
+                    "Inbox changed, review the message again"
+                );
+                return self.react(message_id, reaction);
+            }
             Action::Handle {
                 message_id,
                 handled,
