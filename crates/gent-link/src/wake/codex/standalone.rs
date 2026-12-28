@@ -162,11 +162,11 @@ async fn tick(
     home: &Path,
     registry: &Registry,
     terminal: &Terminal,
-    threads: Vec<String>,
+    threads: Vec<(String, Arc<crate::mcp::binding::Opened>)>,
 ) -> Result<()> {
     let mut connected = false;
     let mut last_error = None;
-    for thread in threads {
+    for (thread, _binding) in threads {
         let credential = match pending_credential(home, registry, &thread).await {
             Ok(Some(credential)) => credential,
             Ok(None) => continue,

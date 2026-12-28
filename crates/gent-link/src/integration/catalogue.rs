@@ -2,7 +2,10 @@
 //! These private, per-binding hints are advisory. They never grant access,
 //! choose a registration or change a host approval setting.
 use super::*;
-use crate::mcp::{binding::sidecar, native_catalogue};
+use crate::{
+    mcp::{binding::sidecar, native_catalogue},
+    wake::codex::Host as Server,
+};
 
 pub(super) fn expected(host: Host) -> Option<String> {
     (host != Host::Quip).then(|| native_catalogue().to_owned())
@@ -41,6 +44,63 @@ pub(super) fn advice(
     )))
 }
 
+pub(super) async fn status(server: &mut Server, thread: &str) -> Result<Value> {
+    server
+        .rpc(
+            "mcpServerStatus/list",
+            json!({"threadId":thread,"serverName":"gent","detail":"toolsAndAuthOnly"}),
+        )
+        .await
+}
+
+pub(super) fn tools_meta(status: &Value) -> Result<&Value> {
+    let servers = status["data"].as_array().context("missing MCP status")?;
+    ensure!(
+        status["nextCursor"].is_null()
+            && servers.len() == 1
+            && servers[0]["name"] == "gent"
+            && servers[0]["tools"]["gent_identity"].is_object()
+            && servers[0]["toolsError"].is_null(),
+        "Gent tool discovery unconfirmed"
+    );
+    Ok(&servers[0]["toolListMeta"])
+}
+
+async fn verify_identity(server: &mut Server, thread: &str, expected: &Value) -> Result<()> {
+    // Tool discovery does not acquire a binding. Exercise only the read-only
+    // tool on the selected transport. Never infer success from the catalogue.
+    let response = server
+        .rpc(
+            "mcpServer/tool/call",
+            json!({
+                "threadId":thread,"server":"gent","tool":"gent_identity","arguments":{}
+            }),
+        )
+        .await?;
+    check_identity(&response, thread, expected)
+}
+
+fn check_identity(response: &Value, thread: &str, expected: &Value) -> Result<()> {
+    ensure!(
+        response["isError"].as_bool() == Some(false) || response.get("isError").is_none(),
+        "Gent identity unavailable"
+    );
+    let value: Value = serde_json::from_str(
+        response["content"][0]["text"]
+            .as_str()
+            .context("missing identity")?,
+    )?;
+    ensure!(
+        value["agent"]["id"].is_string()
+            && value["agent"]["id"] == expected["agent"]["id"]
+            && value["agent"]["provider"] == "codex"
+            && value["codex_wake"]["thread_id"] == thread
+            && value["connector_catalogue"] == native_catalogue(),
+        "unexpected connector identity"
+    );
+    Ok(())
+}
+
 // Codex has one server-wide reload RPC. Do not run it from an update or
 // hook. The caller chooses a safe time between MCP calls. Refuse to start a
 // server, guess a socket, load a thread or retry an uncertain reload.
@@ -49,7 +109,6 @@ pub(crate) async fn reload_codex(
     directory: Option<PathBuf>,
     thread: &str,
 ) -> Result<Value> {
-    use crate::wake::codex::Host as Server;
     let socket = install::catalogue_socket(home, directory)?;
     let registry = wake::Registry::codex(home, &socket)?;
     let credential = registry
@@ -72,20 +131,10 @@ pub(crate) async fn reload_codex(
         server.has_loaded_thread(thread).await?,
         "thread is not open on this server. Reconnect Gent in the original host"
     );
-    let current = |status: &Value| -> Result<bool> {
-        let servers = status["data"].as_array().context("missing MCP status")?;
-        ensure!(
-            servers.len() == 1
-                && servers[0]["name"] == "gent"
-                && servers[0]["tools"]["gent_identity"].is_object()
-                && servers[0]["toolsError"].is_null(),
-            "Gent tool discovery unconfirmed"
-        );
-        Ok(servers[0]["toolListMeta"]["gent.link/catalogue"] == native_catalogue())
+    let current = |result: &Value| -> Result<bool> {
+        Ok(tools_meta(result)?["gent.link/catalogue"] == native_catalogue())
     };
-    let params = json!({"threadId":thread, "serverName":"gent", "detail":"toolsAndAuthOnly"});
-    let status = server.rpc("mcpServerStatus/list", params.clone()).await?;
-    let changed = !current(&status)?;
+    let changed = !current(&status(&mut server, thread).await?)?;
     if changed {
         ensure!(
             registry.credential(thread)?.as_ref() == Some(&credential),
@@ -94,16 +143,58 @@ pub(crate) async fn reload_codex(
         server.rpc("config/mcpServer/reload", Value::Null).await?;
         tokio::time::timeout(Duration::from_secs(8), async {
             loop {
-                let status = server.rpc("mcpServerStatus/list", params.clone()).await?;
-                if current(&status).unwrap_or(false) {
-                    return Ok::<_,anyhow::Error>(());
+                let result = status(&mut server, thread).await?;
+                if current(&result).unwrap_or(false) {
+                    return Ok::<_, anyhow::Error>(());
                 }
                 tokio::time::sleep(Duration::from_millis(300)).await;
             }
         }).await.context("reload requested, current Gent catalogue unconfirmed. Check the tools in the original conversation")??;
     }
+    ensure!(
+        registry.credential(thread)?.as_ref() == Some(&credential),
+        "Gent binding changed"
+    );
+    verify_identity(&mut server, thread, &identity).await.context(
+        "Gent tools were discovered but this thread's binding is unconfirmed. An older connector may still own it. Finish active calls and reconnect Gent in the original host. Do not re-register or repeat an operation."
+    )?;
+    ensure!(
+        registry.credential(thread)?.as_ref() == Some(&credential),
+        "Gent binding changed"
+    );
     Ok(
-        json!({"state":"current", "reload_requested":changed, "connector_catalogue":native_catalogue(),
-        "next":"Verify gent_identity in this conversation and check the listed fields before using new options."}),
+        json!({"state":"current","identity_verified":true, "reload_requested":changed, "connector_catalogue":native_catalogue(),
+        "next":"Check the listed tool fields in this conversation before using new options."}),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_original_chat_on_the_requested_thread_confirms_reload() {
+        let identity = json!({
+            "agent":{"id":"original","provider":"codex"},
+            "codex_wake":{"thread_id":"thread"},
+            "connector_catalogue":native_catalogue(),
+        });
+        let check = |value: Value, error: bool| {
+            let response = json!({"content":[{"text":value.to_string()}],"isError":error});
+            check_identity(&response, "thread", &identity)
+        };
+        check(identity.clone(), false).unwrap();
+        assert!(check(identity.clone(), true).is_err());
+        for field in [
+            "/agent/id",
+            "/agent/provider",
+            "/codex_wake/thread_id",
+            "/connector_catalogue",
+        ] {
+            let mut other = identity.clone();
+            *other.pointer_mut(field).unwrap() = json!("different");
+            assert!(check(other, false).is_err());
+        }
+        assert!(check_identity(&json!({}), "thread", &identity).is_err());
+    }
 }

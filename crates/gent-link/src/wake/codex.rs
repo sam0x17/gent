@@ -103,14 +103,22 @@ impl Runner {
             .expect("host bindings lock poisoned")
             .enable_wake(&home, &socket)?;
         let mut attached = Attached::default();
-        Ok(Self::spawn(home, registry, move |registry, home| {
-            attached.work(registry, home)
-        }))
+        let retired = bindings
+            .lock()
+            .expect("host bindings lock poisoned")
+            .retirement();
+        Ok(Self::spawn(
+            home,
+            registry,
+            retired,
+            move |registry, home| attached.work(registry, home),
+        ))
     }
 
     fn spawn(
         home: PathBuf,
         registry: Registry,
+        retired: Option<Arc<tokio::sync::Notify>>,
         mut work: impl FnMut(&Registry, &Path) -> Result<Option<Sweep>> + Send + 'static,
     ) -> Self {
         Self(tokio::spawn(async move {
@@ -130,7 +138,17 @@ impl Runner {
                     );
                 }
                 unavailable = result.is_err();
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                // Finish the current sweep before dropping the endpoint leases.
+                // A replacement uses the same election as an ordinary reconnect.
+                let delay = tokio::time::sleep(Duration::from_secs(5));
+                if let Some(signal) = &retired {
+                    tokio::select! {
+                        _ = signal.notified() => return,
+                        _ = delay => (),
+                    }
+                } else {
+                    delay.await;
+                }
             }
         }))
     }

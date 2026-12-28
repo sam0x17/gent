@@ -193,7 +193,7 @@ Shell hooks must use a clearly marked managed block or dedicated sourced file. R
 | `gent auth logout` | Disable and revoke this installation's service session, preserving encryption identity and local data. Retry if server revocation is pending. |
 | `gent integrations` | Inspect Codex and Claude Code user-scope entries; effective host configuration is not yet verified. |
 | `gent integration status [host]` | Inspect recorded installation, conflicts, or pending recovery without editing files. |
-| `gent integration reload-codex THREAD_ID [--config-dir PATH]` | Ask the running Codex server to reload changed MCP settings when this thread has stale Gent tools. Verify the new catalogue on that thread. |
+| `gent integration reload-codex THREAD_ID [--config-dir PATH]` | Reload stale Gent tools on the running Codex server and verify the original chat identity on that thread. |
 | `gent integration status codex --live` | Probe the installed endpoint and report connectivity and a bounded loaded-thread count without starting a host or model turn. |
 | `gent integration status claude-code --live` | Inspect native interactive/background session metadata without starting or resuming a conversation. Supports `--config-dir PATH` and `--host-binary PATH`; see [live status](wake.md#claude-live-status). |
 | `gent integration start codex` | Start or reuse Codex's native background daemon for an intact default-socket `--wake` installation. Supports `--config-dir PATH` and `--host-binary PATH`. |
@@ -261,9 +261,19 @@ In Codex, use the `codex_wake.thread_id` from this conversation’s
 `gent_identity` with `gent integration reload-codex THREAD_ID`. Pick a
 safe time between calls. Codex applies changed MCP settings across the
 server. Gent checks the managed socket, binding, registration and loaded
-thread, skips a current catalogue, and checks discovery again after one
-reload request. A timeout leaves the result uncertain. Inspect the tools
-before taking further action. A standalone terminal or per-window server
+thread. It requests at most one reload and skips that step when the tools
+are current. In both cases it calls `gent_identity` through Codex and
+reports `identity_verified` only for the original chat, thread and current
+catalogue.
+
+If Codex keeps the previous connection open, that connector can release
+an idle thread once the same Codex server confirms the replacement.
+Other threads keep their bindings. An older connector without handoff
+support can keep the thread busy until the host closes it. If identity is
+unconfirmed, finish any active calls and use the original host’s Gent
+reconnect control. Leave the lock files in place.
+
+A standalone terminal or per-window server
 may have no matching control socket. Use the original host’s reconnect
 control when available. In Claude Code use **/mcp** to reconnect Gent.
 

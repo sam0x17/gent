@@ -41,7 +41,7 @@ Use `gent_permission_check` with a visible peer's ID to explain current enumerat
 
 An open native chat can retain an older tool list across upgrades. If `connector_update` appears, use the host’s in-place refresh when safe between calls. On a managed Codex server, use `gent integration reload-codex THREAD_ID` once with this chat’s `gent_identity.codex_wake.thread_id`. It applies changed MCP settings server-wide. For Claude Code use the host’s Gent reconnect control when available.
 
-Verify the original chat ID, `connector_catalogue` and listed fields afterward. Preserve pending request IDs and arguments. Never repeat an action to verify a reload. If `gent_secret_request` lacks `inbox_only`, an updated node can still mirror an authorized plain request to Desktop. Check for the private field before suggesting manual entry.
+Verify the original chat ID, `connector_catalogue` and listed fields afterward. If the binding remains unconfirmed, let active calls finish and use the original host’s Gent reconnect control. Never delete locks or re-register. Preserve pending request IDs and arguments. Never repeat an action to verify a reload. If `gent_secret_request` lacks `inbox_only`, an updated node can still mirror an authorized plain request to Desktop. Check for the private field before suggesting manual entry.
 
 ## Gent Inbox
 

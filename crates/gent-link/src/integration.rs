@@ -4,6 +4,7 @@ pub(crate) mod catalogue;
 mod claude_binding;
 pub(crate) mod claude_wake;
 pub(crate) mod codex_files;
+pub(crate) mod codex_handoff;
 pub(crate) mod discovery;
 mod executable;
 pub(crate) mod install;
@@ -412,7 +413,7 @@ fn lock(path: &Path) -> Result<File> {
 struct Binding {
     credential: String,
     codex_thread: Option<String>,
-    _opened: crate::mcp::binding::Opened,
+    opened: std::sync::Arc<crate::mcp::binding::Opened>,
 }
 impl Binding {
     fn open(path: &Path, cfg: &config::Config) -> Result<Self> {
@@ -420,7 +421,7 @@ impl Binding {
         Ok(Self {
             credential: opened.credential.clone(),
             codex_thread: None,
-            _opened: opened,
+            opened: std::sync::Arc::new(opened),
         })
     }
 }
@@ -432,6 +433,7 @@ pub struct Bindings {
     active: BTreeMap<String, Binding>,
     quip: Option<quip::Chat>,
     wake_endpoint: Option<PathBuf>,
+    connection: Option<codex_handoff::Connection>,
 }
 impl Bindings {
     pub fn new(home: &Path, host: Host) -> Result<Self> {
@@ -444,6 +446,7 @@ impl Bindings {
                 .then(quip::Chat::from_host)
                 .transpose()?,
             wake_endpoint: None,
+            connection: None,
         })
     }
     pub(crate) fn host(&self) -> Host {
@@ -480,14 +483,23 @@ impl Bindings {
             }
         };
         if !self.active.contains_key(&key) {
-            ensure!(
-                self.active.len() < MAX_BINDINGS,
-                "MCP connection binding limit reached; reconnect the host"
-            );
+            self.check_new_binding(meta)?;
             // Separate lock protects initial credential creation, including two
             // hosts reconnecting before either has opened the binding file.
             let _lock = lock(&self.folder.join("bindings.lock"))?;
-            let binding = Binding::open(&self.folder.join(format!("{key}.key")), &self.cfg)?;
+            let path = self.folder.join(format!("{key}.key"));
+            let handoff = self
+                .connection
+                .as_ref()
+                .map(|c| c.request(&path, meta))
+                .transpose()?
+                .flatten();
+            let binding = Binding::open(&path, &self.cfg).map_err(|error| {
+                if handoff.is_some() && codex_handoff::busy(&error) {
+                    anyhow::anyhow!("Gent's previous Codex connection still owns this thread. Finish any active call, then check gent_identity in the original host. Do not re-register or repeat the operation.")
+                } else { error }
+            })?;
+            drop(handoff);
             if let Some(chat) = &self.quip {
                 quip::remember(
                     &self.folder,
@@ -522,10 +534,12 @@ impl Bindings {
 
     /// Only threads authenticated on this still-open MCP connection are eligible
     /// for standalone delivery. A saved registration does not establish a live TUI.
-    pub(crate) fn terminal_threads(&self) -> Vec<String> {
+    pub(crate) fn terminal_threads(
+        &self,
+    ) -> Vec<(String, std::sync::Arc<crate::mcp::binding::Opened>)> {
         self.active
             .values()
-            .filter_map(|binding| binding.codex_thread.clone())
+            .filter_map(|binding| Some((binding.codex_thread.clone()?, binding.opened.clone())))
             .collect()
     }
 

@@ -700,8 +700,15 @@ impl ServerHandler for GentMcp {
         }
         // Construction via serde tolerates SDK non-exhaustive response structs.
         let mut result = json!({"tools":tools});
-        if matches!(self.credentials, Credentials::Host(_)) {
+        if let Credentials::Host(bindings) = &self.credentials {
             result["_meta"] = json!({"gent.link/catalogue":native_catalogue()});
+            if let Some(id) = bindings
+                .lock()
+                .expect("host bindings lock poisoned")
+                .connection_id()
+            {
+                result["_meta"]["gent.link/connection"] = json!(id);
+            }
         }
         Ok(serde_json::from_value(result).expect("valid tools result"))
     }
@@ -756,6 +763,9 @@ impl ServerHandler for GentMcp {
                 .as_ref()
                 .is_none_or(|a| !a.contains_key("name"));
         let mut registration_name = crate::integration::naming::Source::Title(None);
+        // Hold both file locks through the entire call, including asynchronous
+        // completion. A handoff may only retire an idle binding.
+        let mut _call_binding = None;
         let mut codex_wake = None;
         let mut host_files = None;
         let mut remote_conversation = None;
@@ -827,6 +837,7 @@ impl ServerHandler for GentMcp {
                 let resolved = bindings
                     .credential(client, &meta, &call.name, &arguments)
                     .and_then(|credential| {
+                        _call_binding = bindings.codex_call_guard(&meta);
                         if matches!(operation, "identity" | "register") {
                             codex_wake = bindings.codex_wake_target(&meta);
                         }
@@ -1251,11 +1262,12 @@ pub async fn run(
         let Credentials::Host(bindings) = &credentials else {
             unreachable!()
         };
+        let handoff = crate::integration::codex_handoff::watch(&home, &socket, bindings.clone())?;
         let watcher =
             crate::wake::codex::Runner::start(home.clone(), socket.clone(), bindings.clone())?;
         let terminal =
             crate::wake::codex::standalone::watch(home.clone(), socket, bindings.clone());
-        Some((watcher, terminal))
+        Some((watcher, terminal, handoff))
     } else {
         None
     };

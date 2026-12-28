@@ -22,8 +22,9 @@ pub(crate) async fn maintain_babysitter(home: &Path) {
                 && let Ok(registry) = Registry::codex(home, entry.key())
                 && let Ok(Some(ownership)) = registry.daemon_babysitter()
             {
-                let runner =
-                    Runner::spawn(home.into(), registry, |_, _| Ok(Some(Sweep::GoalsOnly)));
+                let runner = Runner::spawn(home.into(), registry, None, |_, _| {
+                    Ok(Some(Sweep::GoalsOnly))
+                });
                 entry.insert((runner, ownership));
             }
         }
