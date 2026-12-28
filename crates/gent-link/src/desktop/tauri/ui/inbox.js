@@ -692,7 +692,7 @@ window.gentInbox = (() => {
   function paintFlag(node, value, saving) {
     node.setAttribute("aria-busy", String(saving));
     if (node.dataset.flag === "read") {
-      node.hidden = node.classList.contains("seen") ? !value : value;
+      node.hidden = value;
     } else if (node.dataset.flag === "reaction") {
       for (const option of node.children) {
         const selected = option.dataset.emoji === value;
@@ -714,16 +714,11 @@ window.gentInbox = (() => {
       paintFlag(node, job?.desired ?? !!m[flag], !!job);
       controls.append(node);
     }
-    const dot = el("i", null, "red-dot");
+    const dot = el("i", null, "unread-dot");
     dot.setAttribute("role", "img");
     dot.setAttribute("aria-label", "Unread");
     dot.title = "Unread";
     add(dot, "read");
-    const seen = el("span", "👀", "seen");
-    seen.setAttribute("role", "img");
-    seen.setAttribute("aria-label", "Read");
-    seen.title = "Read · The chat can see this receipt";
-    add(seen, "read");
     if (m.handled != null) {
       const control = el("button", null, "completion");
       control.type = "button";
@@ -743,6 +738,19 @@ window.gentInbox = (() => {
   }
 
   function reactions(m, change, job) {
+    const control = el("span", null, "reaction-control");
+    const toggle = el("button", "React", "reaction-toggle");
+    toggle.type = "button";
+    const expand = open => toggle.setAttribute("aria-expanded", String(open));
+    expand(false);
+    toggle.onclick = () => expand(toggle.getAttribute("aria-expanded") !== "true");
+    control.onkeydown = event => {
+      if (event.key === "Escape" && toggle.getAttribute("aria-expanded") === "true") {
+        event.stopPropagation();
+        expand(false);
+        toggle.focus();
+      }
+    };
     const strip = el("span", null, "reactions");
     strip.setAttribute("role", "group");
     strip.setAttribute("aria-label", "React without replying");
@@ -754,11 +762,15 @@ window.gentInbox = (() => {
       option.type = "button";
       option.dataset.emoji = emoji;
       option.setAttribute("aria-label", "React with " + label);
-      option.onclick = () => change(option.getAttribute("aria-pressed") === "true" ? null : emoji, strip);
+      option.onclick = () => {
+        expand(false);
+        change(option.getAttribute("aria-pressed") === "true" ? null : emoji, strip);
+      };
       strip.append(option);
     }
     paintFlag(strip, job ? job.desired : m.reaction, !!job);
-    return strip;
+    control.append(toggle, strip);
+    return control;
   }
 
   // Only rendered message bodies count. Reading a preview, a clipped row

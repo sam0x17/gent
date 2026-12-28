@@ -367,19 +367,21 @@ body[data-mobile] #inbox:has(.ib-conversations),
 #side-list .side-option[data-color] > svg { stroke:currentColor;stroke-width:2 }
 
 .message-flags {display:inline-flex;align-items:center;gap:10px;margin-left:auto}
-.message-flags .red-dot {width:7px;height:7px;border-radius:50%;background:var(--dot,#ea455a)}
+.message-flags .unread-dot {flex:none;width:7px;height:7px;border-radius:50%;background:var(--blue,#368de3)}
 .message-flags [hidden] {display:none}
-.message-flags .seen, #inbox .reactions button {
+#inbox .reactions button {
   font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
 }
-.message-flags .seen {font-size:14px;line-height:1;cursor:help}
-#inbox .reactions {display:inline-flex;align-items:center;gap:3px}
+.reaction-control {display:inline-flex;align-items:center;gap:6px}
+.post-tools .reaction-control {order:1;margin-inline-start:auto}
+#inbox .reaction-control .reaction-toggle {display:none}
+#inbox .reactions {position:relative;display:inline-flex;align-items:center;gap:3px}
 #inbox :is(.post-tools,.ib-thread) .reactions button {
   display:inline-grid;place-items:center;width:31px;min-height:25px;padding:0;margin:0;
   font-size:15px;line-height:1;background:transparent;border:1px solid transparent;
   border-radius:8px;cursor:pointer;transition:background .1s,border-color .1s;
 }
-#inbox .reactions button:is(:hover,:focus-visible) {
+#inbox :is(.post-tools,.ib-thread) .reactions button:is(:hover,:focus-visible) {
   background:color-mix(in srgb,var(--muted) 14%,transparent);
   border-color:color-mix(in srgb,var(--muted) 30%,transparent);
 }
@@ -388,8 +390,26 @@ body[data-mobile] #inbox:has(.ib-conversations),
   border-color:color-mix(in srgb,var(--accent) 65%,transparent);
 }
 #inbox .reactions button:focus-visible {outline:2px solid var(--accent);outline-offset:1px}
-body[data-mobile] #inbox .ib-thread .reactions {display:flex;margin-block:6px}
+body[data-mobile] #inbox .ib-thread .reaction-control {display:flex;margin-block:6px}
 body[data-mobile] #inbox .ib-thread .reactions button {width:44px;min-height:42px;font-size:18px}
+@media (hover:hover) {
+  /* Keep the targets in place and in the tab order. A selected message or
+     a mouse click that left focus behind must not pin the palette open. */
+  #inbox article:not(:hover) .reactions:not(:has(:focus-visible)) button[aria-pressed=false] {
+    opacity:0;pointer-events:none;
+  }
+  #inbox :is(article:hover .reactions,.reactions:has(:focus-visible)) {
+    background:var(--surface);border-radius:9px;
+    box-shadow:0 0 0 3px var(--surface),0 0 0 4px var(--edge,var(--border)),0 3px 12px #0002;
+  }
+}
+@media (hover:none) {
+  #inbox .reaction-control .reaction-toggle {
+    display:inline-flex;align-items:center;min-height:42px;padding:0 10px;
+    font-size:13px;color:var(--muted);background:transparent;border:var(--line);border-radius:10px;
+  }
+  #inbox .reaction-toggle[aria-expanded=false] + .reactions button[aria-pressed=false] {display:none}
+}
 :is(#inbox,#dock) .message-flags button.completion {
   display:inline-grid;place-items:center;flex:none;box-sizing:border-box;
   width:34px;height:34px;min-height:34px;padding:0;margin:0;border-radius:50%;

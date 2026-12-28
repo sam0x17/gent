@@ -31,7 +31,6 @@
 .post-head small,.post-head time {font-size:11.5px;color:var(--muted);font-weight:430}
 .post-head time {white-space:nowrap}
 .post-head .attention,.attention {color:var(--negative);background:color-mix(in srgb,var(--red) 16%,transparent);padding:3px 6px;border-radius:6px;font-size:11px;font-weight:560}
-.red-dot {display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--dot);flex:none}
 #inbox .post-text,#inbox .post-tools button,#inbox .quote {
   display:block;background:none;border:0;text-align:left;min-height:0;padding:0;
   white-space:pre-wrap;overflow-wrap:anywhere;color:var(--chat);font-size:15px;
@@ -43,7 +42,7 @@
 #inbox .post-tools button {display:flex;align-items:center;width:auto;gap:5px;color:var(--muted);font-weight:500;font-size:12px}
 #inbox .post-tools button:hover,#inbox .quote:hover {color:var(--accent)}
 @media(hover:hover) {
-  .post:not(:hover,:focus-within,[data-active=true]) .post-tools button:not(.board-link,.has-replies,[aria-pressed=true]) {opacity:0}
+  .post:not(:hover,:focus-within,[data-active=true]) .post-tools > button:not(.board-link,.has-replies) {opacity:0}
 }
 .inline-choices {margin-top:10px}
 .inline-choices strong {font-size:14px;font-weight:600;margin-right:6px}

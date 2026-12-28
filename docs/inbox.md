@@ -161,10 +161,12 @@ during this visit. On a paired device use **Mark unread**.
 
 ### Read receipts and reactions
 
-An incoming message shows 👀 when marked read. Marking it unread removes
-the eyes and keeps any reaction. Hover over the message or focus its
-controls to react with 👍, 💯 or ✅. Right-click and choose **Acknowledge 👍**
-for the quick action. On a paired device, tap a reaction in the thread.
+The blue dot disappears when a message is read. The originating chat can
+see 👀 in its context. Marking the message unread restores the dot and
+removes that receipt while keeping any reaction. Hover over a message or
+tab to its reactions to choose 👍, 💯 or ✅. Only the selected reaction
+stays visible when you move away. Right-click and choose **Acknowledge 👍**
+for the quick action. On a touch screen, tap **React** in the thread.
 Choose another emoji to switch or select the active one again to remove it.
 Each message has one optional reaction shared across your devices.
 

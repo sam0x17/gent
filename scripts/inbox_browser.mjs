@@ -14,7 +14,7 @@ const browser = await chromium.launch({ executablePath: process.env.CHROME });
 const inboxCog = page => page.locator(".toolbar").getByRole("button", { name: "Inbox settings", exact: true });
 
 async function paired() {
-  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch:true });
   const key = fs.readFileSync(process.argv[3], "utf8").trim();
   const base = "http://127.0.0.1:" + process.argv[2];
   page.setDefaultTimeout(4200);
@@ -29,6 +29,10 @@ async function paired() {
       await page.screenshot({ path: path.join(process.env.INBOX_SCREENSHOTS, name + ".png") });
   };
 
+  // Alerts from other fixture posts can overlap the next row on a phone.
+  // Exercise the real dismissal control before trying to click through it.
+  const dismiss = page.locator(".ib-alert").getByRole("button", {name:"Dismiss"});
+  await page.addLocatorHandler(dismiss, () => dismiss.click(), {noWaitAfter:true});
   await page.goto(base);
   await page.locator("input[type=password]").fill(key);
   await click("Connect");
@@ -38,7 +42,9 @@ async function paired() {
   await page.locator(".ib-list button").filter({ hasText: "Run tests?" }).filter({hasText:"Needs input"}).click();
   await find("No").first().waitFor();
   const question = page.locator(".ib-thread article[data-active=true]");
-  await question.getByRole("img", {name:"Read",exact:true}).waitFor();
+  await question.locator(".unread-dot[hidden]").waitFor({state:"attached"});
+  assert.equal(await question.getByRole("img", {name:"Read",exact:true}).count(),0);
+  assert.equal((await question.locator(".message-flags").innerText()).includes("👀"),false);
   let release;
   const gate = new Promise(resolve => { release = resolve; });
   const writes = [];
@@ -51,9 +57,14 @@ async function paired() {
     await route.continue();
   };
   await page.route("**/api", delay);
-  await question.getByRole("button", {name:"React with thumbs up"}).click();
-  await question.getByRole("button", {name:"React with 100"}).click();
-  await question.getByRole("button", {name:"React with check mark"}).click();
+  const toggle = question.getByRole("button", {name:"React",exact:true});
+  assert.equal(await question.locator(".reactions button:visible").count(),0);
+  for (const name of ["thumbs up","100","check mark"]) {
+    await toggle.tap();
+    assert.equal(await question.locator(".reactions button:visible").count(),3);
+    await question.getByRole("button", {name:"React with " + name}).tap();
+    assert.equal(await question.locator(".reactions button:visible").count(),1);
+  }
   assert.equal(await question.locator('.reactions [aria-pressed=true]').innerText(), "✅");
   release();
   await question.locator('.reactions[aria-busy=false] [data-emoji="✅"][aria-pressed=true]').waitFor();
@@ -67,7 +78,7 @@ async function paired() {
   await find("Mark read").first().waitFor();
   await page.waitForTimeout(500);
   assert.equal(await find("Mark read").count(),1);
-  assert.equal(await question.locator(".seen").isVisible(),false);
+  assert.equal(await question.locator(".unread-dot").isVisible(),true);
   assert.equal(await question.locator('.reactions [aria-pressed=true]').innerText(),"✅");
   await find("No").first().dblclick();
   await page.getByText("Answered", { exact: true }).first().waitFor();
@@ -1151,11 +1162,33 @@ async function delayedActions(page) {
   const initial = await flag.isChecked();
   const post = page.locator(".feed .post").filter({has:page.locator(".completion")}).last();
   const reactions = post.locator(".reactions");
-  const react = name => reactions.getByRole("button", {name:"React with " + name}).click();
+  const react = async name => {
+    await post.hover();
+    await reactions.getByRole("button", {name:"React with " + name}).click();
+  };
+  const shown = () => reactions.locator("button").evaluateAll(buttons => buttons.filter(b =>
+    getComputedStyle(b).opacity !== "0" && getComputedStyle(b).pointerEvents !== "none"
+  ).map(b => b.textContent));
+  const leave = () => page.mouse.move(10, 10);
   const selected = () => reactions.locator("[aria-pressed=true]").allTextContents();
+  await leave();
+  assert.deepEqual(await shown(), await selected());
+  await post.locator(".post-text").focus();
+  await page.keyboard.press("Tab");
+  await reactions.locator("button").first().focus();
+  assert.deepEqual(await shown(), ["👍","💯","✅"]);
+  await reactions.locator("button").first().blur();
+  const height = (await post.boundingBox()).height;
+  await post.hover();
+  assert.deepEqual(await shown(), ["👍","💯","✅"]);
+  assert.equal((await post.boundingBox()).height, height);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS, "reaction-hover.png")});
   await hold("react");
   await react("thumbs up");
   assert.deepEqual(await selected(), ["👍"]);
+  await leave();
+  assert.deepEqual(await shown(), ["👍"]);
   await react("100");
   assert.deepEqual(await selected(), ["💯"]);
   await finish();
@@ -1172,6 +1205,8 @@ async function delayedActions(page) {
   await react("100");
   await post.locator('.reactions[aria-busy=false] [data-emoji="💯"][aria-pressed=false]').waitFor();
   assert.deepEqual(await selected(), []);
+  await leave();
+  assert.deepEqual(await shown(), []);
   await hold("handle");
   await flag.click();
   await page.waitForFunction(() => !!window.finishAction);
@@ -1448,6 +1483,9 @@ async function desktop() {
   await follow.hover();
   await follow.getByRole("button", {name:"React with thumbs up"}).click();
   await follow.locator('.reactions[aria-busy=false] [aria-pressed=true]').waitFor();
+  await page.mouse.move(10,10);
+  assert.deepEqual(await follow.locator(".reactions button").evaluateAll(buttons =>
+    buttons.filter(b => getComputedStyle(b).opacity !== "0").map(b => b.textContent)), ["👍"]);
   await page.evaluate(() => window.gentInbox.load());
   assert.equal(await input.inputValue(), "Keep this draft");
   assert.equal(await follow.locator(".reactions [aria-pressed=true]").innerText(),"👍");
@@ -1923,7 +1961,8 @@ async function alerts() {
       assert.equal(await feed.locator(".post").count(), 1);
       await page.waitForTimeout(700);
       assert.equal(ask.read, true);
-      assert.equal(await question.locator(".seen").isVisible(), true);
+      assert.equal(await question.locator(".unread-dot").isVisible(), false);
+      assert.equal((await question.locator(".message-flags").innerText()).includes("👀"),false);
       assert.equal(ask.needs_input, true);
       const handled = question.getByRole("checkbox", {name:"Handled",exact:true});
       assert.equal(await handled.isChecked(),false);
@@ -1932,7 +1971,11 @@ async function alerts() {
       await page.mouse.move(500, 480);
       await page.waitForTimeout(700);
       assert.equal(ask.read, false);
-      assert.equal(await question.locator(".seen").isVisible(), false);
+      assert.equal(await question.locator(".unread-dot").isVisible(), true);
+      assert.equal(await question.locator(".unread-dot").evaluate(node => {
+        const rgb = getComputedStyle(node).backgroundColor.match(/\d+/g).map(Number);
+        return rgb[2] > rgb[0] && rgb[2] > rgb[1];
+      }), true);
       assert.equal(ask.needs_input, true);
       await handled.check();
       await question.locator('.completion[aria-busy="false"]').waitFor();
