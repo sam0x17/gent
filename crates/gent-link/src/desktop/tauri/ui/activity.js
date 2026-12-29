@@ -20,7 +20,7 @@ window.gentActivity = (api) => {
       if (m.route && (room()?.id === m.id || (m.chat && query.chat === m.chat))) return true;
       // An unconfirmed reply is also recoverable from its original list.
       if (error && page?.messages.some(p => p.id === m.id)) return true;
-      return !query.chat && !query.tag && !query.pending && !query.unread && !query.search &&
+      return !query.chat && !query.tag && !query.pending && !query.search &&
         (!!m.route || !!error);
     },
     rowFor(j) {
@@ -94,7 +94,7 @@ window.gentActivity = (api) => {
   // Bounded, window-only cache. Never persist a message, answer or file.
   // The unfiltered page also supplies a first look at a never-opened filter.
   const pages = new Map();
-  const roots = () => !center().chat() && !query.pending && !query.unread && !query.search;
+  const roots = () => !center().chat() && !query.pending && !query.search;
   const key = () => JSON.stringify([query, depth, !!center().chat()]);
   // Fetching older pages expands this view. Keep its rows mounted while
   // loading instead of replacing them with a preview of the first page.
@@ -121,7 +121,7 @@ window.gentActivity = (api) => {
   function sentPage() {
     const jobs = outbox.inView();
     const waiting = [...sentHere.values()].filter(m => ["pending","at_node"].includes(m.delivery));
-    // A request can move out of Unread or off the first Handled page.
+    // A request can move off the first Handled page.
     // Refresh its status without making that thread the active view.
     const privateThread = secrets.waitingThread();
     if (!jobs.length && !waiting.length && !privateThread) return;
@@ -159,8 +159,7 @@ window.gentActivity = (api) => {
       (!query.chat || m.chat === query.chat) &&
       (!query.tag || m.tags.includes(query.tag)) &&
       (!roots() || !m.reply_to || m.reply_count != null) &&
-      (!query.pending || m.handled != null || m.question || m.secret_entry) &&
-      (!query.unread || (!m.user && !m.read));
+      (!query.pending || m.handled != null || m.question || m.secret_entry);
     const partial = pool && !query.search && pool.messages.filter(matches);
     const next = exact || (partial?.length && { messages: partial, next: null }) ||
       (conversation && {messages:[]});
@@ -308,7 +307,6 @@ window.gentActivity = (api) => {
     if (
       query.chat !== next.chat ||
       query.tag !== next.tag ||
-      query.unread !== next.unread ||
       query.pending !== next.pending ||
       query.search ||
       conversation ||
@@ -361,7 +359,7 @@ window.gentActivity = (api) => {
         "aria-current",
         String(
           !editor &&
-            (key ? query[key] === value : !query.pending && !query.unread && !query.tag && !query.chat),
+            (key ? query[key] === value : !query.pending && !query.tag && !query.chat),
         ),
       );
       if (!key) b.setAttribute("aria-label", "#all-messages");
@@ -372,9 +370,7 @@ window.gentActivity = (api) => {
       side.append(b);
     };
     filter("Needs input", "pending", true, totals.pending, "circle-help");
-    filter("Unread", "unread", true, totals.unread, "bell");
-
-    filter("all-messages", null, null, null, "hash");
+    filter("all-messages", null, null, totals.unread, "hash");
     const manage = button("Tags", () => api.configure(null, true), "side-option");
     manage.prepend(icon("tag"));
     manage.setAttribute("aria-current", String(editor === "Tags"));
@@ -389,7 +385,6 @@ window.gentActivity = (api) => {
     }
     if (editor) center().title(editor, editor === "Tags" ? "tag" : "settings");
     else if (query.pending) center().title("Needs input", "circle-help");
-    else if (query.unread) center().title("Unread", "bell");
     else center().title(
       settings?.chats[query.chat]?.chat_tag?.name ||
         agents.find((a) => a.id === query.chat)?.name ||
@@ -464,17 +459,13 @@ window.gentActivity = (api) => {
     }
   }
   let livePage, seenTimer;
-  // Neither index should be swept by ordinary room activity. In Unread
-  // a deliberate hover can read just the message under the pointer.
-  const inRoom = () => (conversation || (!query.search && !query.unread)) &&
+  // Read receipts change dots and counts, never membership of a view.
+  const inRoom = () => (conversation || !query.search) &&
     !root.hidden && !api.editor() && api.focused();
   function visiblePosts(hover) {
-    const target = !conversation && query.unread && !query.search && hover?.closest("article.post");
-    if ((!inRoom() && !target) || !page || page !== livePage || renderedKey !== viewKey() ||
+    if (!inRoom() || !page || page !== livePage || renderedKey !== viewKey() ||
         settings?.inbox !== api.scope()) return new Set();
-    const visible = api.visibleBodies(feed, ".post .post-text", hover);
-    if (!target) return visible;
-    return new Set(visible.has(target.dataset.id) ? [target.dataset.id] : []);
+    return api.visibleBodies(feed, ".post .post-text", hover);
   }
   const reader = api.trackReading(hover => {
     const visible = visiblePosts(hover);
@@ -921,7 +912,7 @@ window.gentActivity = (api) => {
     feed.classList.toggle("thread-feed", !!conversation);
     feed.setAttribute("aria-label", conversation ? "Thread messages" : "Inbox messages");
     const rows = [];
-    if (shown.next)
+    if (shown.next && (conversation || !query.pending))
       rows.push(
         button(
           "Earlier messages",
@@ -1001,8 +992,6 @@ window.gentActivity = (api) => {
       }));
     } else if (query.pending) {
       blank.append(icon("circle-help", 36), el("h2", "No questions need input"));
-    } else if (query.unread) {
-      blank.append(icon("bell", 36), el("h2", "You’re all caught up"));
     } else {
       const target = room();
       blank.append(icon("inbox", 36), el("h2", "No messages here"));
@@ -1072,7 +1061,7 @@ window.gentActivity = (api) => {
     try {
       const [totals, recent] = await Promise.all([
         call("overview"),
-        quickFilter === "pending" ? api.questionPage({}, 1) : call("activity", quickFilter ? { [quickFilter]: true } : {}),
+        quickFilter === "pending" ? api.questionPage({}, 1) : call("activity"),
       ]);
       if (version !== generation || totals.inbox !== info.inbox) return;
       quickRows = recent.messages || [];
@@ -1100,13 +1089,12 @@ window.gentActivity = (api) => {
     for (const [key, label] of [
       ["", "All"],
       ["pending", "Needs input"],
-      ["unread", "Unread"],
     ]) {
       const b = button(label, async () => {
         if (quickFilter === key) return;
         quickFilter = key;
         const pool = (pages.get("recent") || pages.get(all))?.messages || [];
-        quickRows = pool.filter((m) => !key || (key === "pending" ? m.handled != null || m.question || m.secret_entry : !m.read && !m.user));
+        quickRows = pool.filter(m => !key || m.handled != null || m.question || m.secret_entry);
         lastRevision = null;
         center().paintDock();
         await sync(await call("revision"));
@@ -1195,6 +1183,11 @@ window.gentActivity = (api) => {
     preview,
     clearCache,
     fetchPage,
+    expandQuestions() {
+      if (!query.pending || conversation || !sourcePage?.next || depth > 1) return false;
+      depth = Infinity;
+      return true;
+    },
     cancelSearch() {
       clearTimeout(queryTimer);
       search.value = query.search || "";

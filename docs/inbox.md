@@ -17,9 +17,10 @@ it connected.
 
 The circle next to a chat’s messages uses its [Gent icon and color](providers.md#set-a-chat-icon-and-color). The chat can update that avatar independently of its hashtag.
 
-**Needs input** opens at the newest open question. Scroll up past the
-open questions to see **Handled**. Each group runs from oldest to newest.
-Reading a question never answers it. Each new subject starts a thread.
+**Needs input** opens at the newest open question. Gent loads older
+questions automatically, including ones you’ve already answered. Scroll up
+past the open questions to see **Handled**. Each group runs from oldest to
+newest. Reading a question never answers it. Each new subject starts a thread.
 Open any message and choose **Reply** to keep
 the conversation going, even after disconnecting the chat.
 
@@ -121,11 +122,11 @@ Save the edit to apply it. None of these actions deletes messages.
 
 ## Read and reply in Desktop
 
-Select **Needs input**, **Unread**, a shared tag or a chat tag. Click a
+Select **#all-messages**, **Needs input**, a shared tag or a chat tag. Click a
 hashtag on a message or a recognized hashtag in the text to open that
 filter. Use **Back** and **Forward** in the toolbar to return to a view. Search matches
-message text and sender names within the selected view. **Earlier messages**
-loads the next page.
+message text and sender names within the selected view. In rooms and
+threads, **Earlier messages** loads the next page.
 
 Chats, Inbox filters, tag rooms and threads open at the bottom. Scroll up
 to read history. Loading earlier messages keeps your place.
@@ -139,11 +140,13 @@ the count without moving the original post. Click a message or its reply count t
 in the main pane. **Back** returns to the filter, scroll position and draft
 you left. **Reply** targets the exact message you selected and keeps the
 reply in the same thread. In a shared room it goes only to that chat.
-Search, **Unread** and **Needs input** can take you directly to a reply.
+Search and **Needs input** can take you directly to a reply.
 If the original post was deleted, a surviving reply opens the thread.
 
-A red dot marks an unread message. After mouse, keyboard or touch activity
-in the focused app, Gent waits briefly to see where you stop.
+A blue dot marks an unread message. The count beside **#all-messages**
+shows how many are unread. Reading a message clears its dot and updates
+the count without removing the message. After mouse, keyboard or touch
+activity in the focused app, Gent waits briefly to see where you stop.
 
 - At the bottom of a chat, tag room or thread, seeing the last message
   marks the loaded conversation read through that message. Collapsed
@@ -151,8 +154,6 @@ in the focused app, Gent waits briefly to see where you stop.
 - While you’re scrolled up, only visible messages become read. New messages
   below you wait until you scroll down. **#all-messages** and **Needs input**
   always use this visible-message rule.
-- In **Unread**, hover over one message to mark it read. Letting the next
-  message slide under the pointer keeps it unread.
 - In search results and on paired devices, open a thread to read it.
   Returning focus to the app alone leaves messages unread.
 
@@ -199,7 +200,7 @@ in an empty room. In a shared tag such as `#builds`, a new message goes to
 **every connected chat assigned to the tag**. Expand the recipient list above
 the text box to check the names. Adding a tag to one post does not subscribe
 that chat. If membership changes while you type, review the new list before
-sending. `#all-messages`, **Unread** and **Needs input** remain
+sending. `#all-messages` and **Needs input** remain
 reply-only views.
 
 Choose **Reply** or **Answer** on a message to reach only its chat. In a

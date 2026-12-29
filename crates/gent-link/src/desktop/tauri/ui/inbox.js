@@ -833,8 +833,8 @@ window.gentInbox = (() => {
       held.clear();
     }
     function unread() {
-      // Recheck the hit on both samples. Scrolling, refreshing or removing
-      // a read message can put a different post under a stationary mouse.
+      // Recheck the hit on both samples. Scrolling or refreshing can
+      // put a different post under a stationary mouse.
       const hit = pointer && document.elementFromPoint(pointer.x, pointer.y);
       const hover = hit && hit.closest("article")?.dataset.id === pointer.id ? hit : null;
       return candidates(hover).filter(m => !m.user && !m.read && !held.has(m.id));
@@ -1021,8 +1021,8 @@ window.gentInbox = (() => {
     box.scrollTop = position.y;
   }
   async function pageThrough(query, depth, kind = "list", anchor) {
-    let messages = [],
-      next = null;
+    const messages = [];
+    let next = null;
     // A deep link can address a question older than the latest thread
     // page. Stop at its sequence even when the selected message was deleted.
     const version = generation;
@@ -1030,7 +1030,8 @@ window.gentInbox = (() => {
     while (loaded < depth || (anchor?.seq && next > anchor.seq)) {
       loaded++;
       const page = await call(kind, { ...query, after: next });
-      messages = messages.concat(page.messages);
+      messages.push(...page.messages);
+      if (page.next && next && page.next >= next) throw Error("Inbox history did not advance. Try again.");
       next = page.next;
       if (!next || generation !== version) break;
     }
@@ -1040,6 +1041,9 @@ window.gentInbox = (() => {
   // outstanding request off the first page. A concurrent change can appear
   // in both reads, so keep only one copy per ID.
   async function questionPage(query, depth) {
+    // Paint the latest page of each group first. The full view follows
+    // both cursors to the end, independent of read or handled state.
+    // The four-card Control Center only needs the first page.
     const [open, done] = await Promise.all([false, true].map(handled =>
       pageThrough({...query, handled}, depth, "activity")));
     const entries = new Map();
@@ -1047,6 +1051,11 @@ window.gentInbox = (() => {
       if (m.handled != null || m.question || m.secret_entry) entries.set(m.id, m);
     const messages = [...entries.values()].sort((a,b) => b.seq - a.seq);
     return {messages, next:open.next || done.next};
+  }
+  function expandHistory(version, expand) {
+    requestAnimationFrame(() => {
+      if (version === generation && !root.hidden && view === "list" && expand()) void load();
+    });
   }
   let activeMessage, listPosition, pairedPage;
   const pairedReader = mobile && trackReading(() => {
@@ -1163,7 +1172,13 @@ window.gentInbox = (() => {
           "ib-empty",
         ),
       );
-    if (page.next)
+    if (page.next && pending && !opened && listDepth === 1) {
+      expandHistory(version, () => {
+        listDepth = Infinity;
+        return true;
+      });
+    }
+    if (page.next && !pending)
       list.prepend(
         button("Older threads", () => {
           listDepth++;
@@ -1323,6 +1338,7 @@ window.gentInbox = (() => {
         );
       if (activity) {
         await desktop.load(config, data, directory);
+        if (data[0].next) expandHistory(version, desktop.expandQuestions);
         return;
       }
       root.classList.remove("activity");

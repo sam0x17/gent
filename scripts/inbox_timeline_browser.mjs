@@ -28,19 +28,19 @@ export async function checkTimeline(page, mobile, post) {
     } else await page.evaluate(p => window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
   };
   const earlier = box.getByRole("button",{name:mobile ? "Older threads" : "Earlier messages"});
-  const grouped = (limit = roots.length) => [false,true].flatMap(open =>
-    roots.filter(m => m.needs_input === open).slice(-limit).map(m => m.id));
+  const grouped = () => [false,true].flatMap(open =>
+    roots.filter(m => m.needs_input === open).map(m => m.id));
   await channel(true);
   await box.locator(".ib-section").first().waitFor();
-  await earlier.waitFor();
-  assert.deepEqual(await ids(box), grouped(20));
+  // No manual page expansion, including with more than one page of
+  // open questions and more than one page of historical questions.
+  await item(box,roots[0]).waitFor({state:"attached"});
+  assert.equal(await earlier.count(),0);
   await atBottom(box);
-  await earlier.click();
-  await item(box,roots[0]).waitFor();
   assert.deepEqual(await ids(box), grouped());
   assert.deepEqual(await box.locator(".ib-section").allTextContents(), ["Handled", "Needs input"]);
   if (!mobile) {
-    const open = roots.findLast(m => m.needs_input);
+    const open = roots.find(m => m.needs_input);
     const control = item(box,open).getByRole("checkbox", {name:"Handled",exact:true});
     await control.check();
     await item(box,open).locator('.completion[aria-busy="false"][aria-checked="true"]').waitFor();
@@ -48,7 +48,7 @@ export async function checkTimeline(page, mobile, post) {
     assert.equal(open.needs_input, false);
     assert.deepEqual(await ids(box), grouped());
     await control.uncheck();
-    await box.locator('.post:last-child[data-id="' + open.id + '"]').waitFor();
+    await box.locator('.ib-section ~ .ib-section + .post[data-id="' + open.id + '"]').waitFor();
     assert.equal(open.needs_input, true);
     assert.deepEqual(await ids(box), grouped());
   }
@@ -76,7 +76,9 @@ export async function checkTimeline(page, mobile, post) {
   await page.mouse.move(480, 440);
   await page.waitForTimeout(600);
   assert(replies.every(m => !m.read), "a collapsed thread was marked read");
-  assert.equal(roots[0].read, false, "mixed feed cleared offscreen questions");
+  // This item is on the loaded page, above the visible rows. The oldest
+  // question may have been in view while we flipped its Handled state.
+  assert.equal(roots.at(-15).read, false, "mixed feed cleared offscreen questions");
   await box.evaluate(b => { b.scrollTop -= 100; });
   const before = await box.evaluate(b => b.scrollTop);
   await item(box,last).locator(mobile ? "button" : ".thread-link").first().click();

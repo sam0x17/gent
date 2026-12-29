@@ -1795,7 +1795,10 @@ async function alerts() {
       const a = req.action;
       if (!a) return {};
       if (["revision", "settings"].includes(a.kind)) return settings();
-      if (a.kind === "overview") return { inbox:"test", pending:pending.filter(m => m.needs_input).length };
+      if (a.kind === "overview") return {
+        inbox:"test", pending:pending.filter(m => m.needs_input).length,
+        unread:pending.filter(m => !m.user && !m.read).length,
+      };
       if (a.kind === "list" || a.kind === "activity") {
         const messages = pending.filter(m => (!a.thread || a.thread === m.thread) &&
             (!a.unread || (!m.user && !m.read)) &&
@@ -1992,24 +1995,32 @@ async function alerts() {
       });
       await page.waitForTimeout(500);
       assert.equal(background.read, false);
-      // In Unread the row under the mouse can disappear after the receipt.
-      // Don't clear the adjacent row that moves into its place.
-      const other = Object.assign(update("Keep this unread"), {notify:false});
+      // A read receipt changes the dot in place. Neither a question nor
+      // an ordinary update disappears or moves when read.
       const hover = Object.assign(post("Read me without answering"), {notify:false});
-      await page.evaluate(() => window.gentInbox.desktop.channel({unread:true}));
+      await page.evaluate(() => window.gentInbox.desktop.home());
+      assert.equal(await page.locator('#side-list [title="Unread"]').count(),0);
+      assert.equal(await page.locator("#dock").getByRole("button",{name:"Unread",exact:true}).count(),0);
       const unreadRow = m => feed.locator('[data-id="' + m.id + '"]');
-      await unreadRow(other).locator(".post-text").hover();
-      await page.mouse.move(5, 5);
-      await page.waitForTimeout(600);
-      assert.equal(other.read, false, "quick pass marked a message read");
-      assert.equal(hover.read, false, "opening Unread cleared visible messages");
+      const unreadCount = () => pending.filter(m => !m.user && !m.read).length;
+      const count = page.locator('#side-list [aria-label="#all-messages"] .badge');
+      const checkCount = () => count.filter({
+        hasText:new RegExp("^" + unreadCount() + "$"),
+      }).waitFor({state:"attached"});
+      await checkCount();
+      const initial = unreadCount();
+      const beforeRead = await unreadRow(hover).elementHandle();
       await unreadRow(hover).locator(".post-text").hover();
-      await page.waitForTimeout(700);
-      assert.equal(hover.read, true, "dwelling on an Unread message should read it");
+      await unreadRow(hover).locator('.unread-dot[hidden][aria-busy="false"]').waitFor({state:"attached"});
+      assert.equal(hover.read, true);
       assert.equal(hover.needs_input, true);
-      await unreadRow(hover).waitFor({state:"detached"});
-      await page.waitForTimeout(600);
-      assert.equal(other.read, false, "stationary mouse cleared another row");
+      assert(unreadCount() < initial);
+      await checkCount();
+      await page.evaluate(() => window.gentInbox.load());
+      assert.equal(await beforeRead.evaluate(el => el.isConnected),true);
+      await page.evaluate(() => window.gentInbox.desktop.idle());
+      const other = Object.assign(update("Read this update"), {notify:false});
+      await unreadRow(other).locator(".post-text").waitFor();
       // A refresh overlay can cover the center of the body while its
       // left edge is plainly visible and directly under the cursor.
       const body = unreadRow(other).locator(".post-text");
@@ -2023,10 +2034,12 @@ async function alerts() {
         document.body.append(cover);
       });
       await body.hover({position:{x:8,y:8}});
-      await unreadRow(other).waitFor({state:"detached"});
+      await unreadRow(other).locator('.unread-dot[hidden][aria-busy="false"]').waitFor({state:"attached"});
       assert.equal(other.read, true);
+      assert.equal(await unreadRow(other).count(),1);
       await page.locator("#reading-test-cover").evaluate(el => el.remove());
       await page.evaluate(() => window.gentInbox.desktop.channel({pending:true}));
+      await unreadRow(hover).locator(".unread-dot[hidden]").waitFor({state:"attached"});
       const question = feed.locator('[data-id="' + ask.id + '"]');
       await question.locator(".post-text").scrollIntoViewIfNeeded();
       const beforeThread = await feed.evaluate(n => n.scrollTop);
