@@ -635,8 +635,11 @@ def exercise_panel(process, tray, publisher, cli, home, areas):
             focus_other()
             close, document, native = open_panel()
             panel_geometry(process, native, areas[0], areas[0].width // 2, areas[0].height // 2)
-            toolbar = pyatspi.findAncestor(close, lambda item: item.getRole() in
-                                          (pyatspi.ROLE_LANDMARK, pyatspi.ROLE_TOOL_BAR))
+            # As in tray_content, the close button's cached AT-SPI parent
+            # can refer to the document retired on the previous dismissal.
+            toolbar = pyatspi.findDescendant(document, lambda item:
+                item.getRole() in (pyatspi.ROLE_LANDMARK, pyatspi.ROLE_TOOL_BAR) and
+                find(pyatspi.ROLE_PUSH_BUTTON, "Close dashboard panel", root=item, exact=True))
             assert toolbar and find(pyatspi.ROLE_HEADING, "Gent Dashboards", root=toolbar, exact=True), \
                 "expected the branded Gent Dashboards heading in the tray toolbar"
             first_card = find(pyatspi.ROLE_ARTICLE, title, root=document, exact=True)

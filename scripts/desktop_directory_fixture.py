@@ -97,7 +97,20 @@ def keyboard_menu(process, remote):
                                               exact=True, showing=False), "remote node menu trigger")
     trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     assert trigger.queryComponent().grabFocus()
-    wait_for(process, lambda: trigger.getState().contains(pyatspi.STATE_FOCUSED), "node menu trigger focused")
+    # AT-SPI reports focus before WebKit has finished scrolling the narrow
+    # table. Wait for two matching screen positions before sending the one
+    # real ArrowDown, otherwise its menu can open outside the scrollport.
+    previous = None
+    def focused_trigger():
+        nonlocal previous
+        box = trigger.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        current = (box.x, box.y, box.width, box.height)
+        state = trigger.getState()
+        ready = state.contains(pyatspi.STATE_FOCUSED) and state.contains(pyatspi.STATE_SHOWING)
+        stable = ready and current == previous
+        previous = current if ready else None
+        return stable
+    wait_for(process, focused_trigger, "visible, focused node menu trigger after scrolling")
     subprocess.run(["xdotool", "key", "Down"], check=True)
     def focused_item(label):
         item = find(pyatspi.ROLE_MENU_ITEM, label, exact=True)
