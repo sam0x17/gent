@@ -185,13 +185,25 @@ export function privateFixture() {
     finish();
     await field.waitFor({state:"detached"});
     assert.equal(await old.evaluate(input => input.value), "");
+    // A transient review failure must recover without a click. A new
+    // review is read-only, and cannot silently retry an earlier send.
+    mismatch = true;
+    add();
+    await card.getByText(/Checking again automatically/).waitFor();
+    const attempts = reviews.length;
+    mismatch = false;
+    await field.waitFor({timeout:6500});
+    assert.equal(reviews.length, attempts + 1);
+    assert.equal(sent.length, 2);
+    finish();
+    await field.waitFor({state:"detached"});
     add(3);
     await field.fill("discard");
     await field.waitFor({state:"detached", timeout:6000});
     await row().getByText(/Expired/).waitFor();
     assert.equal(await row().getByRole("button", {name:"Check again"}).count(), 0);
     assert.equal(sent.length, 2);
-    console.log("PASS private mouse press, clearing, single submission, delayed and missing receipts, destination change, competing answer and expiry");
+    console.log("PASS private mouse press, clearing, single submission, delayed and missing receipts, destination change, automatic review retry, competing answer and expiry");
   }
   return { handle, test };
 }

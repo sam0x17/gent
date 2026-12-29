@@ -16,8 +16,7 @@ window.gentInbox = (() => {
     pending = false;
   let generation = 0,
     listDepth = 1,
-    threadDepth = 1,
-    sending = false;
+    threadDepth = 1;
   const el = (tag, text, cls) => {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -535,42 +534,56 @@ window.gentInbox = (() => {
         d.id = uuid();
       }
       const action = mode === "room" ? (m.direct ? "direct" : "send") : "reply";
-      progress?.("Sending…");
-      await call(action, { ...request, request_id: d.id });
+      // Only an ordinary, completely assembled submission can be retried.
+      // Preserve the exact ID, audience, attachment references and answers.
+      const payload = { ...request, request_id: d.id };
+      const delays = [1000, 3000];
+      for (let attempt = 0; ; attempt++) {
+        progress("Sending…");
+        try {
+          return await call(action, payload);
+        } catch (error) {
+          const transient = [
+            "Inbox busy. Try again.", "Supervisor unavailable", "No receipt yet. Retry this submission.",
+            "Gent Inbox is unavailable. Try again.",
+          ].includes(error.message) || (mobile && (error.name === "TimeoutError" || error instanceof TypeError));
+          if (!transient || attempt >= delays.length) throw error;
+          progress("Connection interrupted · Retrying…");
+          await new Promise(resolve => setTimeout(resolve, delays[attempt]));
+        }
+      }
     };
   }
-  async function submit(m, mode, choice) {
-    if (sending || (mode !== "text" && desktop?.answering(m.id))) return;
-    const d = mode === "choice" && desktop ? {} : draftFor(m.id);
+  function restoreDraft(id, d) {
+    const current = drafts.get(id);
+    if (current && (current.text || current.extra?.length || count(current) ||
+        Object.values(current.values).some(v => String(v).length)))
+      throw Error("Finish or clear your current draft before editing the previous message.");
+    drafts.set(id, d);
+  }
+
+  function submit(m, mode, choice, background = false) {
+    if (mode !== "text" && outbox.answering(m.id)) return;
+    // A choice must never send or discard text currently being typed.
+    const d = mode === "choice" ? {} : draftFor(m.id);
     const deliver = submission(m, mode, choice, d);
-    if (desktop) {
-      const files = mode === "form" ? count(d) : d.extra?.length;
-      const preview = mode === "choice" ? (typeof choice === "boolean" ? choice ? "Yes" : "No" : choice)
-        : d.text || (mode === "form" ? "Form answers" : d.extra?.map(item => item.file.name).join(", "));
-      if (mode !== "choice") drafts.delete(m.id);
-      desktop.enqueue({m, mode, draft:d, preview, files, deliver});
-      if (banner?.dataset.messageId === m.id) dismiss();
-      return;
+    const items = mode === "form" ? [...d.files.values()].flat() : d.extra || [];
+    const attachments = items.map(({file}) => ({ name:file.name, byte_length:file.size }));
+    if (mode === "text" && !d.text.trim() && !attachments.length) throw Error("Write a reply first.");
+    const preview = mode === "choice" ? (typeof choice === "boolean" ? choice ? "Yes" : "No" : choice)
+      : d.text || (mode === "form" ? "Form answers" : "Attached " + attachments.map(f => f.name).join(", "));
+    if (mode !== "choice") drafts.delete(m.id);
+    const job = {m, mode, draft:d, preview, attachments, files:items.length, deliver, background};
+    if (desktop) desktop.enqueue(job);
+    else {
+      if (!background && mode !== "choice") replaceComposer(m);
+      outbox.enqueue(job);
     }
-    sending = true;
-    root.inert = true;
-    try {
-      await deliver();
-      if (mode !== "choice" || !(d.text || d.extra?.length)) drafts.delete(m.id);
-      if (banner?.dataset.messageId === m.id) dismiss();
-      active = null;
-      thread = m.thread;
-      view = "list";
-      threadDepth = 1;
-      await load();
-    } finally {
-      root.inert = false;
-      sending = false;
-    }
+    if (banner?.dataset.messageId === m.id) dismiss();
   }
   function quick(m, box, sendChoice) {
     box.dataset.answerFor = m.id;
-    box.inert = !!desktop?.answering(m.id);
+    box.inert = outbox.answering(m.id);
     const f = m.fields[0];
     for (const v of f.kind === "yes_no" ? [true, false] : f.options) {
       box.append(button(typeof v === "boolean" ? (v ? "Yes" : "No") : v, () => sendChoice(v), "ib-choice"));
@@ -588,16 +601,18 @@ window.gentInbox = (() => {
       quick(m, choices, (v) => submit(m, "choice", v));
       card.append(choices);
     } else if (m.needs_input && !m.resolution && m.fields.length) {
-      card.dataset.answerFor = m.id;
-      card.inert = !!desktop?.answering(m.id);
+      const form = el("div");
+      form.dataset.answerFor = m.id;
+      form.inert = outbox.answering(m.id);
+      card.append(form);
       for (const f of m.fields) {
         const box = el("fieldset");
         box.append(el("legend", f.label));
         control(box, f, d, refreshers);
-        card.append(box);
+        form.append(box);
       }
       refreshers.forEach((fn) => fn());
-      card.append(
+      form.append(
         button(
           "Send answers",
           () => {
@@ -665,7 +680,8 @@ window.gentInbox = (() => {
             ? "Withdrawn"
             : m.delivery
               ? {
-                  pending: "Delivery pending",
+                  pending: "Awaiting node receipt",
+                  at_node: "Received by node · Awaiting chat acknowledgment",
                   delivered: "Delivered",
                   refused: "Refused",
                   expired: "Expired",
@@ -899,6 +915,16 @@ window.gentInbox = (() => {
         void refreshActivity();
       }
     }
+  }
+  // Replace just this card on send or edit. Never lock the whole Inbox
+  // while an upload, daemon response or a different conversation is pending.
+  function replaceComposer(m) {
+    if (!pairedPage || pairedPage.thread !== m.thread || !pairedPage.detail.isConnected) return;
+    const {detail, messages} = pairedPage;
+    const current = messages.find(row => row.id === m.id);
+    const card = [...detail.children].find(row => row.dataset.id === m.id);
+    if (!current || !card) return;
+    card.replaceWith(message(current, messages));
   }
   function message(m, messages) {
     const card = el("article");
@@ -1158,7 +1184,9 @@ window.gentInbox = (() => {
           }),
         );
       if (!opened.messages.some(m => m.id === active)) active = opened.messages[0]?.id;
+      outbox.reconcile(opened.messages);
       for (const m of timeline(opened.messages)) detail.append(message(m, opened.messages));
+      detail.append(...outbox.rows());
     } else detail.append(el("div", "Select a thread to read and reply.", "ib-empty"));
     layout.append(list, detail);
   }
@@ -1174,6 +1202,7 @@ window.gentInbox = (() => {
     drafts.clear();
     listPosition = null;
     desktop?.clearCache();
+    if (mobile) outbox.clear();
     if (mobile) { pairedReader.reset(); pairedPage = null; pairedReactions.clear(); }
     profileRevision = deletionCursor = undefined;
     window.gentIcons?.setProfiles([]);
@@ -1426,11 +1455,11 @@ window.gentInbox = (() => {
       quick(m, buttons, async (v) => {
         if (!visible()) return review();
         const check = () => call("list", { thread: m.thread });
-        const latest = await (desktop ? desktop.checkQuestion(m, check) : check());
+        const latest = await outbox.checkQuestion(m, check);
         if (!latest || card !== banner) return;
         if (!latest.messages.some((a) => a.id === m.id && a.needs_input) || !visible()) return review();
         try {
-          await submit(m, "choice", v);
+          submit(m, "choice", v, true);
         } catch (e) {
           await review();
           throw e;
@@ -1526,6 +1555,7 @@ window.gentInbox = (() => {
     for (const id of ids) drafts.delete(id);
     if (ids.has(active)) active = null;
     desktop?.forgetMessages(ids);
+    if (mobile) outbox.forget(ids);
   }
   async function checkDeletions(info) {
     const target = info.deleted_through || 0;
@@ -1543,7 +1573,7 @@ window.gentInbox = (() => {
     return (card?.state === "pending" || card?.receipt === "waiting") && card.expires_at * 1000 <= Date.now();
   }
   async function poll() {
-    if (polling || sending || (!token && mobile) || (!mobile && !window.gent)) return;
+    if (polling || (!token && mobile) || (!mobile && !window.gent)) return;
     polling = true;
     try {
       const info = await call("revision");
@@ -1553,8 +1583,9 @@ window.gentInbox = (() => {
       const expired = desktop ? desktop.expired() : pairedPage?.messages.some(entryExpired);
       if (desktop && desktopVisible) void desktop.sync(info);
       const needsPage = () => view === "list" && !root.hidden &&
-        (expired || config?.revision !== info.revision || config?.handling_revision !== info.handling_revision ||
-         config?.reaction_revision !== info.reaction_revision) && !sending && !refreshing;
+        (expired || outbox.needsRefresh() || error.dataset.refresh || config?.revision !== info.revision ||
+         config?.handling_revision !== info.handling_revision ||
+         config?.reaction_revision !== info.reaction_revision) && !refreshing;
       // Render incoming room posts before deciding whether an alert is
       // redundant. Background alerts never wait for the activity feed.
       const presented = desktop?.inRoom() && needsPage();
@@ -1607,6 +1638,7 @@ window.gentInbox = (() => {
     ? null
     : window.gentActivity({
         root,
+        el,
         error,
         call,
         send,
@@ -1645,13 +1677,25 @@ window.gentInbox = (() => {
         editor: () => (view === "settings" ? (manageTags ? "Tags" : "Inbox settings") : null),
         scope: () => scope,
         refresh: refreshActivity,
-        restoreDraft(id, d) {
-          const current = drafts.get(id);
-          if (current && (current.text || current.extra?.length || count(current) || Object.values(current.values).some(v => String(v).length)))
-            throw Error("Finish or clear your current draft before editing the previous message.");
-          drafts.set(id, d);
-        },
+        restoreDraft,
       });
+  const outbox = desktop?.outbox || window.gentOutbox(
+    {root, el, button, group, uuid, fail, refresh:refreshActivity}, {
+      container: () => pairedPage?.detail,
+      visible: m => thread === m.thread,
+      rowFor(j) {
+        const row = el("article");
+        const heading = line(el("strong", "You"), when({at:Date.now() / 1000}));
+        row.append(heading, el("p", j.preview, "ib-message"));
+        for (const file of j.attachments) row.append(el("p", file.name));
+        return {row, body:row, heading};
+      },
+      edit(m, d) {
+        if (active !== m.id) throw Error("Select the original message first.");
+        restoreDraft(m.id, d);
+        replaceComposer(m);
+      },
+    });
   if (mobile) {
     token = sessionStorage.getItem("gent-inbox");
     if (token) start();

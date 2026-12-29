@@ -514,8 +514,11 @@ impl Store {
         let mut session = self.network_session(&tx, state);
         session.timestamp = timestamp;
         let replies = replies::flush(&session)?;
-        let queued = session.queue_presence()? || replies;
+        let mut scan = self.inbox_delivery_scan;
+        let repaired = session.repair_inbox_delivery(&mut scan)?;
+        let queued = session.queue_presence()? || replies || repaired;
         tx.commit()?;
+        self.inbox_delivery_scan = scan;
         if queued {
             self.sync_wakeup.notify_one();
         }

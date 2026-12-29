@@ -216,11 +216,28 @@ file fields and **Send answers**. Drafts and pending file selections stay
 with their target message while switching views in this window. Quitting
 Desktop discards unsent drafts and work still waiting in the window.
 
-Desktop clears the composer immediately so you can keep typing. The
-outgoing row shows the destination and any wait or upload progress.
-**Accepted** means the daemon has taken the message. Check its delivery
-status in the conversation. Sends in one conversation stay in order,
-and a large file upload leaves other chats free to send text.
+Your message appears in the conversation immediately. When you reply
+from a room or a filter that hides replies, Desktop opens the thread.
+Use **Back** to return to the previous view. Sending a new post while
+searching a room opens the room without the search filter.
+
+You can keep typing or switch conversations during a send. The outgoing
+row shows the destination and upload progress. Sends to the same chat
+stay in order. Other chats can send text during a large upload. If the
+connection drops or Gent is busy, the app retries the same submission
+up to twice. A delayed refresh leaves the local copy in place.
+
+- **Accepted** means the local daemon has saved the submission.
+- **Awaiting node receipt** means Gent is waiting for confirmation from
+  the receiving node. Keep the sending node online so it can retry.
+- **Received by node** means the message reached the chat's Gent mailbox.
+  An older node may skip this status.
+- **Delivered** means Gent recorded a chat acknowledgment. The chat may
+  still be working on your request.
+
+If Desktop cannot verify a private entry request, leave it visible in
+the focused app. Desktop checks again after three seconds and gradually
+increases the delay to 30 seconds. It never resubmits a private value.
 
 If a send is unconfirmed, check **Inbox → #all-messages** or the original
 conversation. **Retry** repeats the same request with the same recipients.
@@ -335,8 +352,8 @@ gent inbox reply "$message_id" \
 Each message allows up to four selected files and 32 MiB per file.
 The app checks type and size and submits one reply after every import
 succeeds. File numbers in the reply refer to the attachment IDs in message
-order. Paths stay on the selecting device. **Delivered** confirms receipt of
-the message. File downloads have their own verification through
+order. Paths stay on the selecting device. **Delivered** covers the
+message only. File downloads have their own verification through
 `gent_file_status`. Pending, refused and expired replies stay in the thread.
 
 ## Agent behavior

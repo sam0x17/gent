@@ -80,7 +80,24 @@ async function paired() {
   assert.equal(await find("Mark read").count(),1);
   assert.equal(await question.locator(".unread-dot").isVisible(),true);
   assert.equal(await question.locator('.reactions [aria-pressed=true]').innerText(),"✅");
+  let submit;
+  const wait = new Promise(done => { submit = done; });
+  const holdReply = async route => {
+    if (route.request().postDataJSON().action?.kind === "reply") await wait;
+    await route.continue();
+  };
+  await page.route("**/api", holdReply);
   await find("No").first().dblclick();
+  const local = page.locator(".ib-thread .outgoing-row");
+  await local.getByText("No", {exact:true}).waitFor();
+  assert.equal(await page.locator("#inbox").evaluate(box => box.inert), false);
+  const questionId = await question.getAttribute("data-id");
+  await click("‹ Back");
+  await page.locator('.ib-thread-tile[data-id="' + questionId + '"] > button').click();
+  await local.getByText("No", {exact:true}).waitFor();
+  submit();
+  await local.waitFor({state:"detached"});
+  await page.unroute("**/api", holdReply);
   await page.getByText("Answered", { exact: true }).first().waitFor();
   await click("‹ Back");
   await page.locator(".ib-list button").filter({hasText:"Run tests?"}).filter({hasText:"Handled"}).first().waitFor();
@@ -117,8 +134,9 @@ async function paired() {
     await route.continue();
   });
   await click("Send answers");
-  await page.getByText(/Upload interrupted/).waitFor();
-  await click("Send answers");
+  await local.getByText(/Upload interrupted/).waitFor();
+  await local.getByRole("button", {name:"Retry"}).click();
+  await local.waitFor({state:"detached"});
   await page
     .getByText(/Rerun\? — No/)
     .first()
@@ -981,9 +999,12 @@ async function roomMessages(page) {
   assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
   await page.setViewportSize({width:1280, height:820});
   await page.locator("#sidebar").waitFor();
+  await search.fill("other-filter");
+  await page.getByRole("button", {name:"Clear search", exact:true}).waitFor();
   await draft.fill("Private QA check");
   await draft.press("Enter");
-  await page.locator(".post-text").filter({hasText:"Private QA check"}).waitFor();
+  assert.equal(await search.inputValue(), "");
+  await page.locator(".post:not(.outgoing-row) .post-text").filter({hasText:"Private QA check"}).waitFor();
   await idle();
   await page.waitForFunction(() => document.activeElement === document.querySelector(".compose-bar textarea"));
   await open("builds");
@@ -993,7 +1014,7 @@ async function roomMessages(page) {
     name:"room.txt",mimeType:"text/plain",buffer:Buffer.from("synthetic"),
   });
   await page.locator(".send").click();
-  const sent = page.locator(".feed .post").filter({has:page.locator(".post-text").filter({hasText:"Room check"})});
+  const sent = page.locator(".feed .post:not(.outgoing-row)").filter({has:page.locator(".post-text").filter({hasText:"Room check"})});
   await sent.first().waitFor();
   await idle();
   assert.equal(await sent.count(),1);
@@ -1014,7 +1035,53 @@ async function roomMessages(page) {
     await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"room.png")});
   await builder.getByRole("button",{name:"Reply",exact:true}).click();
   assert.equal(await draft.inputValue(),"Only for Builder");
+  // Fail the first send transiently and then withhold the accepted message
+  // from the thread. A successful *stale* read must not remove the local row.
+  await page.evaluate(() => {
+    const send = window.gent.send;
+    window.replyAttempts = [];
+    window.threadRead = "stale";
+    window.gent.send = async m => {
+      const a = m.request?.action;
+      const result = data => dispatchEvent(new CustomEvent("gent-message", {
+        detail:{page:"inbox",ticket:m.ticket,...data},
+      }));
+      if (a?.kind === "reply" && a.text === "Only for Builder") {
+        window.replyAttempts.push(JSON.stringify(a));
+        if (window.replyAttempts.length === 1) return result({error:"Inbox busy. Try again."});
+      }
+      if (a?.kind === "list" && a.thread && window.threadRead) {
+        if (window.threadRead === "failed") return result({error:"Fixture read interrupted"});
+        const value = await window.fixtureInbox(m.request);
+        value.result.messages = value.result.messages.filter(row => row.text !== "Only for Builder");
+        return result(value);
+      }
+      return send(m);
+    };
+  });
   await draft.press("Enter");
+  const inThread = page.locator(".thread-feed .post-text").filter({hasText:"Only for Builder"});
+  const staged = page.locator(".thread-feed .outgoing-row");
+  await staged.getByText(/Retrying/).waitFor();
+  assert.equal(await inThread.count(),1);
+  await draft.fill("Next reply");
+  await staged.getByText(/Accepted/).waitFor();
+  await page.evaluate(() => window.gentInbox.load());
+  assert.equal(await inThread.count(),1);
+  assert.equal(await draft.inputValue(),"Next reply");
+  await page.evaluate(() => {window.threadRead="failed"; return window.gentInbox.load();});
+  assert.equal(await inThread.count(),1);
+  assert.equal(await staged.getByText("Retry",{exact:true}).count(),0);
+  await page.evaluate(() => {window.threadRead=null;});
+  await staged.waitFor({state:"detached",timeout:8000});
+  assert.equal(await inThread.count(),1);
+  assert.equal(await draft.inputValue(),"Next reply");
+  const attempts = await page.evaluate(() => window.replyAttempts);
+  assert.equal(attempts.length,2);
+  assert.equal(attempts[0],attempts[1]);
+  await draft.fill("");
+  await page.locator(".thread-back").click();
+  await sent.locator(".post-text").click();
   const discussion = builder.locator(".thread-link").filter({hasText:"1 reply"});
   await discussion.waitFor();
   await idle();
@@ -1089,7 +1156,7 @@ async function directMessages(page) {
     name:"direct.txt",mimeType:"text/plain",buffer:Buffer.from("synthetic"),
   });
   await draft.press("Enter");
-  const post = page.locator(".feed .post").filter({hasText:"Directory question"});
+  const post = page.locator(".feed .post:not(.outgoing-row)").filter({hasText:"Directory question"});
   await post.first().waitFor();
   assert.equal(await post.count(),1);
   assert.equal(await post.locator(".attachment").count(),1);
@@ -1228,11 +1295,13 @@ async function delayedActions(page) {
   await draft.fill("Slow first");
   await draft.press("Enter");
   await outgoing.filter({hasText:"Slow first"}).waitFor();
+  assert.equal(await posts("Slow first").count(), 1);
   assert.equal(await draft.inputValue(), "");
   assert.equal(await draft.evaluate(n => n === document.activeElement && !n.closest("[inert]")),true);
   await draft.fill("Fast second");
   await draft.press("Enter");
   await outgoing.filter({hasText:"Fast second"}).waitFor();
+  assert.deepEqual((await page.locator(".feed .post-text").allTextContents()).slice(-2), ["Slow first","Fast second"]);
   await draft.fill("Third draft");
   await side("builder").click();
   await idle();
@@ -1253,7 +1322,7 @@ async function delayedActions(page) {
   await outgoing.getByText("Fixture refused direct").waitFor();
   const firstId = await page.evaluate(() => window.heldRequestId);
   await outgoing.getByRole("button",{name:"Retry"}).click();
-  await posts("Rejected once").waitFor();
+  await page.locator(".feed .post:not(.outgoing-row) .post-text").filter({hasText:"Rejected once"}).waitFor();
   assert.equal(await draft.inputValue(),"Keep while retrying");
   assert.equal(await page.evaluate(() => window.directRequests.at(-1)), firstId);
 
@@ -1291,6 +1360,7 @@ async function delayedActions(page) {
   assert.equal(await draft.inputValue(), "Different chat");
   await draft.press("Enter");
   await posts("Different chat").waitFor();
+  await outgoing.waitFor({state:"detached"});
   await finish(false);
   await side("qa").click();
   await outgoing.filter({hasText:"Fixture refused chunk"}).waitFor();
@@ -1302,6 +1372,7 @@ async function delayedActions(page) {
   await page.getByRole("button",{name:"Remove waiting.txt"}).waitFor();
   await draft.press("Enter");
   await posts("Attachment for QA").waitFor();
+  await outgoing.waitFor({state:"detached"});
 
   // Simulate a lost bridge response after the daemon has accepted the
   // request. A poll must clear the local copy even before the timeout.
@@ -1324,7 +1395,7 @@ async function delayedActions(page) {
   assert.equal(await draft.inputValue(), "Do not replace this");
   await draft.fill("After lost receipt");
   await draft.press("Enter");
-  await posts("After lost receipt").waitFor();
+  await page.locator(".feed .post:not(.outgoing-row) .post-text").filter({hasText:"After lost receipt"}).waitFor();
   await finish(false);
   await outgoing.waitFor({state:"detached"});
   assert.equal(await posts("Accepted before receipt").count(), 1);

@@ -6,6 +6,8 @@ use gent_protocol::inbox::{Action, Activity, DEFAULT_PROMPT, Enrollment, Field, 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 mod deletion;
+mod delivery;
+pub(super) use delivery::DeliveryScan;
 mod forms;
 mod handling;
 mod markers;
@@ -229,6 +231,8 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         CREATE TABLE IF NOT EXISTS human_outbox(event TEXT PRIMARY KEY,away INTEGER);
         CREATE TRIGGER IF NOT EXISTS human_event_done AFTER DELETE ON network_events BEGIN DELETE FROM human_outbox WHERE event=OLD.id; END;
         CREATE INDEX IF NOT EXISTS human_submission ON human_items(json_extract(doc,'$.submission')) WHERE k GLOB 'm/*';
+        CREATE INDEX IF NOT EXISTS human_outgoing ON human_items(json_extract(doc,'$.at'),seq)
+            WHERE k GLOB 'm/*' AND json_extract(doc,'$.user')=1;
         CREATE TABLE IF NOT EXISTS human_peers(peer TEXT PRIMARY KEY,link BLOB NOT NULL,cursor INTEGER NOT NULL,availability INTEGER,seen INTEGER);
         CREATE TABLE IF NOT EXISTS human_advertised(
             peer TEXT PRIMARY KEY REFERENCES network_links(peer) ON DELETE CASCADE,

@@ -46,7 +46,7 @@ export async function messageFormatting(page, dragCopy) {
   assert.equal(await page.locator(".compose-box .attachment").count(),2);
   assert.equal(await draft.inputValue(), body);
   await draft.press("Enter");
-  const row = page.locator(".feed .post").filter({hasText:"Release check"});
+  const row = page.locator(".feed .post:not(.outgoing-row)").filter({hasText:"Release check"});
   const text = row.locator(".post-text");
   await text.waitFor();
   assert.equal(await row.locator(".attachment").count(), 2);

@@ -13,6 +13,8 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     const failed = copies.filter((m) => ["refused", "expired"].includes(m.delivery)).length;
     heading.append(window.gentOwner.label(), api.when(first),
       el("small", delivered + " of " + copies.length + " delivered"));
+    const waiting = copies.filter(m => m.delivery === "at_node").length;
+    if (waiting) heading.append(el("small", waiting + " awaiting chat acknowledgment"));
     if (failed) heading.append(el("small", failed + " failed", "attention"));
     const body = el("div", null, "post-text rich-text");
     body.dataset.messageText = first.id;

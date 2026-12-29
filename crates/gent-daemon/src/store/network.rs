@@ -73,6 +73,13 @@ fn check_cursor(db: &Connection, group: &[u8], fragment: (Uuid, usize, bool)) ->
     Ok(())
 }
 
+pub(super) fn message_event_id(peer: &str, message: &str) -> Uuid {
+    scoped_id(
+        b"gent/message-event/v1\0",
+        &[peer.as_bytes(), message.as_bytes()],
+    )
+}
+
 fn receipt_id(peer: &str, message: &str, delivered: bool) -> Uuid {
     scoped_id(
         b"gent/receipt-event/v1\0",
@@ -272,10 +279,7 @@ impl StoreSession<'_> {
         Ok(())
     }
     pub(super) fn queue_message(&self, peer: &str, request: &str, message: &Message) -> Result<()> {
-        let id = scoped_id(
-            b"gent/message-event/v1\0",
-            &[peer.as_bytes(), message.id.as_bytes()],
-        );
+        let id = message_event_id(peer, &message.id);
         self.queue_message_event(peer, id, request, message)
     }
     pub(super) fn queue_message_event(

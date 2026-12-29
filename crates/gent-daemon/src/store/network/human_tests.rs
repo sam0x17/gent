@@ -2205,3 +2205,117 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
 
 #[path = "secret_receipt_tests.rs"]
 mod secret_receipt_tests;
+
+fn repair_delivery(store: &Store, age: i64) -> Result<bool> {
+    let tx = store.db.unchecked_transaction()?;
+    let mut session = store.network_session(&tx, store.identity.state(&tx)?);
+    session.timestamp += age;
+    let changed = session.repair_inbox_delivery(&mut Default::default())?;
+    tx.commit()?;
+    Ok(changed)
+}
+
+#[tokio::test]
+async fn human_delivery_repair_reuses_one_message_and_separates_node_from_chat() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["general"])?;
+    p.pump();
+    let question = p.agent(1, post(true))?;
+    p.pump();
+    let reply = Action::Reply {
+        message_id: question["message_id"].as_str().unwrap().into(),
+        request_id: Uuid::now_v7().to_string(),
+        text: "Retry once".into(),
+        answers: BTreeMap::new(),
+        files: BTreeMap::new(),
+        attachments: vec![],
+    };
+    let sent = owner(&mut p, 0, reply.clone())?;
+    let mid = sent["message_id"].as_str().unwrap();
+    // A lost data event with a surviving Inbox copy cannot produce an
+    // arrival marker. Simulate the sender having retired that event.
+    assert!(!repair_delivery(&p.stores[0], 61)?);
+    assert_eq!(
+        p.stores[0].db.execute(
+            "INSERT INTO network_sent(id,traffic,retire_after)
+             SELECT id,traffic,retire_after FROM network_events WHERE subject=?1",
+            [mid],
+        )?,
+        1
+    );
+    assert_eq!(
+        p.stores[0]
+            .db
+            .execute("DELETE FROM network_events WHERE subject=?1", [mid])?,
+        1
+    );
+    p.pump();
+    assert!(!repair_delivery(&p.stores[1], 0)?);
+    assert_eq!(list(&mut p, 1)?[0]["delivery"], "pending");
+    assert!(!repair_delivery(&p.stores[0], 0)?);
+    assert!(repair_delivery(&p.stores[0], 61)?);
+    assert!(!repair_delivery(&p.stores[0], 61)?);
+    p.pump();
+    p.reopen(0);
+    assert!(!repair_delivery(&p.stores[0], 61)?);
+    assert!(repair_delivery(&p.stores[1], 0)?);
+    p.pump();
+    for i in 0..2 {
+        assert_eq!(list(&mut p, i)?[0]["delivery"], "at_node");
+        assert!(!repair_delivery(&p.stores[i], 61)?);
+    }
+    let inbox = p.agent(1, AgentOp::Inbox)?;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], mid);
+    assert_eq!(owner(&mut p, 0, reply)?["message_id"], mid);
+    p.agent(
+        1,
+        AgentOp::Ack {
+            message_id: mid.into(),
+        },
+    )?;
+    p.pump();
+    assert_eq!(list(&mut p, 0)?[0]["delivery"], "delivered");
+    // Rebuild a missing projection from the exact retained ACK.
+    p.stores[0].db.execute(
+        "DELETE FROM human_items WHERE k=?1",
+        [format!("received/{mid}")],
+    )?;
+    assert!(repair_delivery(&p.stores[0], 0)?);
+    assert_eq!(list(&mut p, 0)?[0]["delivery"], "delivered");
+    assert!(!repair_delivery(&p.stores[0], 0)?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn human_delivery_repair_racing_a_late_receipt_keeps_one_copy() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["general"])?;
+    p.pump();
+    let question = p.agent(1, post(false))?;
+    p.pump();
+    let sent = owner(
+        &mut p,
+        0,
+        Action::Reply {
+            message_id: question["message_id"].as_str().unwrap().into(),
+            request_id: Uuid::now_v7().to_string(),
+            text: "Only once".into(),
+            answers: BTreeMap::new(),
+            files: BTreeMap::new(),
+            attachments: vec![],
+        },
+    )?;
+    p.pump();
+    // Both events reach the recipient before maintenance publishes arrival.
+    assert!(repair_delivery(&p.stores[0], 61)?);
+    p.pump();
+    p.reopen(1);
+    assert!(repair_delivery(&p.stores[1], 0)?);
+    p.pump();
+    assert_eq!(list(&mut p, 0)?[0]["delivery"], "at_node");
+    let inbox = p.agent(1, AgentOp::Inbox)?;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], sent["message_id"]);
+    Ok(())
+}

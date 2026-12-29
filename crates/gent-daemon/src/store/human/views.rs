@@ -293,6 +293,8 @@ impl StoreSession<'_> {
                     "refused"
                 } else if e.at + EXCHANGE_TTL_SECONDS <= self.timestamp {
                     "expired"
+                } else if self.inbox_arrived(&e.id, &e.chat)? {
+                    "at_node"
                 } else {
                     "pending"
                 })

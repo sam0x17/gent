@@ -68,9 +68,9 @@ window.gentPrivateEntry = (api, invalidate, link) => {
   const visible = new IntersectionObserver(entries => {
     for (const entry of entries) {
       const item = mounted.get(entry.target);
-      if (!entry.isIntersecting || !item) continue;
-      visible.unobserve(item.box);
-      void review(item);
+      if (!item) continue;
+      item.visible = entry.isIntersecting;
+      if (item.visible && !item.attempts) void review(item);
     }
   });
   function sweep() {
@@ -80,6 +80,7 @@ window.gentPrivateEntry = (api, invalidate, link) => {
       if (!item.box.isConnected || item.inbox !== scope()) retire(item, "");
       else if (!live(item.m.secret_entry)) retire(item, "Expired · No receipt confirmed");
       else if (root.hidden || !api.focused()) item.clear?.();
+      else if (item.visible && item.retryAt <= Date.now()) void review(item);
     }
   }
   setInterval(sweep, 500);
@@ -111,9 +112,13 @@ window.gentPrivateEntry = (api, invalidate, link) => {
     scope() === item.inbox && canEnter(item.m);
 
   async function review(item) {
-    if (!current(item)) return;
+    if (!current(item) || item.reviewing || item.clear) return;
     const {m, box} = item, card = m.secret_entry;
-    prepare(item);
+    item.reviewing = true;
+    item.retryAt = undefined;
+    item.attempts = (item.attempts || 0) + 1;
+    if (item.attempts === 1 || !box.querySelector("button")) prepare(item);
+    else box.querySelector("button").disabled = true;
     try {
       const { ready, binding, expires_at, prompt } = await send({ secret_review: { id:m.id } });
       if (!current(item)) return;
@@ -125,15 +130,23 @@ window.gentPrivateEntry = (api, invalidate, link) => {
       const feed = box.closest(".feed");
       const atEnd = feed && feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2;
       render(item, ready, binding, prompt);
+      visible.unobserve(box);
+      item.attempts = 0;
       if (atEnd) feed.scrollTop = feed.scrollHeight;
     } catch {
       if (current(item)) {
-        box.replaceChildren(el("span", "Couldn’t verify this request. Entry is unavailable.", "muted"),
+        // Only repeat the read-only review. Never re-seal, re-submit or
+        // re-enable a field after an uncertain send without user action.
+        item.retryAt = Date.now() + Math.min(30000, 3000 * 2 ** (item.attempts - 1));
+        visible.observe(box);
+        box.replaceChildren(el("span", "Couldn’t verify this request. Checking again automatically…", "muted"),
           api.button("Check again", () => review(item)));
         // A cached card may have expired, been answered elsewhere or
         // already been submitted. Fetch its latest signed status once.
         void refresh().catch(api.fail);
       }
+    } finally {
+      item.reviewing = false;
     }
   }
 

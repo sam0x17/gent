@@ -13,14 +13,29 @@ window.gentActivity = (api) => {
     removeMessages,
   });
   const outbox = window.gentOutbox(api, {
-    visible(m) {
+    container: () => !api.editor() && !root.hidden && feed,
+    visible(m, error) {
       if (conversation) return m.thread === conversation;
-      if (!query.chat && !query.tag && !query.pending && !query.unread && !query.search) return true;
-      if (m.chat && query.chat === m.chat) return true;
-      if (m.route) return room()?.id === m.id;
-      return !!page?.messages.some(p => p.id === m.id) || conversation === m.thread;
+      if (!m.route && center().chat()?.id === m.chat) return true;
+      if (m.route && (room()?.id === m.id || (m.chat && query.chat === m.chat))) return true;
+      // An unconfirmed reply is also recoverable from its original list.
+      if (error && page?.messages.some(p => p.id === m.id)) return true;
+      return !query.chat && !query.tag && !query.pending && !query.unread && !query.search &&
+        (!!m.route || !!error);
     },
-    refresh: api.refresh,
+    rowFor(j) {
+      const row = el("article", null, "post");
+      const body = el("div", null, "post-content");
+      const heading = el("div", null, "post-head");
+      heading.append(window.gentOwner.label(), api.when({ at: Date.now() / 1000 }));
+      if (!j.m.route) body.append(el("div", "↳ " + api.excerpt(j.m, 100), "quote"));
+      const text = el("div", null, "post-text rich-text");
+      text.append(format({text:j.preview}));
+      body.append(heading, text);
+      for (const file of j.attachments) body.append(attachment(file));
+      row.append(avatar(j.m.chat, true), body);
+      return {row, body, heading};
+    },
     edit(m, draft) {
       if (m.route ? room()?.id !== m.id : ![page, thread].some(p => p?.messages.some(row => row.id === m.id)))
         throw Error("Open the original conversation to edit this message.");
@@ -141,7 +156,8 @@ window.gentActivity = (api) => {
       feed.replaceChildren(el("p", "Loading messages…", "feed-empty muted"));
       root.classList.add("activity");
       chatHeading(center().chat());
-      root.replaceChildren(pageTitle, chatHeader, api.error, feed, compose);
+      feed.append(...outbox.rows());
+      root.replaceChildren(pageTitle, chatHeader, api.error, feed, removal, compose);
       center().drawSide();
       center().layout();
     }
@@ -278,27 +294,6 @@ window.gentActivity = (api) => {
     selectedMessage = m;
     conversation = m.thread;
     center().overlayOff();
-  }
-  function sent(m) {
-    if (root.hidden) return;
-    if (m.route) {
-      if (room()?.id === m.id) jump = true;
-      return;
-    }
-    if (selected !== m.id) return;
-    if (room() && !conversation) {
-      selected = "";
-      selectedMessage = null;
-      jump = true;
-      editing = false;
-      return;
-    }
-    // Keep subsequent replies in the thread the user was writing in,
-    // even if another chat posted while the upload was running.
-    selected = m.id;
-    selectedMessage = m;
-    jump = true;
-    editing = false;
   }
   function current() {
     return (conversation ? thread : page)?.messages.find(m => m.id === selected);
@@ -822,6 +817,7 @@ window.gentActivity = (api) => {
       remember(conversation, opened);
     }
     if (unchanged) {
+      outbox.reconcile((opened || next).messages);
       livePage = page;
       checkVisible();
       return;
@@ -849,7 +845,8 @@ window.gentActivity = (api) => {
     page = next;
     livePage = cached ? null : page;
     thread = opened;
-    if (!cached && sourceThread && !sourceThread.next && !sourceThread.messages.length) {
+    if (!cached && sourceThread && !sourceThread.next && !sourceThread.messages.length &&
+        !outbox.hasThread(conversation)) {
       thread = conversation = selectedMessage = null;
     }
     if (removing.has(selected)) { selected = ""; selectedMessage = null; }
@@ -891,7 +888,9 @@ window.gentActivity = (api) => {
     rooms.append(rows, messages, {
       feed, counts, selected, ids, grouped, config:settings, article:m => article(m, ids, counts),
     });
-    if (!shown.messages.length)
+    if (!cached) outbox.reconcile(shown.messages);
+    rows.push(...outbox.rows());
+    if (!rows.length)
       rows.push(conversation ? el("p", removing.size ? "Deleting message…" : "Loading thread…",
         "feed-empty muted") : emptyFeed());
     const restoreSelection = window.gentMessageSelection(feed);
@@ -904,12 +903,11 @@ window.gentActivity = (api) => {
     }
     root.classList.add("activity");
     chatHeading(center().chat());
-    outbox.reconcile(shown.messages);
-    outbox.paint();
-    if (outbox.panel.parentNode !== root)
-      root.replaceChildren(pageTitle, chatHeader, api.error, feed, removal, outbox.panel, compose);
+    if (compose.parentNode !== root)
+      root.replaceChildren(pageTitle, chatHeader, api.error, feed, removal, compose);
     if (config.incomplete) api.error.textContent = "Inbox storage is full. Some messages may be missing.";
     composeReply(true);
+    outbox.controls();
     // Restore the previous width before measuring wrapped messages.
     center().drawSide();
     center().layout();
@@ -1023,6 +1021,7 @@ window.gentActivity = (api) => {
       ]);
       if (version !== generation || totals.inbox !== info.inbox) return;
       quickRows = recent.messages || [];
+      outbox.reconcile(quickRows, true);
       if (!quickFilter) remember("recent", recent);
       quickError = null;
       overview = totals;
@@ -1111,7 +1110,7 @@ window.gentActivity = (api) => {
           if (!result || !card.isConnected) return;
           if (!visible() || !result.messages.some((item) => item.id === m.id && item.needs_input))
             return review();
-          await api.submit(m, "choice", value);
+          await api.submit(m, "choice", value, true);
         });
         card.append(row, bar);
         dock.append(card);
@@ -1173,19 +1172,46 @@ window.gentActivity = (api) => {
     inspector,
     sync,
     quickPanel,
-    answering: outbox.answering,
-    checkQuestion: outbox.checkQuestion,
+    outbox,
     enqueue(job) {
-      const here = !root.hidden && !api.editor() && (current() || room())?.id === job.m.id;
+      const m = job.m;
       const focused = input === document.activeElement;
-      if (here && job.mode !== "choice") {
-        sent(job.m);
-        if (job.m.route) composeReply();
-        else redraw();
-        if (focused && input.isConnected) input.focus({preventScroll:true});
-        feed.scrollTop = feed.scrollHeight;
+      const here = !job.background && !root.hidden && !api.editor();
+      // Room roots, Unread, search and Needs input intentionally omit
+      // replies. Show the exact thread immediately and keep Back available.
+      // A quick action from an alert or the dock never takes over the view.
+      if (here && m.route && query.search) {
+        // New posts may not match the text filter. Show their room and
+        // preserve the original search in Back history.
+        window.gentHistory.record();
+        clearTimeout(queryTimer);
+        search.value = "";
+        delete query.search;
+        composition = null;
+        depth = 1;
+        jump = true;
+        void reload();
+        composeReply(true);
+      } else if (here && !m.route && !conversation && (!center().chat() || query.search)) {
+        if (job.mode !== "choice") {
+          composition = null;
+          if (room()) { selected = ""; selectedMessage = null; editing = false; }
+        }
+        select(m, true);
+      } else if (here && job.mode !== "choice" && (current() || room())?.id === m.id) {
+        if (room() && !conversation) {
+          selected = "";
+          selectedMessage = null;
+        }
+        editing = false;
+        composeReply();
       }
       outbox.enqueue(job);
+      if (here) {
+        anchored = true;
+        jump = false;
+      }
+      if (here && focused && input.isConnected) input.focus({preventScroll:true});
     },
     snapshot: () => ({
       query: { ...query },

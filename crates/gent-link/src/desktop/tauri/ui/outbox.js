@@ -1,90 +1,84 @@
-// Window-local work in progress. Only the daemon can issue message IDs and
-// delivery receipts. An unconfirmed item never offers reply or delete actions.
-window.gentOutbox = (api, { visible, refresh, edit }) => {
-  const { el } = window.gentUI;
-  const panel = el("div", null, "outgoing");
-  panel.setAttribute("aria-live", "polite");
-  const jobs = new Set();
-  const tails = new Map();
+// Window-local sends. The timeline owns the local row until the daemon's
+// message with the same submission ID replaces it. An RPC receipt alone is
+// not a delivery receipt, and a successful refresh can be an unrelated view.
+window.gentOutbox = (api, { container, visible, rowFor, edit }) => {
+  const jobs = new Set(), tails = new Map(), checking = new Set();
   let upload;
-  const checking = new Set();
-  const answering = id => checking.has(id) || [...jobs].some(j => j.m.id === id && j.m.needs_input && !j.error);
+  const answering = id => checking.has(id) ||
+    [...jobs].some(j => j.m.id === id && j.m.needs_input && !j.error);
 
-  function paint() {
-    const rows = [];
-    for (const j of jobs) {
-      if (!visible(j.m)) continue;
-      const row = el("div", null, "outgoing-row");
-      const target = j.m.to || (j.m.chat_tag ? "#" + j.m.chat_tag : j.m.name);
-      const meta = el("div", null, "outgoing-meta");
-      meta.append(el("strong", "You → " + target), el("span", j.state));
-      const content = el("div", null, "outgoing-body");
-      content.append(meta, el("div", j.preview, "outgoing-preview"));
-      row.append(content);
-      if (j.error) {
-        row.classList.add("failed");
-        content.append(el("div", j.error, "outgoing-error"));
-        row.append(api.button("Retry", () => run(j)));
-        if (j.mode !== "choice") row.append(api.button("Edit", () => {
-          edit(j.m, j.draft);
-          jobs.delete(j);
-          paint();
-        }));
-        row.append(api.button("Dismiss", () => {
-          jobs.delete(j);
-          paint();
-        }));
-      }
-      rows.push(row);
-    }
-    panel.replaceChildren(...rows);
+  function controls() {
     for (const box of document.querySelectorAll("[data-answer-for]")) {
       const busy = answering(box.dataset.answerFor);
       box.inert = busy;
       box.setAttribute("aria-busy", String(busy));
     }
   }
+  function drop(j) {
+    jobs.delete(j);
+    j.row.remove();
+    j.observed?.();
+  }
+  function failed(j, error) {
+    j.error = error.message || String(error);
+    j.status.textContent = "Send unconfirmed";
+    j.row.classList.add("failed");
+    const actions = api.group(api.button("Retry", () => run(j)));
+    if (j.mode !== "choice") actions.append(api.button("Edit", () => {
+      if (!jobs.has(j)) return;
+      edit(j.m, j.draft);
+      drop(j);
+      controls();
+    }));
+    actions.append(api.button("Dismiss", () => {
+      drop(j);
+      controls();
+    }));
+    j.failure = api.el("div", null, "outgoing-error");
+    j.failure.append(api.el("span", j.error), actions);
+    j.body.append(j.failure);
+    controls();
+    if (!j.row.isConnected || api.root.hidden)
+      api.fail(Error("Send unconfirmed for " + (j.m.to || j.m.name) + ". Review it in Inbox."));
+  }
 
   function run(j) {
     if (!jobs.has(j)) return;
     j.error = null;
-    // Preserve order per conversation. Gent has one chunk upload slot per
-    // presenter, so only file jobs in unrelated conversations need to wait.
+    j.failure?.remove();
+    j.row.classList.remove("failed");
+    // Preserve order per recipient, including shared rooms. Gent has one
+    // chunk upload slot, but an unrelated text send never waits on it.
     const recipients = j.m.route?.recipients || [j.m.chat || j.m.id];
     const prior = [...new Set(recipients.map(id => tails.get(id)))].filter(Boolean);
     if (j.files && upload) prior.push(upload);
-    j.state = prior.length ? "Waiting…" : j.files ? "Uploading…" : "Sending…";
-    paint();
+    j.status.textContent = prior.length ? "Waiting…" : j.files ? "Uploading…" : "Sending…";
+    controls();
     const attempt = Promise.all(prior).then(async () => {
       if (!jobs.has(j)) return;
       const progress = state => {
         if (!jobs.has(j)) throw Error("Submission cancelled");
-        if (state !== j.state) {
-          j.state = state;
-          paint();
-        }
+        if (state !== j.status.textContent) j.status.textContent = state;
       };
       try {
-        // An authoritative read can release the next message even if the
-        // bridge loses this request's response.
+        // A matching poll can release the next send before the bridge returns.
         const observed = new Promise(resolve => { j.observed = resolve; });
-        await Promise.race([j.deliver(progress), observed]);
-      } catch (e) {
+        const receipt = await Promise.race([j.deliver(progress), observed]);
         if (!jobs.has(j)) return;
-        j.error = e.message || String(e);
-        j.state = "Send unconfirmed";
-        if (!panel.isConnected || api.root.hidden || !visible(j.m))
-          api.fail(Error("Send unconfirmed for " + (j.m.to || j.m.name) + ". Review it in Inbox → #all-messages."));
-        paint();
+        j.ids = Object.values(receipt?.messages || {});
+        if (receipt?.message_id) j.ids.push(receipt.message_id);
+      } catch (e) {
+        if (jobs.has(j)) failed(j, e);
         return;
       }
-      if (!jobs.has(j)) return;
-      progress("Accepted");
-      // Do not hold the next send behind a read. A failed read never
-      // converts an accepted message into a retryable send.
-      refresh().finally(() => {
-        if (jobs.delete(j)) paint();
-      }).catch(api.fail);
+      j.status.textContent = "Accepted · Updating…";
+      j.accepted = Date.now();
+      // Release file references and retry capability immediately. Refresh
+      // in the background without blocking the next message or navigation.
+      j.submission = j.draft.id;
+      j.draft = j.deliver = null;
+      trimCache();
+      void api.refresh().catch(api.fail);
     }).catch(api.fail);
     for (const id of recipients) tails.set(id, attempt);
     if (j.files) upload = attempt;
@@ -93,43 +87,81 @@ window.gentOutbox = (api, { visible, refresh, edit }) => {
       if (upload === attempt) upload = null;
     });
   }
-
+  function rows() {
+    return [...jobs].filter(j => visible(j.m, j.error)).map(j => j.row);
+  }
+  function matches(j, message) {
+    if (!message.user || !message.submission || message.submission !== (j.submission || j.draft?.id)) return false;
+    const m = j.m;
+    if (!m.route) return message.reply_to === m.id && message.thread === m.thread && message.chat === m.chat;
+    return !message.reply_to && (m.route.recipients || [m.chat]).includes(message.chat);
+  }
+  function trimCache() {
+    // Keep the same budget as a cached page for accepted, offscreen rows.
+    // Never discard unconfirmed work, retry controls or a visible message.
+    const hidden = [...jobs].filter(j => j.accepted && !j.row.isConnected);
+    for (const j of hidden.slice(0, -128)) drop(j);
+  }
   return {
-    panel, paint, answering,
+    rows, controls, answering,
+    needsRefresh() {
+      const now = Date.now();
+      // Slow down if the submission is outside the latest page.
+      const due = [...jobs].filter(j => j.accepted && j.row.isConnected && !(j.nextRead > now));
+      for (const j of due) j.nextRead = now + (now - j.accepted < 30000 ? 2000 : 30000);
+      return due.length > 0;
+    },
+    hasThread: thread => [...jobs].some(j => j.m.thread === thread),
     async checkQuestion(m, verify) {
       if (answering(m.id)) return false;
       checking.add(m.id);
-      paint();
+      controls();
       try {
         return await verify();
       } finally {
         checking.delete(m.id);
-        paint();
+        controls();
       }
     },
     enqueue(j) {
+      const target = j.m.to || (j.m.chat_tag ? "#" + j.m.chat_tag : j.m.name);
+      const {row, body, heading} = rowFor(j);
+      row.classList.add("outgoing-row");
+      row.dataset.own = "true";
+      // Local IDs are for scroll anchoring only. No message actions or
+      // read receipts are bound to an unconfirmed row.
+      row.dataset.id = "local-" + api.uuid();
+      const status = api.el("span", "", "outgoing-status");
+      status.setAttribute("role", "status");
+      heading.append(api.el("small", "to " + target), status);
+      Object.assign(j, {row, body, status});
       jobs.add(j);
-      run(j);
-      panel.scrollTop = panel.scrollHeight;
-    },
-    reconcile(messages) {
-      // A poll can see an accepted submission before its RPC returns.
-      for (const j of jobs) {
-        if (!j.draft.id || !messages.some(m => m.user && m.submission === j.draft.id)) continue;
-        jobs.delete(j);
-        j.observed?.();
+      const feed = container();
+      if (feed && visible(j.m)) {
+        feed.querySelector(".feed-empty")?.remove();
+        feed.append(row);
+        feed.scrollTop = feed.scrollHeight;
       }
+      run(j);
+    },
+    reconcile(messages, background = false) {
+      if (!jobs.size) return;
+      for (const j of jobs) {
+        if (background && j.row.isConnected) continue;
+        if (messages.some(m => matches(j, m))) drop(j);
+      }
+      controls();
     },
     forget(ids) {
-      for (const j of jobs) if (ids.has(j.m.id)) jobs.delete(j);
-      paint();
+      for (const j of jobs)
+        if (ids.has(j.m.id) || j.ids?.some(id => ids.has(id))) drop(j);
+      controls();
     },
     clear() {
-      jobs.clear();
+      for (const j of jobs) drop(j);
       checking.clear();
       tails.clear();
       upload = null;
-      panel.replaceChildren();
     },
   };
 };

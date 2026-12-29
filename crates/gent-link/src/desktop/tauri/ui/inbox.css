@@ -153,6 +153,13 @@ body[data-mobile] #inbox:has(.ib-conversations),
   margin-left: 8%;
   background: var(--tint);
 }
+/* The outgoing row shares the timeline and remains selectable while the
+   transport is busy. Progress changes only its status label. */
+.outgoing-status {color:var(--muted);font-size:12px}
+.outgoing-error,.outgoing-row.failed .outgoing-status {color:var(--negative,var(--error));font-size:12px}
+.outgoing-error {display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:5px}
+.outgoing-error button {font-size:12px;padding:3px 7px;min-height:28px}
+[data-answer-for][aria-busy=true] {opacity:.55}
 #inbox .ib-thread article[data-active="true"] {
   border-color: var(--accent);
 }
