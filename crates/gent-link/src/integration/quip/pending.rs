@@ -6,6 +6,7 @@ use tokio::{task::JoinSet, time::Instant};
 
 #[derive(Default)]
 struct Pending {
+    deadlines: super::super::pending::Deadlines,
     after: Option<String>,
     retry: BTreeMap<String, Instant>,
 }
@@ -19,7 +20,9 @@ impl Pending {
             self.retry.clear();
             return Ok(());
         }
-        let page = super::super::pending::page(home, self.after.clone(), false).await?;
+        let page =
+            super::super::pending::page(home, self.after.clone(), false, &mut self.deadlines)
+                .await?;
         let now = Instant::now();
         self.retry.retain(|_, at| *at > now);
         self.after = page.next;
@@ -58,13 +61,10 @@ impl Pending {
     }
 }
 
-pub(crate) async fn maintain(home: &Path) {
-    let mut timer = tokio::time::interval(Duration::from_secs(5));
-    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+pub(crate) async fn maintain(home: &Path, mut changes: tokio::sync::watch::Receiver<()>) {
     let mut pending = Pending::default();
     let mut previous = None;
     loop {
-        timer.tick().await;
         let error = pending.tick(home).await.err().map(|e| e.to_string());
         if previous != error {
             if let Some(reason) = &error {
@@ -72,5 +72,11 @@ pub(crate) async fn maintain(home: &Path) {
             }
             previous = error;
         }
+        super::super::pending::wait(
+            &mut pending.deadlines,
+            &mut changes,
+            pending.after.is_some() && previous.is_none(),
+        )
+        .await;
     }
 }

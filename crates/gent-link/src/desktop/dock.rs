@@ -46,14 +46,21 @@ async fn sample(home: &Path, last: &mut Option<Revision>) -> Result<Option<u64>>
     Ok(Some(count))
 }
 
-pub(super) async fn watch(home: &Path, input: &Mutex<impl AsyncWrite + Unpin>) -> Result<()> {
+pub(super) async fn watch(
+    home: &Path,
+    input: &Mutex<impl AsyncWrite + Unpin>,
+    changed: &tokio::sync::Notify,
+) -> Result<()> {
     let mut timer = time::interval(Duration::from_secs(3));
     timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut last = None;
     let mut shown = None;
     let mut refresh = time::Instant::now() + Duration::from_secs(30);
     loop {
-        timer.tick().await;
+        tokio::select! {
+            _ = timer.tick() => {}
+            _ = changed.notified() => {}
+        }
         // Notification permissions can change while hidden. Reassert the
         // current count after wake and account for time-based expirations.
         if time::Instant::now() >= refresh {

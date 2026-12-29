@@ -19,6 +19,9 @@ mod bootstrap;
 pub(crate) mod direct;
 mod exchange;
 mod files;
+mod flights;
+#[cfg(test)]
+pub(crate) use flights::tests::exercise_busy_delivery;
 pub(crate) mod health;
 mod network_error;
 mod notifications;
@@ -477,7 +480,7 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
     let _files = files.start(store.clone(), direct.clone());
     let mut retries = BTreeMap::<Vec<u8>, Retry>::new();
     let mut transferred = BTreeMap::<Vec<u8>, u64>::new();
-    let mut checkpoints = BTreeMap::<Vec<u8>, transfer::State>::new();
+    let mut flights = flights::Flights::default();
     let mut schedule = schedule::Schedule::default();
     let sweep_support = Arc::new(batch::Support::default());
     let mut previous_error = None;
@@ -550,6 +553,7 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
         let control_error = error.is_some();
         let (mut successes, mut failures, mut local_error) = (0, 0, false);
         let mut next_sweep = None;
+        let mut rescan = false;
         match result {
             Ok((streams, pending, work)) => {
                 match pending {
@@ -564,7 +568,9 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
                 }
                 retries.retain(|group, _| streams.iter().any(|s| &s.group == group));
                 transferred.retain(|group, _| streams.iter().any(|s| &s.group == group));
-                checkpoints.retain(|group, _| streams.iter().any(|s| &s.group == group));
+                flights
+                    .checkpoints
+                    .retain(|group, _| streams.iter().any(|s| &s.group == group));
                 health.retain(&streams, mesh_pending);
                 hints.subscribe(&streams);
                 let connected = health.connected.load(std::sync::atomic::Ordering::SeqCst);
@@ -575,74 +581,20 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
                 if schedule.timed_repair && !work.unconfirmed.is_empty() && connected {
                     health.verify_watch.notify_one();
                 }
-                progressed |= schedule.has_ready(&retries);
                 next_sweep = Some(schedule.next_full());
-                let mut work = sweep::select(
-                    selected.streams,
+                let mut turn = flights::Turn::new(
+                    selected,
                     schedule.timed_repair,
                     sweep_support.clone(),
                     store.clone(),
                     relay.clone(),
                     health.clone(),
-                )
-                .map(|(entry, check)| {
-                    let group = entry.group.clone();
-                    let store = store.clone();
-                    let relay = relay.clone();
-                    let health = health.clone();
-                    let wakeup = wakeup.clone();
-                    let peers = peers.clone();
-                    let mailbox_route = if entry.outgoing {
-                        TransferRoute::MailboxWrite
-                    } else {
-                        TransferRoute::MailboxRead
-                    };
-                    let peer_work = selected.peers.contains(&group);
-                    let mut checkpoint = checkpoints.remove(&group).unwrap_or_default();
-                    async move {
-                        if matches!(check, sweep::Check::Current) {
-                            health.idle(&group);
-                            return (group, mailbox_route, checkpoint, Ok(None));
-                        }
-                        if matches!(check, sweep::Check::RestoreCheckpoint) {
-                            checkpoint.forget_publication();
-                        }
-                        let relay = match relay.for_stream(store.clone(), entry.clone()).await {
-                            Ok(relay) => relay,
-                            Err(error) => return (group, mailbox_route, checkpoint, Err(error)),
-                        };
-                        checkpoint.collect_direct().await;
-                        let mut prepared = transfer::Prepared::new(wakeup);
-                        if peer_work
-                            && let Some(result) = peers
-                                .transfer(
-                                    &store,
-                                    &relay,
-                                    &entry,
-                                    &health,
-                                    &mut prepared,
-                                    &mut checkpoint,
-                                )
-                                .await
-                            && !matches!(result, Ok(None))
-                        {
-                            return (group, TransferRoute::Peer, checkpoint, result);
-                        }
-                        let result = transfer::run(
-                            store,
-                            relay,
-                            entry,
-                            health,
-                            &mut prepared,
-                            &mut checkpoint,
-                        )
-                        .await;
-                        (group, mailbox_route, checkpoint, result)
-                    }
-                })
-                .buffer_unordered(4);
-                let mut completed = Vec::new();
-                while let Some((group, route, checkpoint, result)) = work.next().await {
+                    peers.clone(),
+                );
+                while let Some((group, route, checkpoint, result)) =
+                    flights.next(&mut turn, &mut schedule, &wakeup).await
+                {
+                    let queued = schedule.finish(&group);
                     match result {
                         Ok(position) => {
                             successes += 1;
@@ -661,6 +613,9 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
                                     transferred.insert(group.clone(), position) != Some(position);
                             }
                             retries.remove(&group);
+                            if queued {
+                                wakeup.notify_one();
+                            }
                         }
                         Err(e) => {
                             failures += 1;
@@ -677,12 +632,9 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
                             error.get_or_insert_with(|| e.to_string());
                         }
                     }
-                    completed.push((group, checkpoint));
+                    flights.checkpoints.insert(group, checkpoint);
                 }
-                drop(work);
-                checkpoints.extend(completed);
-                // Large clusters advance through a bounded fair batch without
-                // holding the RPC mutex over network I/O.
+                rescan = turn.reschedule(&mut schedule) || schedule.has_ready(&retries);
             }
             Err(e) => {
                 local_error = true;
@@ -703,6 +655,9 @@ async fn run(store: SharedStore, relay: Relay, wakeup: Arc<Notify>, health: Arc<
                 eprintln!("Gent encrypted sync waiting: {error}");
             }
             previous_error = error.clone().into();
+        }
+        if rescan {
+            continue;
         }
         let mut pause = if progressed {
             Duration::from_millis(10)

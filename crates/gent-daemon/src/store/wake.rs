@@ -250,6 +250,26 @@ impl StoreSession<'_> {
             }
         }
         let mut page = json!({"agents":agents,"next":next,"binding_tags":binding_tags});
+        // A commit can wake the host again inside its minimum interval.
+        // Advertise the remaining time for new claims only. Retrying a
+        // previously granted Quip claim never consumes another claim.
+        if !agents.is_empty() {
+            let mut recent = self.db.prepare_cached(
+                "SELECT agent,MAX(claimed_at) FROM (
+                    SELECT agent,claimed_at FROM wake_dispatches WHERE claimed_at>?1
+                    UNION ALL SELECT agent,claimed_at FROM wake_spawn_budget WHERE claimed_at>?1
+                ) GROUP BY agent",
+            )?;
+            let mut rows = recent.query([self.timestamp - MIN_INTERVAL])?;
+            while let Some(row) = rows.next()? {
+                let agent = row.get_ref(0)?.as_str()?;
+                if !quip_agents.contains(agent) && agents.iter().any(|a| a == agent) {
+                    let last = row.get::<_, i64>(1)?;
+                    page["claim_after_seconds"][agent] =
+                        json!(MIN_INTERVAL - self.timestamp.saturating_sub(last).max(0));
+                }
+            }
+        }
         if include_submitted_replies {
             page["submitted_replies"] = json!(submitted_replies);
         }

@@ -163,9 +163,10 @@ pub async fn run_daemon(
                 _ = crate::node::maintain(&home) => "node removals",
                 _ = crate::integration::recovery::maintain(&home) => "host recovery",
                 _ = crate::integration::scheduled_spawn::maintain(&home) => "scheduled native chats",
-                _ = crate::integration::quip::maintain(&home) => "Quip delivery",
+                _ = crate::integration::quip::maintain(&home, lock.message_changes()) => "Quip delivery",
+                _ = crate::desktop::inbox_changes(&home, lock.inbox_changes()) => "Desktop Inbox changes",
                 _ = crate::secret::entry::compat::maintain(&home) => "private request compatibility",
-                _ = crate::integration::pending::maintain(&home) => "pending wake delivery",
+                _ = crate::integration::pending::maintain(&home, lock.message_changes()) => "pending wake delivery",
                 _ = crate::integration::discovery::maintain(&home) => "chat discovery",
                 _ = crate::wake::codex::maintain_babysitter(&home) => "Codex Babysitter",
             };

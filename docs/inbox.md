@@ -230,6 +230,11 @@ stay in order. Other chats can send text during a large upload. If the
 connection drops or Gent is busy, the app retries the same submission
 up to twice. A delayed refresh leaves the local copy in place.
 
+An incoming message prompts the running Desktop app to refresh the
+current view. It keeps the text you’re typing. If an update arrives during
+a refresh, Desktop checks again when that refresh finishes. Periodic
+checks cover missed notifications. The paired web view still polls.
+
 - **Accepted** means the local daemon has saved the submission.
 - **Awaiting node receipt** means Gent is waiting for confirmation from
   the receiving node. Keep the sending node online so it can retry.
@@ -240,10 +245,14 @@ up to twice. A delayed refresh leaves the local copy in place.
 
 **Send secret** closes the private field and shows a masked receipt above
 the composer. The request can move to **Handled** while you watch the
-receipt update. The mask always has eight dots. If Desktop cannot verify
-a private entry request, leave it visible in
-the focused app. Desktop checks again after three seconds and gradually
-increases the delay to 30 seconds. It never resubmits a private value.
+receipt update. The mask always has eight dots.
+
+If you see **Waiting for a secure connection**, Gent has the signed request
+and needs a fresh response from the requesting node. Leave the card visible
+in the focused app. Gent contacts that node and checks again automatically
+every 3 to 12 seconds until the field opens or the request expires. Other
+verification failures retry at intervals of 3 to 30 seconds. Neither path
+submits a value or extends the five-minute deadline.
 
 If a send is unconfirmed, check **Inbox → #all-messages** or the original
 conversation. **Retry** repeats the same request with the same recipients.

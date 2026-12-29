@@ -130,7 +130,7 @@ impl StoreSession<'_> {
         self.sync_human()
     }
 
-    fn active_prompt(&self, id: &str) -> Result<(EntryCard, String)> {
+    fn checked_prompt(&self, id: &str) -> Result<(EntryCard, String)> {
         let entry = self
             .human_entry(id)?
             .filter(|e| !e.deleted)
@@ -141,14 +141,22 @@ impl StoreSession<'_> {
             "request is no longer pending"
         );
         self.check_destination(&card.ready)?;
-        let origin = &card.ready.collector.node_id;
-        ensure!(
-            origin == self.identity.node.id()
-                || (self.inbox_link_allowed(origin)
-                    && self.wire_version(origin)? >= SECRET_ENTRY_CAPABILITY),
-            "requesting node unavailable"
-        );
         Ok((card, entry.fingerprint))
+    }
+
+    fn prompt_connected(&self, card: &EntryCard) -> Result<bool> {
+        let origin = &card.ready.collector.node_id;
+        if origin == self.identity.node.id() {
+            return Ok(true);
+        }
+        ensure!(self.inbox_link_allowed(origin), UNAVAILABLE);
+        Ok(self.wire_version(origin)? >= SECRET_ENTRY_CAPABILITY)
+    }
+
+    fn active_prompt(&self, id: &str) -> Result<(EntryCard, String)> {
+        let (card, binding) = self.checked_prompt(id)?;
+        ensure!(self.prompt_connected(&card)?, "requesting node unavailable");
+        Ok((card, binding))
     }
 
     fn submitted(&self, id: &str) -> Result<bool> {
@@ -339,8 +347,15 @@ impl StoreSession<'_> {
                 Ok(json!(armor))
             }
             EntryAction::Review { id } => {
-                let (card, binding) = self.active_prompt(&id)?;
+                let (card, binding) = self.checked_prompt(&id)?;
                 ensure!(!self.submitted(&id)?, "already submitted");
+                if !self.prompt_connected(&card)? {
+                    // The card can arrive through a replica or outlive the
+                    // collector's last encrypted round trip. Request a fresh
+                    // one on the existing link. An error would roll this back.
+                    self.request_presence(&card.ready.collector.node_id)?;
+                    return Ok(json!({"waiting_for":"connection"}));
+                }
                 Ok(
                     json!({"binding":binding,"ready":card.ready,"expires_at":expires(&card.ready)?,
                     "prompt":card.prompt}),

@@ -102,7 +102,17 @@ def run(binary, browser=None):
             ctx = a.call("gent_user_context")[0]
             assert ctx["tags"] == ["work"]
             assert ctx["chat_tag"] == "builder" and ctx["available_tags"]["incidents"] == "Outages"
-            incident = post(a, "Service restored.", tags=["#incidents"])
+            # Emulate the running Desktop. A real MCP post must wake it
+            # without a revision poll or any message data on the socket.
+            desktop = home / "desktop.sock"
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as listener:
+                listener.bind(str(desktop))
+                listener.settimeout(2)
+                start = time.monotonic()
+                incident = post(a, "Service restored.", tags=["#incidents"])
+                assert listener.recv(256) == b"inbox"
+                print(f"Local MCP post and Desktop signal in {(time.monotonic() - start) * 1000:.1f} ms")
+            desktop.unlink()
             update = post(a, "First build finished. See #incidents and /docs#incidents.")
             items = cli("inbox", "list", "--tag", "#incidents")["messages"]
             assert [i["id"] for i in items] == [incident["message_id"]]

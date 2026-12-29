@@ -15,10 +15,15 @@ impl Drop for Worker {
 }
 impl Scheduler {
     pub fn start(mut self, store: SharedStore, direct: Option<Arc<direct::Direct>>) -> Worker {
+        let wakeup = store
+            .lock()
+            .expect("store lock poisoned")
+            .attachment_wakeup
+            .clone();
         Worker(tokio::spawn(async move {
             loop {
-                // This worker never consumes configuration wake-ups. Check for
-                // new file jobs at least once per second while otherwise idle.
+                // Attachment commits have their own signal. Keep the periodic
+                // check for existing files that become eligible later.
                 let progressed = self
                     .tick(store.clone(), direct.as_ref())
                     .await
@@ -31,7 +36,10 @@ impl Scheduler {
                 if let Some(delay) = self.delay() {
                     pause = pause.min(delay);
                 }
-                tokio::time::sleep(pause).await;
+                tokio::select! {
+                    () = wakeup.notified() => {}
+                    () = tokio::time::sleep(pause) => {}
+                }
             }
         }))
     }

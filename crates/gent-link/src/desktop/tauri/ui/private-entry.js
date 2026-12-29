@@ -173,11 +173,27 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
     item.reviewing = true;
     item.retryAt = undefined;
     item.attempts = (item.attempts || 0) + 1;
-    if (item.attempts === 1 || !box.querySelector("button")) prepare(item);
-    else box.querySelector("button").disabled = true;
+    if (item.attempts === 1 || !box.classList.contains("private-entry")) prepare(item);
+    const retry = box.querySelector("button");
+    if (retry) retry.disabled = true;
     try {
-      const { ready, binding, expires_at, prompt } = await send({ secret_review: { id:m.id } });
+      const { ready, binding, expires_at, prompt, waiting_for } = await send({ secret_review: { id:m.id } });
       if (!current(item)) return;
+      if (waiting_for === "connection") {
+        // A verified card can reach us through a replica before the
+        // requesting node answers directly. No prompt or binding yet.
+        const until = new Date(card.expires_at * 1000).toLocaleTimeString();
+        const label = "Waiting for a secure connection to " + card.collector.node_name +
+          ". Checking automatically until " + until + ".";
+        if (box.textContent !== label) {
+          const status = el("span", label, "muted");
+          status.setAttribute("role", "status");
+          box.replaceChildren(status);
+        }
+        item.retryAt = Date.now() + Math.min(12000, 3000 * 2 ** (item.attempts - 1));
+        visible.observe(box);
+        return;
+      }
       if (!binding || expires_at !== card.expires_at || ready.request_id !== card.request_id ||
           ready.purpose !== card.purpose || !same(ready.collector, card.collector) ||
           !same(ready.recipient, card.recipient)) throw Error();
@@ -191,7 +207,7 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
       if (atEnd) feed.scrollTop = feed.scrollHeight;
     } catch {
       if (current(item)) {
-        // Only repeat the read-only review. Never re-seal, re-submit or
+        // Only repeat verification. Never re-seal, re-submit or
         // re-enable a field after an uncertain send without user action.
         item.retryAt = Date.now() + Math.min(30000, 3000 * 2 ** (item.attempts - 1));
         visible.observe(box);

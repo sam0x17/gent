@@ -107,6 +107,11 @@ window.gentInbox = (() => {
     ).join("");
   }
   function receive(m) {
+    if (m.changed === true && !m.ticket) {
+      dirty = true;
+      checkChanges();
+      return;
+    }
     const done = tickets.get(m.ticket);
     if (done) {
       tickets.delete(m.ticket);
@@ -1383,6 +1388,7 @@ window.gentInbox = (() => {
       if (valid()) {
         refreshing = false;
         window.gentUI?.checking("inbox", false);
+        checkChanges();
       }
     }
   }
@@ -1590,8 +1596,15 @@ window.gentInbox = (() => {
     const card = m.secret_entry;
     return (card?.state === "pending" || card?.receipt === "waiting") && card.expires_at * 1000 <= Date.now();
   }
+  // A burst during an outstanding read needs just one more revision check.
+  // A late result cannot clear a newer hint or replace the selected view.
+  let dirty = false;
+  function checkChanges() {
+    if (dirty && !polling && !refreshing) void poll();
+  }
   async function poll() {
     if (polling || (!token && mobile) || (!mobile && !window.gent)) return;
+    if (!refreshing) dirty = false;
     polling = true;
     try {
       const info = await call("revision");
@@ -1624,6 +1637,7 @@ window.gentInbox = (() => {
       if (!root.hidden && !config) fail(e);
     } finally {
       polling = false;
+      checkChanges();
     }
   }
   function start() {

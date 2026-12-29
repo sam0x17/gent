@@ -178,19 +178,7 @@ async fn direct_delivers_with_signed_receipts_and_disabled_path_preserves_cloud_
             .unwrap()
     };
     let sent = send();
-    let wakeup = stores[0].lock().unwrap().sync_wakeup.clone();
-    assert!(
-        a.transfer(
-            stores[0].clone(),
-            &stream,
-            &health[0],
-            &mut Prepared::new(wakeup.clone())
-        )
-        .await
-        .unwrap()
-        .unwrap()
-        .is_some()
-    );
+    crate::sync::exercise_busy_delivery(stores[0].clone(), stream.clone(), a.clone()).await;
     let inbox = stores[1]
         .lock()
         .unwrap()
@@ -269,7 +257,7 @@ async fn direct_delivers_with_signed_receipts_and_disabled_path_preserves_cloud_
             stores[0].clone(),
             &stream,
             &health[0],
-            &mut Prepared::new(wakeup.clone())
+            &mut Prepared::default()
         )
         .await
         .is_none()
@@ -292,23 +280,22 @@ async fn direct_delivers_with_signed_receipts_and_disabled_path_preserves_cloud_
     );
     // The accepting endpoint has a presence challenge to push while the
     // original initiator is retrying. Both use the already open connection.
-    let (reverse, reverse_wakeup) = {
+    let reverse = {
         let mut receiver = stores[1].lock().unwrap();
         receiver
             .db
             .execute("UPDATE node_presence SET next_probe_at=0", [])
             .unwrap();
         receiver.presence_tick().unwrap();
-        let reverse = receiver
+        receiver
             .data_streams()
             .unwrap()
             .into_iter()
             .find(|s| s.outgoing)
-            .unwrap();
-        (reverse, receiver.sync_wakeup.clone())
+            .unwrap()
     };
-    let mut forward_batch = Prepared::new(wakeup.clone());
-    let mut reverse_batch = Prepared::new(reverse_wakeup);
+    let mut forward_batch = Prepared::default();
+    let mut reverse_batch = Prepared::default();
     let (forward, backward) = tokio::join!(
         a.transfer(stores[0].clone(), &stream, &health[0], &mut forward_batch),
         b.transfer(stores[1].clone(), &reverse, &health[1], &mut reverse_batch),
@@ -328,7 +315,7 @@ async fn direct_delivers_with_signed_receipts_and_disabled_path_preserves_cloud_
             stores[0].clone(),
             &stream,
             &health[0],
-            &mut Prepared::new(wakeup.clone())
+            &mut Prepared::default()
         )
         .await
         .unwrap()
@@ -353,7 +340,7 @@ async fn direct_delivers_with_signed_receipts_and_disabled_path_preserves_cloud_
             stores[0].clone(),
             &stream,
             &health[0],
-            &mut Prepared::new(wakeup)
+            &mut Prepared::default()
         )
         .await
         .is_none()
@@ -383,12 +370,11 @@ async fn session_restart_retries_the_exact_batch_until_the_reader_signs_its_hist
     let message = pair.send(vec![]).unwrap();
     let sender_id = pair.stores[0].identity.node.id().to_owned();
     let [sender, receiver] = pair.stores.map(|s| Arc::new(Mutex::new(s)));
-    let wake = sender.lock().unwrap().sync_wakeup.clone();
     let mut sent_bytes = Vec::new();
     let mut signed = None;
     let receiver_store = receiver.clone();
     let peer = sender_id.clone();
-    let lost = session::push(sender.clone(), &group, &mut Prepared::new(wake), |bytes| {
+    let lost = session::push(sender.clone(), &group, &mut Prepared::default(), |bytes| {
         sent_bytes = bytes.clone();
         let saved = &mut signed;
         async move {
@@ -410,7 +396,6 @@ async fn session_restart_retries_the_exact_batch_until_the_reader_signs_its_hist
     assert!(lost.is_err());
     drop(sender);
     let sender = Arc::new(Mutex::new(Store::open(pair.homes[0].path()).unwrap()));
-    let wake = sender.lock().unwrap().sync_wakeup.clone();
     let signed = gent_crypto::stream::Receipt::decode_compact(&signed.unwrap()).unwrap();
     let wrong_signer = gent_crypto::NodeIdentity::generate()
         .unwrap()
@@ -432,15 +417,10 @@ async fn session_restart_retries_the_exact_batch_until_the_reader_signs_its_hist
         .unwrap();
 
     for invalid in [base.clone(), wrong_signer, wrong_history, wrong_group] {
-        let result = session::push(
-            sender.clone(),
-            &group,
-            &mut Prepared::new(wake.clone()),
-            |bytes| {
-                assert_eq!(bytes, sent_bytes);
-                std::future::ready(invalid.encode_compact())
-            },
-        )
+        let result = session::push(sender.clone(), &group, &mut Prepared::default(), |bytes| {
+            assert_eq!(bytes, sent_bytes);
+            std::future::ready(invalid.encode_compact())
+        })
         .await;
         assert!(result.is_err());
         assert_eq!(
@@ -453,16 +433,11 @@ async fn session_restart_retries_the_exact_batch_until_the_reader_signs_its_hist
         );
     }
 
-    let accepted = session::push(
-        sender.clone(),
-        &group,
-        &mut Prepared::new(wake.clone()),
-        |bytes| {
-            assert_eq!(bytes, sent_bytes);
-            let receiver = receiver.clone();
-            async move { session::accept(receiver, session::Peer::Node(sender_id), &bytes).await }
-        },
-    )
+    let accepted = session::push(sender.clone(), &group, &mut Prepared::default(), |bytes| {
+        assert_eq!(bytes, sent_bytes);
+        let receiver = receiver.clone();
+        async move { session::accept(receiver, session::Peer::Node(sender_id), &bytes).await }
+    })
     .await
     .unwrap();
     assert_eq!(accepted.unwrap().last, signed.sequence());
@@ -475,7 +450,7 @@ async fn session_restart_retries_the_exact_batch_until_the_reader_signs_its_hist
         Some(signed)
     );
     assert!(
-        session::push(sender, &group, &mut Prepared::new(wake), |_| {
+        session::push(sender, &group, &mut Prepared::default(), |_| {
             std::future::ready(Err(anyhow::anyhow!("unexpected empty probe")))
         })
         .await
@@ -717,12 +692,11 @@ async fn stale_direct_receiver_rechecks_authority_for_the_same_authenticated_end
     receiver.transport_relay = Some(authority);
     let next = receiver.data_next(&group)?;
     let receiver = Arc::new(Mutex::new(receiver));
-    let wake = sender.sync_wakeup.clone();
     let target_group = group.clone();
     let result = session::push(
         Arc::new(Mutex::new(sender)),
         &group,
-        &mut Prepared::new(wake),
+        &mut Prepared::default(),
         |batch| async move {
             for _ in 0..4 {
                 let peer = session::Peer::ObservedEndpoint(

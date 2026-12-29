@@ -1635,6 +1635,32 @@ async fn private_inbox_trial(
     };
     assert!(p.owner(0, submit("wrong".into())).is_err());
     let entry = submit(verified["binding"].as_str().unwrap().to_owned());
+    // A five-minute card can outlive the 90-second capability proof.
+    // Review must actively refresh that proof on a quiet link, without
+    // accepting a previous binding, returning the link or storing an answer.
+    let db = &p.stores[0].db;
+    db.execute_batch(
+        "UPDATE wire_peers SET confirmed_at=confirmed_at-100;
+         UPDATE node_presence SET next_probe_at=0;
+         DELETE FROM presence_requests;",
+    )?;
+    assert!(p.owner(0, entry.clone()).is_err());
+    for _ in 0..2 {
+        assert_eq!(
+            p.owner(0, review.clone())?,
+            json!({"waiting_for":"connection"})
+        );
+    }
+    let db = &p.stores[0].db;
+    let requested: Vec<String> = db
+        .prepare("SELECT peer FROM presence_requests")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    assert_eq!(requested, std::slice::from_ref(&local.node_id));
+    assert!(!db.prepare("SELECT 1 FROM secret_answers")?.exists([])?);
+    assert!(p.stores[0].presence_tick()?);
+    p.pump();
+    assert_eq!(p.owner(0, review.clone())?, verified);
     assert_eq!(p.owner(0, entry.clone())?, json!({"submitted":true}));
     assert!(p.owner(0, entry).is_err());
     let submitted = list(&mut p, 0)?;

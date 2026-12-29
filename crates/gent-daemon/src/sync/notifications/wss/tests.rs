@@ -48,7 +48,7 @@ fn attempt(
     let stream = stream.clone();
     tokio::spawn(async move {
         let health = sender.lock().unwrap().sync_health.clone();
-        let mut prepared = Prepared::new(Arc::default());
+        let mut prepared = Prepared::default();
         let delivery = route
             .transfer(&sender, &stream, &health, &mut prepared)
             .await
@@ -244,7 +244,7 @@ pub(crate) async fn exercise_peer_watch(stores: &[SharedStore; 2], stream: Strea
         relay,
         stream.clone(),
         sender_health.clone(),
-        &mut Prepared::new(Arc::default()),
+        &mut Prepared::default(),
         &mut transfer::State::default(),
     )
     .await

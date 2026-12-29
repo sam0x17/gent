@@ -1851,7 +1851,9 @@ async function alerts() {
             },
           };
         const realTimer = window.setInterval;
-        window.setInterval = (fn, n, ...a) => realTimer(fn, n === 2500 ? 100 : n, ...a);
+        window.setInterval = (fn, n, ...a) => n === 2500
+          ? realTimer(() => { if (!window.pauseInboxTimer) fn(...a); }, 100)
+          : realTimer(fn, n, ...a);
       },
       { mobile },
     );
@@ -1960,9 +1962,34 @@ async function alerts() {
         window.gentInbox.desktop.idle();
         return window.gentInbox.desktop.channel({chat:"builder"});
       });
+      // Hold a stale revision response while hints arrive. No polling timer
+      // can help the second arrival, and it must still refresh this room.
+      await page.evaluate(() => {
+        window.pauseInboxTimer = true;
+        window.changed = () => window.dispatchEvent(new CustomEvent("gent-message",
+          {detail:{page:"inbox",changed:true}}));
+        const send = window.gent.send;
+        window.gent.send = async packet => {
+          if (packet.request?.action?.kind !== "revision") return send(packet);
+          window.gent.send = send;
+          const result = await window.mock(packet.request);
+          window.releaseRevision = () => window.dispatchEvent(new CustomEvent("gent-message",
+            {detail:{page:"inbox",ticket:packet.ticket,result}}));
+        };
+        window.changed();
+      });
+      await page.waitForFunction(() => !!window.releaseRevision);
       const live = update("Message while reading this room");
       const feed = page.locator("#inbox .feed");
-      await feed.getByText(live.text).waitFor();
+      const sentAt = Date.now();
+      await page.evaluate(() => {
+        window.changed();
+        window.changed();
+        window.releaseRevision();
+      });
+      await feed.getByText(live.text).waitFor({timeout:1800});
+      console.log("Desktop change to visible message with timer paused:", Date.now()-sentAt, "ms");
+      await page.evaluate(() => { window.pauseInboxTimer = false; });
       await page.waitForTimeout(650);
       assert.equal(live.read, false);
       assert.equal(await feed.getByRole("checkbox", {name:"Read",exact:true}).count(),0);

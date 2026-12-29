@@ -12,17 +12,14 @@ impl Reconciliation {
         relay: &Relay,
         entry: Stream,
     ) -> Result<Option<u64>> {
-        let (health, wakeup) = {
-            let s = store.lock().unwrap();
-            (s.sync_health.clone(), s.sync_wakeup.clone())
-        };
+        let health = store.lock().unwrap().sync_health.clone();
         let scoped = relay.for_stream(store.clone(), entry.clone()).await?;
         transfer::run(
             store,
             scoped,
             entry,
             health,
-            &mut transfer::Prepared::new(wakeup),
+            &mut transfer::Prepared::default(),
             &mut self.0,
         )
         .await

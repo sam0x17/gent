@@ -1,15 +1,14 @@
-//! A fixed coalescing window: further arrivals never postpone the first packet.
+//! Batch already queued packets without holding the first packet for future arrivals.
 use super::*;
 use gent_protocol::transport_batch::{Batch, MAX_PACKETS};
 
-const WINDOW: Duration = Duration::from_millis(500);
+const PREPARATION_LIMIT: Duration = Duration::from_millis(500);
 
 /// One selected stream, from its first peer attempt through mailbox fallback.
 /// The cached batch contains exactly the canonical bytes loaded from the outbox.
+#[derive(Default)]
 pub(crate) struct Prepared {
-    wakeup: Arc<Notify>,
     pending: Option<Pending>,
-    coalesced: bool,
 }
 
 pub(in crate::sync) struct Pending {
@@ -26,14 +25,6 @@ impl Pending {
 }
 
 impl Prepared {
-    pub(crate) fn new(wakeup: Arc<Notify>) -> Self {
-        Self {
-            wakeup,
-            pending: None,
-            coalesced: false,
-        }
-    }
-
     pub(in crate::sync) async fn peer(
         &mut self,
         store: SharedStore,
@@ -132,39 +123,17 @@ impl Prepared {
         F: FnMut(u64) -> Fut,
         Fut: std::future::Future<Output = Result<Option<Vec<u8>>>>,
     {
-        // Claim the window before awaiting I/O. Cancellation or a changed relay
-        // cursor can require another read, but never another coalescing delay.
-        let coalesce = !std::mem::replace(&mut self.coalesced, true);
         let mut batch = Batch::default();
-        let mut window = None;
-        let preparation_deadline = Instant::now() + TIME_SLICE;
-        loop {
+        let deadline = Instant::now() + PREPARATION_LIMIT;
+        while batch.packets().len() < MAX_PACKETS {
             let next = first + batch.packets().len() as u64;
-            if let Some(packet) = prepare(next).await? {
-                if !batch.push(packet)? {
-                    break;
-                }
-                let deadline = *window.get_or_insert_with(|| Instant::now() + WINDOW);
-                // Drain an existing burst immediately. Preparation also has a time
-                // bound so slow storage cannot monopolize a stream's turn.
-                if batch.packets().len() == MAX_PACKETS
-                    || Instant::now() >= deadline.min(preparation_deadline)
-                {
-                    break;
-                }
-                continue;
-            }
-            let Some(deadline) = window else {
-                return Ok(batch);
-            };
-            if !coalesce || Instant::now() >= deadline {
+            let Some(packet) = prepare(next).await? else {
+                // Leave the scheduler's wakeup alone. It may be for an
+                // entirely different stream, or the next burst on this one.
                 break;
-            }
-            // No database lock is held while waiting. Notifications can flush a
-            // newly full batch early; the deadline never slides with new arrivals.
-            tokio::select! {
-                _ = self.wakeup.notified() => {},
-                _ = tokio::time::sleep_until(deadline) => {},
+            };
+            if !batch.push(packet)? || Instant::now() >= deadline {
+                break;
             }
         }
         Ok(batch)

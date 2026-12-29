@@ -60,20 +60,17 @@ impl Exchange {
                 };
                 let mut calls = vec![first];
                 let mut size = estimate(&calls[0].operation, binary);
-                let deadline = Instant::now() + Duration::from_millis(25);
+                // Drain the current burst without delaying a lone operation.
+                // Keep the first incompatible call for the next exchange.
                 while calls.len() < wire::MAX_OPERATIONS {
-                    match tokio::time::timeout_at(deadline, receiver.recv()).await {
-                        Ok(Some(call)) => {
-                            let next = estimate(&call.operation, binary);
-                            if size + next > wire::MAX_BYTES || call.scope != calls[0].scope {
-                                carry = Some(call);
-                                break;
-                            }
-                            size += next;
-                            calls.push(call);
-                        }
-                        _ => break,
+                    let Ok(call) = receiver.try_recv() else { break };
+                    let next = estimate(&call.operation, binary);
+                    if size + next > wire::MAX_BYTES || call.scope != calls[0].scope {
+                        carry = Some(call);
+                        break;
                     }
+                    size += next;
+                    calls.push(call);
                 }
                 measured
                     .operations

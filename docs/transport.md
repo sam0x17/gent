@@ -140,6 +140,14 @@ upload on each scheduler pass. A timed repair sweep can compare several incoming
 mailbox heads and signed-checkpoint fingerprints in one read. A changed stream,
 reconnect, uncertain write or missed notification still triggers reconciliation.
 
+Gent sends a packet as soon as it has collected the current burst. It
+doesn’t wait for another message to fill a batch. A local send or a targeted
+relay notice can wake the scheduler while other streams are still running.
+Four transfers can run in parallel, with two additional slots for queued
+records and explicit changes. Each stream still has a single writer.
+Congestion, network round trips, retries and the receiving chat’s own
+availability can affect delivery time.
+
 The client combines up to 16 mailbox operations into one bounded HTTP exchange.
 Clients and relays negotiate a binary envelope and a compact representation of
 canonical packets and receipts. Older relays continue to accept JSON exchanges.

@@ -150,7 +150,8 @@ async fn managed_catch_up_delivers_the_existing_relay_with_the_old_wake_lease_he
         }
         let home = node.home.clone();
         let watcher = Runner(tokio::spawn(async move {
-            crate::integration::pending::maintain(&home).await
+            let (_signal, changes) = tokio::sync::watch::channel(());
+            crate::integration::pending::maintain(&home, changes).await
         }));
         let turn = loop {
             let head = last(&mut host, thread).await?;

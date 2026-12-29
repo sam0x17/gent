@@ -18,7 +18,7 @@ use tokio_tungstenite::tungstenite::Message;
 // A healthy notification subscription can outlive a failed peer upgrade or
 // an unavailable entitlement at startup. Recheck only on secure hint-only watches.
 const REOFFER_AFTER: Duration = Duration::from_secs(30);
-const COALESCE: Duration = Duration::from_millis(50);
+const FULL_SCAN_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(super) struct Listener {
     pub(super) wss: wss::Wss,
@@ -280,7 +280,7 @@ async fn listen(
             _ = tokio::time::sleep_until(next_signal), if dirty => {
                 wakeup.notify_one();
                 dirty = false;
-                next_signal = Instant::now() + COALESCE;
+                next_signal = Instant::now() + FULL_SCAN_INTERVAL;
             }
             frame = socket.next() => {
                 match frame.context("push channel closed")?? {
@@ -318,8 +318,10 @@ async fn listen(
                                     if notice.version == 1 || notice.all {
                                         hints.all();
                                         dirty = true;
-                                    } else {
-                                        dirty |= hints.changed(&notice.streams);
+                                    } else if hints.changed(&notice.streams) {
+                                        // The dirty set and Notify already merge repeated
+                                        // changes. Only full scans need a timer.
+                                        wakeup.notify_one();
                                     }
                                     seen = notice.serial;
                                 }

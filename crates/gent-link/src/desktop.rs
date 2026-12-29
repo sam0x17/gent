@@ -85,6 +85,14 @@ fn socket(home: &Path) -> std::path::PathBuf {
     home.join("desktop.sock")
 }
 
+/// Best effort on the existing local socket. Never launch or raise a
+/// window. Desktop still reads its own authenticated revision and counts.
+pub(crate) async fn inbox_changes(home: &Path, mut changes: tokio::sync::watch::Receiver<()>) {
+    while changes.changed().await.is_ok() {
+        let _ = signal(home, b"inbox");
+    }
+}
+
 pub(super) fn signal(home: &Path, bytes: &[u8]) -> Result<bool> {
     // A first-run window lives inside the auth-only area until enrollment finishes.
     if send_signal(&socket(home), bytes)? {
@@ -263,11 +271,12 @@ async fn supervise(
         Err(error) => eprintln!("Gent Desktop could not load the dashboard window layout: {error}"),
     }
     let input = Mutex::new(input);
+    let inbox_changed = tokio::sync::Notify::new();
     // Launch Services and the CLI can raise the existing window while a page
     // request waits for the daemon. Serialize only complete presenter frames.
     tokio::select! {
-        result = forward_activations(socket, &input) => result?,
-        result = dock::watch(home, &input), if cfg!(target_os = "macos") => result?,
+        result = forward_activations(socket, &input, &inbox_changed) => result?,
+        result = dock::watch(home, &input, &inbox_changed), if cfg!(target_os = "macos") => result?,
         result = serve_presenter(home, &icon, &mut child, events, &input) => result?,
     }
     drop(input);
@@ -290,11 +299,16 @@ async fn write_frame(
 async fn forward_activations(
     socket: &UnixDatagram,
     input: &Mutex<impl AsyncWrite + Unpin>,
+    inbox_changed: &tokio::sync::Notify,
 ) -> Result<()> {
     let mut activation = [0; 16];
     loop {
         let size = socket.recv(&mut activation).await?;
         let frame: &[u8] = match &activation[..size] {
+            b"inbox" => {
+                inbox_changed.notify_one();
+                b"{\"page\":\"inbox\",\"changed\":true}\n"
+            }
             b"machine" => b"{\"show\":true,\"machine\":true}\n",
             b"show" => b"{\"show\":true}\n",
             b"quit" => b"{\"quit\":true}\n",
@@ -303,6 +317,34 @@ async fn forward_activations(
         if !write_frame(input, frame).await? {
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn inbox_change_refreshes_the_badge_and_feed_without_raising_the_window() -> Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let home = tempfile::tempdir()?;
+    let socket = UnixDatagram::bind(socket(home.path()))?;
+    let (tx, rx) = tokio::sync::watch::channel(());
+    let (sink, source) = tokio::io::duplex(256);
+    let writer = Mutex::new(sink);
+    let changed = tokio::sync::Notify::new();
+    let check = async {
+        tx.send_replace(());
+        let mut lines = BufReader::new(source).lines();
+        let line = lines.next_line().await?.unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&line)?,
+            json!({"page":"inbox","changed":true})
+        );
+        changed.notified().await;
+        Ok(())
+    };
+    tokio::select! {
+        _ = inbox_changes(home.path(), rx) => bail!("change listener stopped"),
+        _ = forward_activations(&socket, &writer, &changed) => bail!("presenter stopped"),
+        result = tokio::time::timeout(std::time::Duration::from_secs(1), check) => result?,
     }
 }
 

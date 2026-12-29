@@ -27,6 +27,13 @@ The optional `schedule` argument accepts these forms.
 
 By default, Gent queues an ordinary message for the scheduling chat (`action: {"kind":"wake_chat"}`). A native wake adapter must be available to start a turn, so the prompt can arrive after the scheduled second. After downtime, Gent queues at most one overdue prompt per job and resumes the original cadence at its first future occurrence. Each job can have one undelivered prompt. The prompt is chat input. Gent does not invoke a shell or install a system crontab.
 
+New mail signals the managed Codex and Quip delivery workers as soon as
+the daemon saves it. They check for more recipients immediately after each
+full page. If the same chat just claimed another message, Gent schedules
+the next check for the end of its five-second claim interval. Other chats
+can proceed. A periodic check covers missed signals and host restarts.
+Standalone connectors and host plugins have their own polling schedules.
+
 For a managed Quip chat, the next occurrence can proceed once Quip durably accepts the full scheduled prompt for that exact session and Gent message ID. Quip can start a turn, queue the mail or hold it under its existing rules. The chat need not call `gent_inbox` or `gent_ack` to keep the schedule running. A pending or uncertain delivery still coalesces later deadlines. If Quip receives only an Inbox reference, the normal read or acknowledgment is still needed. A receipt leaves `inbox_seen_at` unchanged and says nothing about whether the model ran or finished. The original message remains available in Gent.
 
 When the installed `quip deliver --help` advertises `[--scheduled-wake]`, Gent

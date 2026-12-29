@@ -97,6 +97,7 @@ pub struct DaemonLock {
     home: std::path::PathBuf,
     _file: fs::File,
     build_info: serde_json::Value,
+    changes: store::changes::Changes,
 }
 
 impl DaemonLock {
@@ -107,11 +108,21 @@ impl DaemonLock {
             home: home.to_owned(),
             _file: config::state_lock(home, "daemon.lock")?,
             build_info: serde_json::Value::Null,
+            changes: Default::default(),
         })
     }
 
     pub fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// Content-free hints. Consumers still read their authorized demand page.
+    pub fn message_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.mail.subscribe()
+    }
+
+    pub fn inbox_changes(&self) -> tokio::sync::watch::Receiver<()> {
+        self.changes.inbox.subscribe()
     }
 
     /// Executable metadata reported only by authenticated owner status calls.
@@ -153,6 +164,7 @@ pub async fn run_borrowed_until(
     ensure!(machine::paused(home)?.is_none(), "this machine is passive");
     let build_info = Arc::new(lock.build_info.clone());
     let store = store::Store::open(home)?;
+    store.watch_changes(&lock.changes);
 
     let socket = home.join("daemon.sock");
     if socket.exists() {

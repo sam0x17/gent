@@ -21,6 +21,7 @@ mod activity;
 mod administration;
 mod agents;
 mod babysitter;
+pub(crate) mod changes;
 pub(crate) mod chat_rename;
 mod configuration;
 mod profile;
@@ -143,6 +144,7 @@ pub struct Store {
     stats_poll: Option<stats_sync::Poll>,
     pub(crate) schedule_wakeup: Arc<Notify>,
     pub(crate) file_checkin_wakeup: Arc<Notify>,
+    pub(crate) attachment_wakeup: Arc<Notify>,
     pub(crate) rename_wakeup: Arc<Notify>,
     pub(crate) sync_wakeup: Arc<Notify>,
     pub(crate) sync_health: Arc<crate::sync::health::Health>,
@@ -320,6 +322,7 @@ impl Store {
             identity,
             schedule_wakeup: Arc::default(),
             file_checkin_wakeup: Arc::default(),
+            attachment_wakeup: Arc::default(),
             rename_wakeup: Arc::default(),
             sync_wakeup: Arc::new(Notify::new()),
             sync_health: Arc::default(),
@@ -494,8 +497,8 @@ impl Store {
                 ..
             } if matches!(
                 **action,
-                gent_protocol::secret_handoff::EntryAction::Review { .. }
-                    | gent_protocol::secret_handoff::EntryAction::Collect { .. }
+                // Review can queue a presence challenge for a stale link.
+                gent_protocol::secret_handoff::EntryAction::Collect { .. }
             ) =>
             {
                 !projection_pending

@@ -104,6 +104,8 @@ pub(super) struct Schedule {
     next_full: Instant,
     pending: BTreeSet<Vec<u8>>,
     peer_repair: BTreeSet<Vec<u8>>,
+    urgent: BTreeSet<Vec<u8>>,
+    active: BTreeSet<Vec<u8>>,
     cursor: usize,
     pub(super) timed_repair: bool,
 }
@@ -113,6 +115,8 @@ impl Default for Schedule {
             next_full: Instant::now(),
             pending: BTreeSet::new(),
             peer_repair: BTreeSet::new(),
+            urgent: BTreeSet::new(),
+            active: BTreeSet::new(),
             cursor: 0,
             timed_repair: false,
         }
@@ -141,7 +145,9 @@ impl Schedule {
             && !full
             && dirty.is_empty()
             && self.pending.is_empty()
+            && work.ready.is_empty()
             && retries.is_empty();
+        self.urgent.extend(dirty.iter().cloned());
         self.pending.extend(dirty);
         self.pending.extend(work.ready.iter().cloned());
         if full || now >= self.next_full {
@@ -176,26 +182,53 @@ impl Schedule {
         self.pending.extend(
             retries
                 .iter()
-                .filter(|(_, r)| r.at <= now)
+                .filter(|(g, r)| !self.active.contains(*g) && r.at <= now)
                 .map(|(g, _)| g.clone()),
         );
         self.pending
             .retain(|g| streams.iter().any(|s| &s.group == g));
-        let selected: Vec<_> = streams
+        self.urgent.retain(|g| self.pending.contains(g));
+        self.urgent.extend(
+            work.ready
+                .iter()
+                .filter(|g| self.pending.contains(*g))
+                .cloned(),
+        );
+        let mut eligible = streams
             .iter()
             .enumerate()
             .cycle()
             .skip(self.cursor.min(streams.len()))
             .take(streams.len())
             .filter(|(_, s)| {
-                self.pending.contains(&s.group) && retries.get(&s.group).is_none_or(|r| r.at <= now)
+                !self.active.contains(&s.group)
+                    && self.pending.contains(&s.group)
+                    && retries.get(&s.group).is_none_or(|r| r.at <= now)
             })
-            .take(32)
-            .map(|(index, s)| (index, s.clone()))
-            .collect();
-        if let Some((last, _)) = selected.last() {
+            .map(|(index, s)| (index, s.clone()));
+        // Always advance through the fair prefix. Reserve the end of a
+        // large sweep for fresh work even if its stream is far past the cursor.
+        let mut selected: Vec<_> = eligible.by_ref().take(32).collect();
+        let mut prefix = selected.len();
+        if selected.len() == 32 && !self.urgent.is_empty() {
+            for candidate in eligible
+                .filter(|(_, s)| self.urgent.contains(&s.group))
+                .take(4)
+            {
+                let Some(slot) = selected[28..]
+                    .iter()
+                    .rposition(|(_, s)| !self.urgent.contains(&s.group))
+                else {
+                    break;
+                };
+                prefix = 28 + slot;
+                selected[prefix] = candidate;
+            }
+        }
+        if let Some((last, _)) = selected[..prefix].last() {
             self.cursor = (last + 1) % streams.len();
         }
+        selected.sort_by_key(|(_, s)| !self.urgent.contains(&s.group));
         let mut peers = BTreeSet::new();
         for (_, s) in &selected {
             self.pending.remove(&s.group);
@@ -210,6 +243,17 @@ impl Schedule {
             peers,
         }
     }
+    pub(super) fn urgent(&self, group: &[u8]) -> bool {
+        self.urgent.contains(group)
+    }
+    pub(super) fn start(&mut self, group: Vec<u8>) {
+        self.urgent.remove(&group);
+        assert!(self.active.insert(group), "concurrent stream transfer");
+    }
+    pub(super) fn finish(&mut self, group: &[u8]) -> bool {
+        self.active.remove(group);
+        self.pending.contains(group)
+    }
     pub(super) fn again(&mut self, group: Vec<u8>) {
         self.pending.insert(group);
     }
@@ -223,7 +267,7 @@ impl Schedule {
         let now = Instant::now();
         self.pending
             .iter()
-            .any(|g| retries.get(g).is_none_or(|r| r.at <= now))
+            .any(|g| !self.active.contains(g) && retries.get(g).is_none_or(|r| r.at <= now))
     }
 }
 

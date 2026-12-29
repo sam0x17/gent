@@ -600,3 +600,44 @@ async fn version_seven_event_metadata_migration_keeps_legacy_sends_and_pending_c
     assert_eq!(pair.retire_history(0)["sent_event_retries_removed"], 0);
     assert_eq!(count(&pair, 0, "network_sent"), 2);
 }
+
+#[tokio::test]
+async fn consecutive_mail_advertises_the_remaining_wake_interval_without_hiding_the_mail()
+-> Result<()> {
+    let mut pair = Pair::new().await;
+    let first = pair.send(vec![])?;
+    let second = pair.send(vec![])?;
+    pair.pump();
+    let recipient = pair.agents[1].clone();
+    let demand = OwnerOp::WakePendingAgents {
+        after: None,
+        include_submitted_replies: false,
+    };
+    let claim = |message: &Value| AgentOp::WakeClaim {
+        message_id: message["message_id"].as_str().unwrap().into(),
+        attempt_id: Uuid::new_v4().to_string(),
+        target: gent_protocol::wake::WakeTarget::Codex {
+            thread_id: Uuid::new_v4().to_string(),
+        },
+    };
+    // Hold the persisted request clock ahead of wall time for exact boundaries.
+    pair.stores[1]
+        .db
+        .execute("UPDATE request_clock SET floor=floor+30", [])?;
+    assert_eq!(pair.agent(1, claim(&first))?["may_submit"], true);
+    for (elapsed, remaining) in [(0, 5), (3, 2)] {
+        pair.stores[1]
+            .db
+            .execute("UPDATE request_clock SET floor=floor+?1", [elapsed])?;
+        let page = pair.owner(1, demand.clone())?;
+        assert_eq!(page["agents"], json!([recipient]));
+        assert_eq!(page["claim_after_seconds"][&recipient], remaining);
+        assert!(pair.agent(1, claim(&second)).is_err());
+    }
+    pair.stores[1]
+        .db
+        .execute("UPDATE request_clock SET floor=floor+2", [])?;
+    assert!(pair.owner(1, demand)?["claim_after_seconds"].is_null());
+    assert_eq!(pair.agent(1, claim(&second))?["may_submit"], true);
+    Ok(())
+}

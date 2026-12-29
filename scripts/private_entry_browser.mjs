@@ -9,12 +9,13 @@ export function privateFixture() {
   const recipient = { ...collector, chat_id:"destination", chat_name:"Deploy", node_name:"Staging" };
   const prompt = { message:"Check the staging project. <b>Only continue if expected.</b>",
     url:"https://fixture.example/review?target=one%2Ftwo&mode=test" };
-  let active, acknowledge, mismatch = false;
+  let active, acknowledge, mismatch = false, connecting = false;
   const sent = [], reviews = [];
   function handle(req) {
     if (req.secret_review) {
       reviews.push(req.secret_review.id);
       assert.equal(req.secret_review.id, active.id);
+      if (connecting) return {waiting_for:"connection"};
       const { expires_at, ...ready } = active.secret_entry;
       return { ready:{ ...ready, public_key:"fixture", recipient:mismatch ? collector : ready.recipient },
         binding:"fixture-binding", prompt, expires_at };
@@ -224,7 +225,7 @@ export function privateFixture() {
     await field.waitFor({state:"detached"});
     assert.equal(await old.evaluate(input => input.value), "");
     // A transient review failure must recover without a click. A new
-    // review is read-only, and cannot silently retry an earlier send.
+    // review cannot silently retry an earlier send.
     mismatch = true;
     add();
     await card.getByText(/Checking again automatically/).waitFor();
@@ -233,6 +234,23 @@ export function privateFixture() {
     await field.waitFor({timeout:6500});
     assert.equal(reviews.length, attempts + 1);
     assert.equal(sent.length, 2);
+    finish();
+    await field.waitFor({state:"detached"});
+    // A signed card can reach Desktop while the collector is offline.
+    // Keep the same row and expose no link or field until reconnected.
+    connecting = true;
+    add(120, collector);
+    await card.getByRole("status").filter({hasText:/secure connection to Studio/}).waitFor();
+    const waiting = await card.elementHandle();
+    assert.equal(await card.locator("a,button,input").count(), 0);
+    assert(!(await card.textContent()).includes(prompt.message));
+    const count = reviews.length;
+    connecting = false;
+    await field.waitFor({timeout:6500});
+    assert.equal(await waiting.evaluate(el => el.isConnected),true);
+    assert.equal(reviews.length,count + 1);
+    assert.equal(await field.inputValue(),"");
+    assert.equal(sent.length,2);
     finish();
     await field.waitFor({state:"detached"});
     add(3);
