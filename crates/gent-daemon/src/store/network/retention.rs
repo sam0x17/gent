@@ -6,6 +6,10 @@ const CLEAN_BATCH: usize = 256;
 const MAX_EVENTS: u64 = 16384;
 const MAX_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_RETRIES: u64 = 131072;
+// Old clients retained a week of address announcements in this same
+// ledger. Keep room for presence, directory and setup during the upgrade
+// and prevent activity snapshots from consuming that room afterwards.
+const CONTROL_RETRIES: u64 = MAX_RETRIES + 16384;
 const MAX_ANNOUNCEMENTS: u64 = 65536;
 
 #[cfg(test)]
@@ -50,12 +54,23 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-fn usage(db: &Connection, traffic: &str) -> Result<(u64, u64, u64)> {
+fn queued(db: &Connection, traffic: &str) -> Result<(u64, u64, u64)> {
     // Unclassified legacy rows consume both reserves until they can drain.
-    Ok(db.query_row("SELECT COUNT(*),COALESCE(SUM(length(body)),0),
-        COALESCE(SUM(announcement=0),0)+(SELECT COUNT(*) FROM network_sent WHERE traffic IN (?1,'legacy'))
-        FROM network_events WHERE traffic IN (?1,'legacy')", [traffic],
-        |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?)
+    Ok(db.query_row(
+        "SELECT COUNT(*),COALESCE(SUM(length(body)),0),
+        COALESCE(SUM(announcement=0),0)
+        FROM network_events WHERE traffic IN (?1,'legacy')",
+        [traffic],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?)
+}
+
+fn completed(db: &Connection, traffic: &str) -> Result<u64> {
+    Ok(db.query_row(
+        "SELECT COUNT(*) FROM network_sent WHERE traffic IN (?1,'legacy')",
+        [traffic],
+        |r| r.get(0),
+    )?)
 }
 
 #[derive(Debug)]
@@ -67,13 +82,18 @@ impl std::fmt::Display for QueueFull {
 }
 impl std::error::Error for QueueFull {}
 
-fn capacity(db: &Connection, traffic: &str, bytes: usize, watermarked: bool) -> Result<()> {
-    let (events, used, retries) = usage(db, traffic)?;
+fn capacity(db: &Connection, traffic: &str, bytes: usize, retry_limit: Option<u64>) -> Result<()> {
+    let (events, used, pending) = queued(db, traffic)?;
     if events >= MAX_EVENTS || used.saturating_add(bytes as u64) > MAX_BYTES {
         return Err(QueueFull(format!("{traffic} node event queue quota exhausted; inspect gent history status and let pending delivery drain")).into());
     }
-    if !watermarked && retries >= MAX_RETRIES {
-        return Err(QueueFull(format!("{traffic} node event retry quota exhausted; inspect gent history status and clean expired history; legacy retries remain retained")).into());
+    // An unfiltered COUNT uses SQLite's b-tree count. Only walk the class
+    // index when the entire table could fill this class's remaining slots.
+    if let Some(limit) = retry_limit {
+        let total: u64 = db.query_row("SELECT COUNT(*) FROM network_sent", [], |r| r.get(0))?;
+        if pending + total >= limit && pending + completed(db, traffic)? >= limit {
+            return Err(QueueFull(format!("{traffic} node event retry quota exhausted; inspect gent history status and clean expired history; legacy retries remain retained")).into());
+        }
     }
     Ok(())
 }
@@ -97,21 +117,28 @@ impl StoreSession<'_> {
         )? {
             return Ok(());
         }
-        let (traffic, deadline, announcement) = match &event {
-            Event::Message { message, .. } => ("data", Some(message.expires_at), None),
+        // Registration generations, Inbox cursors and dashboard revisions
+        // already suppress duplicate snapshots. Direct announcements use
+        // fresh random IDs and commit direct_advertised with their queue row.
+        // All four still count towards the pending event and byte limits.
+        let (traffic, deadline, retry_limit) = match &event {
+            Event::Message { message, .. } => ("data", Some(message.expires_at), Some(MAX_RETRIES)),
             Event::Receipt { .. } => (
                 "data",
                 Some(receipt_expires.context("receipt lacks a retention deadline")?),
-                None,
+                Some(MAX_RETRIES),
             ),
             Event::HumanInbox { .. } => ("data", None, None),
-            Event::Dashboard { .. } => ("control", None, None),
-            Event::ConversationActivity { .. } => ("control", Some(timestamp + 86400), None),
-            Event::Direct { address } => ("control", Some(address.expires_at), None),
-            Event::Registration { agent } => {
-                ("control", None, Some((agent.id.clone(), agent.generation)))
+            Event::Dashboard { .. } | Event::Registration { .. } => ("control", None, None),
+            Event::ConversationActivity { .. } => {
+                ("control", Some(timestamp + 86400), Some(MAX_RETRIES))
             }
-            _ => ("control", None, None),
+            Event::Direct { address } => ("control", Some(address.expires_at), None),
+            _ => ("control", None, Some(CONTROL_RETRIES)),
+        };
+        let announcement = match &event {
+            Event::Registration { agent } => Some((agent.id.clone(), agent.generation)),
+            _ => None,
         };
         let deadline = if matches!(event, Event::Presence { .. } | Event::Directory { .. }) {
             // Probe ownership lives in one persistent row per peer. These
@@ -127,11 +154,6 @@ impl StoreSession<'_> {
                 })
                 .transpose()?
         };
-        // The per-peer dashboard revision serves the same deduplication role
-        // as an announcement generation. Keep queued snapshots until they
-        // enter the ordered stream; neither needs a sent retry ID per change.
-        let watermarked = announcement.is_some()
-            || matches!(event, Event::HumanInbox { .. } | Event::Dashboard { .. });
         // Replayed expired messages must not recreate negative receipts forever.
         // The same check prevents old local message snapshots from requeueing.
         if deadline.is_some_and(|d| d <= timestamp) {
@@ -224,9 +246,9 @@ impl StoreSession<'_> {
             "node event exceeds transport record limit"
         );
         clean(self.db, timestamp, false)?;
-        capacity(self.db, traffic, body.len(), watermarked)?;
+        capacity(self.db, traffic, body.len(), retry_limit)?;
         self.db.execute("INSERT INTO network_events(id,peer,body,subject,traffic,retire_after,announcement,compress) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",
-            params![id,peer,body,subject,traffic,deadline,watermarked,compress])?;
+            params![id,peer,body,subject,traffic,deadline,retry_limit.is_none(),compress])?;
         if let Some(snapshot) = directory {
             self.directory_admitted(peer, &snapshot)?;
         }
@@ -271,9 +293,14 @@ pub(in crate::store) fn clean(db: &Connection, timestamp: i64, dry_run: bool) ->
 pub(in crate::store) fn status(db: &Connection, timestamp: i64) -> Result<Value> {
     let mut classes = serde_json::Map::new();
     for class in ["data", "control"] {
-        let (events, bytes, retries) = usage(db, class)?;
-        classes.insert(class.into(),json!({"queued_events":events,"queued_bytes":bytes,"retry_slots":retries,
-            "max_queued_events":MAX_EVENTS,"max_queued_bytes":MAX_BYTES,"max_retry_slots":MAX_RETRIES}));
+        let (events, bytes, pending) = queued(db, class)?;
+        let mut usage = json!({"queued_events":events,"queued_bytes":bytes,"retry_slots":pending + completed(db, class)?,
+            "max_queued_events":MAX_EVENTS,"max_queued_bytes":MAX_BYTES,"max_retry_slots":MAX_RETRIES});
+        if class == "control" {
+            usage["max_retry_slots"] = json!(CONTROL_RETRIES);
+            usage["activity_retry_limit"] = json!(MAX_RETRIES);
+        }
+        classes.insert(class.into(), usage);
     }
     let (sent,legacy,due,announcements):(u64,u64,u64,u64)=db.query_row("SELECT COUNT(*),COALESCE(SUM(traffic='legacy'),0),
         COALESCE(SUM(retire_after<=?1 AND NOT EXISTS(SELECT 1 FROM network_events WHERE id=network_sent.id)),0),

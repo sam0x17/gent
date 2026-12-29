@@ -19,18 +19,18 @@ fn queue_and_retry_caps_reserve_control_capacity_and_count_pending_slots_and_leg
         [],
     )
     .unwrap();
-    capacity(&db, "data", MAX_BYTES as usize - 2, false).unwrap();
-    assert!(capacity(&db, "data", MAX_BYTES as usize - 1, false).is_err());
-    assert!(capacity(&db, "data", usize::MAX, false).is_err());
-    capacity(&db, "control", MAX_BYTES as usize, false).unwrap();
+    capacity(&db, "data", MAX_BYTES as usize - 2, Some(MAX_RETRIES)).unwrap();
+    assert!(capacity(&db, "data", MAX_BYTES as usize - 1, Some(MAX_RETRIES)).is_err());
+    assert!(capacity(&db, "data", usize::MAX, Some(MAX_RETRIES)).is_err());
+    capacity(&db, "control", MAX_BYTES as usize, Some(MAX_RETRIES)).unwrap();
     db.execute(
         "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1)
         INSERT INTO network_events(id,body,traffic) SELECT 'queued-'||x,X'','data' FROM n",
         [MAX_EVENTS - 1],
     )
     .unwrap();
-    assert!(capacity(&db, "data", 0, false).is_err());
-    capacity(&db, "control", 0, false).unwrap();
+    assert!(capacity(&db, "data", 0, Some(MAX_RETRIES)).is_err());
+    capacity(&db, "control", 0, Some(MAX_RETRIES)).unwrap();
     db.execute("DELETE FROM network_events WHERE id<>'one'", [])
         .unwrap();
     db.execute(
@@ -39,18 +39,30 @@ fn queue_and_retry_caps_reserve_control_capacity_and_count_pending_slots_and_leg
         [MAX_RETRIES - 1],
     )
     .unwrap();
-    assert!(capacity(&db, "data", 1, false).is_err());
+    assert!(capacity(&db, "data", 1, Some(MAX_RETRIES)).is_err());
     // Pending work already reserved its final sent-record slot.
     db.execute("UPDATE network_events SET announcement=1", [])
         .unwrap();
-    capacity(&db, "data", 1, false).unwrap();
+    capacity(&db, "data", 1, Some(MAX_RETRIES)).unwrap();
     db.execute("UPDATE network_sent SET traffic='legacy'", [])
         .unwrap();
     db.execute("INSERT INTO network_sent(id) VALUES('legacy-last')", [])
         .unwrap();
-    assert!(capacity(&db, "data", 1, false).is_err());
-    assert!(capacity(&db, "control", 1, false).is_err());
-    capacity(&db, "control", 1, true).unwrap();
+    assert!(capacity(&db, "data", 1, Some(MAX_RETRIES)).is_err());
+    assert!(capacity(&db, "control", 1, Some(MAX_RETRIES)).is_err());
+    capacity(&db, "control", 1, Some(CONTROL_RETRIES)).unwrap();
+    db.execute(
+        "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<?1)
+        INSERT INTO network_sent(id,traffic) SELECT 'probe-'||x,'control' FROM n",
+        [CONTROL_RETRIES - MAX_RETRIES],
+    )
+    .unwrap();
+    assert!(capacity(&db, "control", 1, Some(CONTROL_RETRIES)).is_err());
+    capacity(&db, "control", 1, None).unwrap();
+    let usage = &status(&db, 1).unwrap()["traffic"]["control"];
+    assert_eq!(usage["retry_slots"], CONTROL_RETRIES);
+    assert_eq!(usage["activity_retry_limit"], MAX_RETRIES);
+    assert_eq!(usage["max_retry_slots"], CONTROL_RETRIES);
 }
 
 #[test]

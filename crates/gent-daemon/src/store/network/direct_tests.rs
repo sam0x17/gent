@@ -6,6 +6,33 @@ use crate::sync::direct::{
 use std::sync::Mutex;
 
 #[tokio::test]
+async fn repeated_direct_advertisements_use_the_peer_cursor_without_sent_records() -> Result<()> {
+    let mut pair = Pair::new().await;
+    super::directory_push_tests::negotiate(&mut pair);
+    for _ in 0..3 {
+        let endpoint = iroh::EndpointAddr::new(iroh::SecretKey::generate().public())
+            .with_ip_addr("127.0.0.1:49152".parse()?);
+        pair.stores[0].advertise_direct(endpoint.clone())?;
+        pair.stores[0].advertise_direct(endpoint.clone())?;
+        let id: String = pair.stores[0].db.query_row(
+            "SELECT id FROM network_events WHERE json_extract(CAST(body AS TEXT),'$.event.kind')='direct'",
+            [], |r| r.get(0),
+        )?;
+        pair.pump();
+        pair.stores[1].direct_allowed(endpoint.id)?;
+        pair.reopen(0);
+        pair.stores[0].advertise_direct(endpoint)?;
+        let db = &pair.stores[0].db;
+        assert!(
+            !db.prepare("SELECT 1 FROM network_sent WHERE id=?1")?
+                .exists([id])?
+        );
+        assert!(!db.prepare("SELECT 1 FROM network_events WHERE json_extract(CAST(body AS TEXT),'$.event.kind')='direct'")?.exists([])?);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn direct_file_download_resumes_missing_chunks_and_obeys_current_access() {
     let mut pair = Pair::new().await;
     super::directory_push_tests::negotiate(&mut pair);

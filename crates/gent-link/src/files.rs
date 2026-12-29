@@ -162,6 +162,15 @@ pub fn print_history(value: &Value) {
                 usage["retry_slots"],
                 usage["max_retry_slots"]
             );
+            if let (Some(used), Some(limit)) = (
+                usage["retry_slots"].as_u64(),
+                usage["activity_retry_limit"].as_u64(),
+            ) && used >= limit
+            {
+                println!(
+                    "Chat activity updates are deferred at {limit} control retry slots. Presence and setup can use the remaining slots."
+                );
+            }
         }
         println!(
             "Sent event retries: {} ({} legacy, {} due). Registration generation records: {} / {}.",

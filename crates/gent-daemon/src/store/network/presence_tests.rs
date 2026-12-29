@@ -1,6 +1,58 @@
 use super::*;
 
 #[tokio::test]
+async fn full_activity_history_still_allows_a_fresh_proof_and_message_delivery() -> Result<()> {
+    let mut pair = Pair::new().await;
+    super::directory_push_tests::negotiate(&mut pair);
+    for node in 0..2 {
+        advance(&pair, node, 300);
+        pair.stores[node].db.execute_batch(
+            "WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<131072)
+             INSERT INTO network_sent(id,traffic,retire_after)
+             SELECT 'metadata-'||x,'control',9223372036854775807 FROM n;",
+        )?;
+    }
+    let message = pair.send(vec![])?;
+    assert_eq!(remote(&mut pair, 0)["wire_version"], 1);
+    assert!(pair.stores[0].presence_tick()?);
+    pair.pump();
+    assert_eq!(
+        remote(&mut pair, 0)["wire_version"],
+        crate::messages::wire::CURRENT_CAPABILITY
+    );
+    let inbox = pair.agent(1, AgentOp::Inbox)?;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], message["message_id"]);
+    pair.agent(
+        1,
+        AgentOp::Ack {
+            message_id: message["message_id"].as_str().unwrap().to_owned(),
+        },
+    )?;
+    pair.pump();
+    assert_eq!(
+        pair.agent(
+            0,
+            AgentOp::MessageStatus {
+                message_id: message["message_id"].as_str().unwrap().to_owned(),
+            }
+        )?["state"],
+        "delivered"
+    );
+    for node in &pair.stores {
+        assert_eq!(
+            node.db.query_row(
+                "SELECT COUNT(*) FROM network_sent WHERE id LIKE 'metadata-%'",
+                [],
+                |r| r.get::<_, usize>(0)
+            )?,
+            131072
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn idle_peers_stay_quiet_and_real_changes_request_fresh_proofs() {
     let mut pair = Pair::new().await;
     super::directory_push_tests::negotiate(&mut pair);
