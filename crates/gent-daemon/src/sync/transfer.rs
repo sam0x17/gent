@@ -128,13 +128,14 @@ pub(super) async fn run(
         // Commit each packet separately. On a later failure, publish the last
         // accepted checkpoint before returning the error; never skip a gap.
         let result: Result<()> = async {
-            let packets = relay.get_batch(&group, next).await?;
+            let mut packets = relay.get_batch(&group, next).await?;
             if packets.is_empty() {
                 health.idle(&group);
                 // Bulk sweeps skip current streams before reaching this path.
                 // A legacy relay or a single idle stream still needs to detect
                 // loss of just the checkpoint, with no new packets or hints.
                 if !entry.configuration || was_published {
+                    let position_after_fetch = !entry.configuration && initial.is_none();
                     let (saved, relay_next) = if entry.configuration {
                         (relay.checkpoint(&group).await?, next)
                     } else {
@@ -158,13 +159,18 @@ pub(super) async fn run(
                             state.publish(&relay, &receipt, false, true).await?;
                         }
                     }
-                    // A passive reader can otherwise sleep indefinitely after
-                    // publishing its old head. A missing prefix schedules a
-                    // bounded retry; only a signed receipt can fence the link.
-                    ensure!(
-                        relay_next <= next,
-                        "mailbox prefix unavailable; waiting for signed reader checkpoint"
-                    );
+                    if relay_next > next {
+                        // A write can land between an empty batch and the
+                        // position read. Try the same cursor once in that case.
+                        // A real gap still backs off without advancing it.
+                        if position_after_fetch {
+                            packets = relay.get_batch(&group, next).await?;
+                        }
+                        ensure!(
+                            !packets.is_empty(),
+                            "mailbox prefix unavailable; waiting for signed reader checkpoint"
+                        );
+                    }
                 }
             }
             for packet in packets {

@@ -1,6 +1,95 @@
 use super::*;
 
 #[tokio::test]
+async fn packet_arriving_between_empty_fetch_and_position_is_read_in_the_same_pass() -> Result<()> {
+    use crate::sync::{
+        Stream,
+        test_http::{self, Reconciliation},
+    };
+    use gent_protocol::transport_batch::Batch;
+    use std::sync::Mutex;
+
+    let mut pair = Pair::new().await;
+    let group = pair.group();
+    let base = pair.stores[1].transport_receipt(&group, false)?;
+    let next = base.sequence() + 1;
+    let sent = pair.send(vec![])?;
+    let [mut writer, mut reader] = pair.stores;
+    writer.data_prepare(&group)?;
+    let packet = writer.data_outgoing(&group, next)?.unwrap();
+    let mut arrival = Batch::default();
+    assert!(arrival.push(packet.encode()?)?);
+    let state = |position: u64| -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&json!({
+            "next": position, "checkpoint": STANDARD.encode(base.encode()?)
+        }))?)
+    };
+    let ok = "X-Gent-Suspension: 1\r\n";
+    let empty = (200, Batch::default().encode(), ok);
+    let (relay, requests) = test_http::service(vec![
+        // Establish the cached checkpoint on an idle mailbox.
+        (200, state(next)?, ok),
+        (204, vec![], ok),
+        empty.clone(),
+        // The writer appends after the next fetch, before the state read.
+        empty.clone(),
+        (200, state(next + 1)?, ok),
+        (200, arrival.encode(), ok),
+        (204, vec![], ok),
+        // An actual gap must still back off after one recheck.
+        empty.clone(),
+        (
+            200,
+            serde_json::to_vec(&json!({"next":next+2,"checkpoint":null}))?,
+            ok,
+        ),
+        (204, vec![], ok),
+        empty,
+    ])
+    .await;
+    reader.transport_relay = Some(relay.clone());
+    let reader = Arc::new(Mutex::new(reader));
+    let entry = Stream {
+        group: group.clone(),
+        outgoing: false,
+        configuration: false,
+    };
+    let mut reading = Reconciliation::default();
+    assert_eq!(
+        reading.run(reader.clone(), &relay, entry.clone()).await?,
+        None
+    );
+    assert_eq!(
+        reading.run(reader.clone(), &relay, entry.clone()).await?,
+        Some(next)
+    );
+    let signed = reader.lock().unwrap().transport_receipt(&group, false)?;
+    assert_eq!(signed.sequence(), next);
+    let error = reading
+        .run(reader.clone(), &relay, entry)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("waiting for signed reader checkpoint")
+    );
+    let calls = requests.await?;
+    assert_eq!(calls[3].0, calls[5].0);
+    assert_eq!(calls[6].1, signed.encode()?);
+    assert_eq!(calls[7].0, calls[10].0);
+    let mut reader = reader.lock().unwrap();
+    assert_eq!(reader.transport_receipt(&group, false)?, signed);
+    let inbox = reader.execute(Request::Agent {
+        credential: pair.keys[1].clone(),
+        action: AgentOp::Inbox,
+    })?;
+    assert_eq!(inbox.as_array().unwrap().len(), 1);
+    assert_eq!(inbox[0]["id"], sent["message_id"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn writer_republishes_signed_reader_witness_for_a_pruned_prefix() -> Result<()> {
     use crate::sync::{
         Stream,

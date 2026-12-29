@@ -148,6 +148,9 @@ records and explicit changes. Each stream still has a single writer.
 Between complete records, messages and receipts go first after presence
 checks. Inbox updates follow, ahead of routine directory and dashboard
 traffic. Gent keeps the original order within each class.
+If an empty fetch is followed by a newer relay position, the reader tries
+the same position once more immediately. If the packet is still missing,
+the reader keeps its checkpoint and retries with backoff.
 Congestion, network round trips, retries and the receiving chat’s own
 availability can affect delivery time.
 
