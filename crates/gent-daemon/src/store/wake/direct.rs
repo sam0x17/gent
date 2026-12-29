@@ -269,17 +269,49 @@ impl StoreSession<'_> {
         let record = self.direct_record(who, message, attempt, host)?;
         let delivery = self.eligible_direct_delivery(&record)?;
         let mut result = json!({"record":record,"eligible":delivery.is_some()});
-        if let Some((delivery, format)) = delivery {
+        if let Some((delivery, format, prompt)) = delivery {
+            // Local adapter metadata only. Keep the wire message, strict
+            // WakeDelivery schema and the bytes bound at claim time unchanged.
+            if matches!(host, WakeTarget::Quip { .. })
+                && self.is_scheduled_quip_wake(who, &delivery, &prompt)?
+            {
+                result["scheduled_wake"] = json!(true);
+            }
             result["delivery"] = json!(delivery);
             result["explicit_reply_prompt"] = json!(format != PromptFormat::Legacy);
         }
         Ok(result)
     }
 
+    fn is_scheduled_quip_wake(
+        &self,
+        who: &Agent,
+        delivery: &WakeDelivery,
+        prompt: &str,
+    ) -> Result<bool> {
+        let message = &delivery.message;
+        if who.provider != "quip"
+            || who.node_id != self.identity.node.id()
+            || delivery.sender.node_id != who.node_id
+            || message.relay.is_some()
+            || message.reply_to.is_some()
+            || prompt == delivery.quip_inbox_prompt()
+        {
+            return Ok(false);
+        }
+        Ok(self
+            .db
+            .prepare_cached(
+                "SELECT 1 FROM quip_scheduled_wakes
+                 WHERE message_id=?1 AND sender=?2 AND recipient=?3",
+            )?
+            .exists(params![message.id, delivery.sender.id, who.id])?)
+    }
+
     fn eligible_direct_delivery(
         &self,
         record: &WakeRecord,
-    ) -> Result<Option<(WakeDelivery, PromptFormat)>> {
+    ) -> Result<Option<(WakeDelivery, PromptFormat, String)>> {
         let message = self.message(&record.message_id)?;
         if !self.wake_eligible(record, &message)? {
             return Ok(None);
@@ -288,7 +320,7 @@ impl StoreSession<'_> {
         let direct = record.direct.as_ref().context(UNAVAILABLE)?;
         Ok(delivery
             .recorded_prompt(&record.target, |p| hash(p) == direct.input_hash)
-            .map(|(format, _)| (delivery, format)))
+            .map(|(format, prompt)| (delivery, format, prompt)))
     }
 
     /// Quip can deduplicate by session and Gent message ID across a lost native

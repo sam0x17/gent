@@ -17,6 +17,9 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
         next_run_at INTEGER, retry_at INTEGER, on_start INTEGER NOT NULL,
         last_message_id TEXT REFERENCES messages(id) ON DELETE SET NULL,
         PRIMARY KEY(agent,name));
+        CREATE TABLE IF NOT EXISTS quip_scheduled_wakes(
+            message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            sender TEXT NOT NULL, recipient TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS quip_job_receipts(
             message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE
                 REFERENCES wake_dispatches(message_id) ON DELETE CASCADE);
@@ -283,12 +286,21 @@ impl StoreSession<'_> {
                 vec![],
                 SendContext::default(),
             )?;
-            message = Some(
-                sent["message_id"]
-                    .as_str()
-                    .context("scheduled message ID missing")?
-                    .to_owned(),
-            );
+            let id = sent["message_id"]
+                .as_str()
+                .context("scheduled message ID missing")?;
+            // Only this transaction can attest to a local scheduler occurrence.
+            // The job pointer can change or disappear before Quip accepts the
+            // mail. Keep provenance with the message, never infer it on upgrade.
+            if sent["duplicate"] == false {
+                self.db.execute(
+                    "INSERT INTO quip_scheduled_wakes(message_id,sender,recipient)
+                     SELECT ?1,?2,id FROM agents
+                     WHERE id=?3 AND node_id=?4 AND provider='quip' AND revoked=0",
+                    params![id, sender.id, agent, self.identity.node.id()],
+                )?;
+            }
+            message = Some(id.to_owned());
         }
         // Give an outstanding delivery up to five seconds before reading it
         // again on a high-frequency schedule. next_run_at retains its cadence.

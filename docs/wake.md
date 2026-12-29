@@ -29,6 +29,20 @@ By default, Gent queues an ordinary message for the scheduling chat (`action: {"
 
 For a managed Quip chat, the next occurrence can proceed once Quip durably accepts the full scheduled prompt for that exact session and Gent message ID. Quip can start a turn, queue the mail or hold it under its existing rules. The chat need not call `gent_inbox` or `gent_ack` to keep the schedule running. A pending or uncertain delivery still coalesces later deadlines. If Quip receives only an Inbox reference, the normal read or acknowledgment is still needed. A receipt leaves `inbox_seen_at` unchanged and says nothing about whether the model ran or finished. The original message remains available in Gent.
 
+When the installed `quip deliver --help` advertises `[--scheduled-wake]`, Gent
+can pass that flag for a full prompt created by its local scheduler. Quip can
+then move an eligible foreground shell into the background when it admits
+the wake to a running turn. The prompt remains external mail. It grants no
+new permissions and requires no reply.
+
+Gent records the occurrence with the message when the job fires. Editing
+or removing the job leaves that queued occurrence intact. A matching sender
+label or prompt cannot turn ordinary mail into a scheduled wake. Messages
+queued before this tracking was available, Inbox references and deliveries
+without confirmed CLI support use ordinary mail. A retry keeps the original
+session, message ID and body even across upgrades. Quip honors the first
+acceptance without waking the chat again.
+
 To start a fresh, single-use chat at each occurrence, add `"action":{"kind":"new_chat","context":"The daily report uses the east and west sensor readings."}`. Put the task in `prompt` and any background the child needs in `context`. Context defaults to an empty string and accepts up to 16,384 UTF-8 bytes. Each fresh chat receives the saved input.
 
 Gent needs the parent's managed native registration, host profile and working directory. For Codex, the bound app-server socket must be reachable. For Claude Code, the parent must be identifiable in the managed profile's native session inventory. Gent checks the scheduler's permission to contact the parent before launch. The action accepts no executable, path or host selector. A job keeps at most one pending or unresolved launch and coalesces occurrences while that launch is outstanding.

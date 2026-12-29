@@ -19,6 +19,8 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, net::UnixStream, process::Command, time::timeout};
 
+mod support;
+
 const HOST_TIMEOUT: Duration = Duration::from_secs(5);
 const RECEIPT_LIMIT: u64 = 4096;
 
@@ -152,16 +154,26 @@ async fn submit(
         valid_thread(&record.message_id) && valid_thread(&record.attempt_id),
         "invalid direct wake identifiers"
     );
-    let checked = rpc(
-        home,
-        credential,
-        AgentOp::WakeDirectRead {
-            message_id: record.message_id.clone(),
-            attempt_id: record.attempt_id.clone(),
-            target: record.target.clone(),
-        },
-    )
-    .await?;
+    let read = || {
+        rpc(
+            home,
+            credential,
+            AgentOp::WakeDirectRead {
+                message_id: record.message_id.clone(),
+                attempt_id: record.attempt_id.clone(),
+                target: record.target.clone(),
+            },
+        )
+    };
+    let mut checked = read().await?;
+    let mut scheduled_wake = false;
+    if checked["eligible"] == true && checked["scheduled_wake"] == true {
+        let supported = support::scheduled_wake(binary).await;
+        // A probe can overlap cancellation, intake, a policy change or a
+        // daemon upgrade. Use the final direct read for both bytes and hint.
+        checked = read().await?;
+        scheduled_wake = supported && checked["scheduled_wake"] == true;
+    }
     if checked["eligible"] != true {
         return Ok(false);
     }
@@ -183,7 +195,17 @@ async fn submit(
         "Quip message scope changed"
     );
     let prompt = crate::wake::claimed_prompt(&delivery, &checked)?;
-    if !deliver(home, profile, binary, session_id, &delivery, &prompt).await? {
+    if !deliver(
+        home,
+        profile,
+        binary,
+        session_id,
+        &delivery,
+        &prompt,
+        scheduled_wake,
+    )
+    .await?
+    {
         return Ok(false);
     }
     rpc(
@@ -206,6 +228,7 @@ async fn deliver(
     session_id: &str,
     delivery: &WakeDelivery,
     prompt: &str,
+    scheduled_wake: bool,
 ) -> Result<bool> {
     let expects_reply =
         delivery.message.relay.as_ref().is_some_and(|r| {
@@ -236,6 +259,12 @@ async fn deliver(
     command.arg("--message-id").arg(&delivery.message.id);
     if expects_reply {
         command.arg("--expects-reply");
+    } else if scheduled_wake
+        && delivery.message.relay.is_none()
+        && delivery.message.reply_to.is_none()
+        && prompt != delivery.quip_inbox_prompt()
+    {
+        command.arg("--scheduled-wake");
     }
     command.stdin(input);
     if !enabled(home, profile)? {

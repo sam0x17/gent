@@ -7,6 +7,8 @@ use sha2::{Digest, Sha256};
 use std::os::unix::{fs::PermissionsExt, net::UnixListener};
 use uuid::Uuid;
 
+mod scheduled;
+
 #[tokio::test]
 async fn daemon_probe_requires_the_profiles_live_private_socket() -> Result<()> {
     let root = tempfile::tempdir()?;
@@ -94,7 +96,6 @@ async fn receipt_requires_success_and_exact_echo_with_bounded_private_diagnostic
 
 // The test executable is re-entered to exercise normal absolute binary resolution
 // and installation under a minimal service PATH without mutating other tests' env.
-const TEST: &str = "integration::quip::delivery::tests::lost_receipt_recovers_through_the_daemon_with_the_original_mail";
 const WORKER: &str = "GENT_QUIP_DELIVERY_TEST_ROOT";
 const CLI: &str = r#"#!/bin/sh
 set -eu
@@ -129,17 +130,25 @@ async fn lost_receipt_recovers_through_the_daemon_with_the_original_mail() -> Re
     if let Some(path) = std::env::var_os(WORKER) {
         return worker(Path::new(&path)).await;
     }
+    isolated(
+        "integration::quip::delivery::tests::lost_receipt_recovers_through_the_daemon_with_the_original_mail",
+        CLI,
+    )
+    .await
+}
+
+async fn isolated(test: &str, script: &str) -> Result<()> {
     let temp = tempfile::tempdir()?;
     let root = temp.path().canonicalize()?;
     let bin = root.join(".local/bin");
     fs::create_dir_all(&bin)?;
-    fs::write(bin.join("quip"), CLI)?;
+    fs::write(bin.join("quip"), script)?;
     fs::set_permissions(bin.join("quip"), fs::Permissions::from_mode(0o700))?;
     let status = Command::new(std::env::current_exe()?)
-        .args(["--exact", TEST, "--nocapture"])
+        .args(["--exact", test, "--nocapture"])
         .env_clear()
         .env("HOME", &root)
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", "")
         .env("QUIP_HOME", root.join("wrong-state"))
         .env("SYNTHETIC_CREDENTIAL", "fixture")
         .env(WORKER, &root)
@@ -147,20 +156,25 @@ async fn lost_receipt_recovers_through_the_daemon_with_the_original_mail() -> Re
         .status()
         .await?;
     ensure!(status.success(), "Quip delivery fixture failed");
+    ensure!(
+        root.join("gent/state.sqlite3").is_file(),
+        "Quip delivery fixture did not run"
+    );
     Ok(())
 }
 
-async fn worker(root: &Path) -> Result<()> {
-    let home = root.join("gent");
+fn install_fixture(root: &Path, home: &Path) -> Result<(Profile, String)> {
+    assert_eq!(
+        executable::resolve(Host::Quip)?,
+        root.join(".local/bin/quip")
+    );
     let profile = Profile {
         state: root.join("Quip state"),
         config: root.join("Quip config"),
     };
-    let session = Uuid::new_v4().to_string();
-    let cfg = config::initialize(&home, "quip-test")?;
     config::private_dir(&profile.state)?;
     install::change(
-        &home,
+        home,
         install::Args {
             host: Host::Quip,
             config_dir: Some(profile.config.clone()),
@@ -177,7 +191,17 @@ async fn worker(root: &Path) -> Result<()> {
     let disabled = fs::read_to_string(&settings_path)?;
     let approved = disabled.replace("enabled = false", "enabled = true");
     fs::write(&settings_path, &approved)?;
-    assert!(enabled(&home, &profile)?);
+    assert!(enabled(home, &profile)?);
+    Ok((profile, disabled))
+}
+
+async fn worker(root: &Path) -> Result<()> {
+    let home = root.join("gent");
+    let session = Uuid::new_v4().to_string();
+    let cfg = config::initialize(&home, "quip-test")?;
+    let (profile, disabled) = install_fixture(root, &home)?;
+    let settings_path = profile.config.join("settings.toml");
+    let approved = fs::read_to_string(&settings_path)?;
     let node = home.clone();
     let (stop, stopped) = tokio::sync::oneshot::channel();
     let daemon = tokio::spawn(async move {
@@ -303,7 +327,7 @@ async fn worker(root: &Path) -> Result<()> {
     let binary = executable::resolve(Host::Quip)?;
     let mut expired = delivery.clone();
     expired.message.expires_at = 0;
-    assert!(!deliver(&home, &profile, &binary, &session, &expired, &prompt).await?);
+    assert!(!deliver(&home, &profile, &binary, &session, &expired, &prompt, false).await?);
 
     stop.send(()).unwrap();
     daemon.await??;
@@ -331,7 +355,12 @@ async fn worker(root: &Path) -> Result<()> {
     );
     fs::write(&settings_path, disabled)?;
     // The installation can be disabled after an eligible direct read.
-    assert!(!deliver(&home, &profile, &binary, &session, &delivery, &prompt).await?);
+    assert!(
+        !deliver(
+            &home, &profile, &binary, &session, &delivery, &prompt, false
+        )
+        .await?
+    );
     sweep().await?;
     fs::write(&settings_path, approved)?;
     crate::owner(
@@ -391,7 +420,8 @@ async fn worker(root: &Path) -> Result<()> {
                 &binary,
                 &session,
                 &checkin,
-                &checkin_prompt
+                &checkin_prompt,
+                false
             )
             .await?
         );
