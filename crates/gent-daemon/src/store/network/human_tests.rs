@@ -66,6 +66,36 @@ fn enroll(p: &mut Pair, who: usize, tags: &[&str]) -> Result<Value> {
     )
 }
 #[tokio::test]
+async fn inbox_post_overtakes_unstarted_inventory_and_preserves_chat_priority() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 0, &["General"])?;
+    p.pump();
+    p.stores[0].execute(Request::Agent {
+        credential: config::secret(),
+        action: AgentOp::Register {
+            name: "unrelated".into(),
+            provider: "test".into(),
+        },
+    })?;
+    let item = p.agent(0, post(true))?;
+    assert_eq!(item["held"], false);
+    let kind = |p: &Pair| -> Result<String> {
+        let db = &p.stores[0].db;
+        let next = queue::next_id(db, p.stores[1].identity.node.id())?.unwrap();
+        Ok(db.query_row(
+            "SELECT json_extract(CAST(body AS TEXT),'$.event.kind') FROM network_events WHERE id=?1",
+            [next], |r| r.get(0),
+        )?)
+    };
+    assert_eq!(kind(&p)?, "human_inbox");
+    p.send(vec![])?;
+    assert_eq!(kind(&p)?, "message");
+    p.pump();
+    assert_eq!(list(&mut p, 1)?[0]["id"], item["message_id"]);
+    Ok(())
+}
+
+#[tokio::test]
 async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Result<()> {
     let mut p = cluster().await?;
     assert!(p.agent(1, post(false)).is_err());

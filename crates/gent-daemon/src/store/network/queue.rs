@@ -1,5 +1,6 @@
-//! Prefer presence, chat delivery and directory checks between complete records,
-//! preserving interrupted fragments. Inventory churn cannot delay those checks.
+//! Prioritize presence, chat delivery, Inbox replication and directory checks
+//! between complete records. Preserve the order within each class and never
+//! interrupt a fragmented record.
 use super::*;
 
 pub(super) fn next_id(db: &Connection, peer: &str) -> Result<Option<String>> {
@@ -38,13 +39,15 @@ pub(super) fn next_id(db: &Connection, peer: &str) -> Result<Option<String>> {
              CASE WHEN e.offset>0 OR EXISTS(
                  SELECT 1 FROM transport_requests r JOIN network_links l ON l.outgoing=r.group_id
                  WHERE l.peer=e.peer AND r.event=e.id) THEN 0
-             WHEN CASE WHEN json_valid(CAST(e.body AS TEXT))
-                 THEN json_extract(CAST(e.body AS TEXT),'$.event.kind')='presence' ELSE 0 END THEN 1
-             WHEN CASE WHEN json_valid(CAST(e.body AS TEXT))
-                 THEN json_extract(CAST(e.body AS TEXT),'$.event.kind') IN ('message','receipt') ELSE 0 END THEN 2
-             WHEN CASE WHEN json_valid(CAST(e.body AS TEXT))
-                 THEN json_extract(CAST(e.body AS TEXT),'$.event.kind')='directory' ELSE 0 END THEN 3
-             ELSE 4 END,e.rowid LIMIT 1",
+             WHEN NOT json_valid(CAST(e.body AS TEXT)) THEN 5
+             ELSE CASE json_extract(CAST(e.body AS TEXT),'$.event.kind')
+                 WHEN 'presence' THEN 1
+                 WHEN 'message' THEN 2
+                 WHEN 'receipt' THEN 2
+                 WHEN 'human_inbox' THEN 3
+                 WHEN 'directory' THEN 4
+                 ELSE 5 END
+             END,e.rowid LIMIT 1",
             [peer],
             |r| r.get(0),
         )

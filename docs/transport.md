@@ -145,6 +145,9 @@ doesn’t wait for another message to fill a batch. A local send or a targeted
 relay notice can wake the scheduler while other streams are still running.
 Four transfers can run in parallel, with two additional slots for queued
 records and explicit changes. Each stream still has a single writer.
+Between complete records, messages and receipts go first after presence
+checks. Inbox updates follow, ahead of routine directory and dashboard
+traffic. Gent keeps the original order within each class.
 Congestion, network round trips, retries and the receiving chat’s own
 availability can affect delivery time.
 
