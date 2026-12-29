@@ -216,10 +216,12 @@ file fields and **Send answers**. Drafts and pending file selections stay
 with their target message while switching views in this window. Quitting
 Desktop discards unsent drafts and work still waiting in the window.
 
-Your message appears in the conversation immediately. When you reply
-from a room or a filter that hides replies, Desktop opens the thread.
-Use **Back** to return to the previous view. Sending a new post while
-searching a room opens the room without the search filter.
+Your message appears above the composer immediately. Sending keeps
+the current room, thread, search or **Needs input** view open. Desktop
+shows your reply for this visit even if the filter normally hides it.
+When you return later, open the original thread for the full conversation.
+After replying to a specific chat in a shared room, use **Cancel reply**
+to address the whole room again.
 
 You can keep typing or switch conversations during a send. The outgoing
 row shows the destination and upload progress. Sends to the same chat
@@ -235,7 +237,10 @@ up to twice. A delayed refresh leaves the local copy in place.
 - **Delivered** means Gent recorded a chat acknowledgment. The chat may
   still be working on your request.
 
-If Desktop cannot verify a private entry request, leave it visible in
+**Send secret** closes the private field and shows a masked receipt above
+the composer. The request can move to **Handled** while you watch the
+receipt update. The mask always has eight dots. If Desktop cannot verify
+a private entry request, leave it visible in
 the focused app. Desktop checks again after three seconds and gradually
 increases the delay to 30 seconds. It never resubmits a private value.
 

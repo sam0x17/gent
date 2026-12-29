@@ -579,7 +579,7 @@ window.gentInbox = (() => {
       if (!background && mode !== "choice") replaceComposer(m);
       outbox.enqueue(job);
     }
-    if (banner?.dataset.messageId === m.id) dismiss();
+    clearAlerts(new Set([m.id]));
   }
   function quick(m, box, sendChoice) {
     box.dataset.answerFor = m.id;
@@ -797,6 +797,8 @@ window.gentInbox = (() => {
         document.querySelector('dialog[open], [role="menu"]:not([hidden])')) return ids;
     const frame = box.getBoundingClientRect();
     for (const body of box.querySelectorAll(selector)) {
+      const id = body.closest("[data-id]")?.dataset.id;
+      if (!id || id.startsWith("local-")) continue;
       const rect = body.getBoundingClientRect();
       const top = Math.max(frame.top, rect.top, 0), bottom = Math.min(frame.bottom, rect.bottom, innerHeight);
       if (bottom <= top) continue;
@@ -804,7 +806,7 @@ window.gentInbox = (() => {
       // floating control covers the midpoint but the text is still visible.
       if (body.contains(hover) || (bottom - top >= Math.min(rect.height * 0.8, 64) &&
           body.contains(document.elementFromPoint((rect.left + rect.right) / 2, (top + bottom) / 2))))
-        ids.add(body.closest("[data-id]").dataset.id);
+        ids.add(id);
     }
     return ids;
   }
@@ -1540,7 +1542,7 @@ window.gentInbox = (() => {
     }
     const visible = fresh.length && desktop ? desktop.visiblePosts() : null;
     for (const m of fresh.reverse()) {
-      if (m.seq <= cursor || (visible?.has(m.id) && !m.needs_input && !m.question && !m.secret_entry)) continue;
+      if (m.seq <= cursor || outbox.answering(m.id) || (visible?.has(m.id) && !m.needs_input && !m.question && !m.secret_entry)) continue;
       await alertItem(m);
     }
   }

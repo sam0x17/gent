@@ -91,6 +91,15 @@ export function privateFixture() {
     });
     assert.equal(await field.inputValue(), "");
     assert.ok(await submit.isDisabled());
+    // Respond to a private request from Needs input while an unrelated
+    // draft is open. A refresh must not clear or replace this view.
+    const other = post("Keep my other question open");
+    other.notify = false;
+    await page.evaluate(() => window.gentInbox.desktop.channel({pending:true}));
+    const otherRow = page.locator('.feed article[data-id="' + other.id + '"]');
+    await otherRow.getByRole("button",{name:"Reply",exact:true}).click();
+    const draft = page.locator(".compose-bar textarea");
+    await draft.fill("Keep this draft");
     await field.fill("synthetic-only");
     await field.press("Enter");
     assert.deepEqual(sent, []);
@@ -110,7 +119,21 @@ export function privateFixture() {
     await page.mouse.up();
     assert.equal(await field.inputValue(), "synthetic-only");
     assert.deepEqual(sent, []);
+    await page.evaluate(() => {
+      const feed = document.querySelector("#inbox .feed");
+      window.hadEmptyFrame = false;
+      window.feedMonitor = new MutationObserver(changes => {
+        if (changes.some(change => [...change.addedNodes].some(node => node.matches?.(".feed-empty"))))
+          window.hadEmptyFrame = true;
+      });
+      window.feedMonitor.observe(feed, {childList:true});
+    });
+    const before = await otherRow.elementHandle();
+    const receiptRow = page.locator(".feed > .private-receipt:last-child");
     await submit.click();
+    await receiptRow.getByText("Encrypting…").waitFor();
+    assert.ok((await receiptRow.innerText()).includes("••••••••"));
+    assert.ok((await receiptRow.innerText()).includes("to Deploy on Staging via Release"));
     const row = () => page.locator('.feed article[data-id="' + active.id + '"]');
     await row().getByText("Encrypting…").waitFor();
     assert.equal(await original.evaluate(el => el.value), "");
@@ -153,6 +176,21 @@ export function privateFixture() {
     await receipt("declined", "Delivery declined");
     await receipt("unconfirmed", "Entry window closed · No receipt confirmed");
     await receipt("acknowledged", "Message acknowledged");
+    await receiptRow.getByText("Message acknowledged").waitFor();
+    assert.equal(await draft.inputValue(),"Keep this draft");
+    if (process.env.INBOX_SCREENSHOTS)
+      await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS, "private-receipt.png")});
+    assert.equal(await before.evaluate(row => row.isConnected), true);
+    assert.equal(await page.locator('#side-list [title="Needs input"]').getAttribute("aria-current"), "true");
+    assert.equal(await page.locator(".thread-back").count(),0);
+    assert.ok(await page.locator(".feed").evaluate(feed =>
+      feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2));
+    assert.equal(await page.evaluate(() => {
+      window.feedMonitor.disconnect();
+      return window.hadEmptyFrame;
+    }),false);
+    await page.evaluate(() => window.gentInbox.desktop.home());
+    assert.equal(await page.locator(".private-receipt").count(),0);
 
     add(120, collector);
     await field.fill("synthetic-only");

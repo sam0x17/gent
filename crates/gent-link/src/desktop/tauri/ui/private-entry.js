@@ -1,12 +1,58 @@
 // A verified native card is the only source of private controls. A chat
 // message, a dashboard or a user-defined form cannot create one.
-window.gentPrivateEntry = (api, invalidate, link) => {
+window.gentPrivateEntry = (api, showReceipt, link) => {
   const { el } = window.gentUI;
   const { icon } = window.gentIcons;
   const { send, root, scope, refresh } = api;
   // Only status lives across redraws. Never retain input or an envelope.
   const pending = new Map();
   const mounted = new Map();
+  // One status-only row for this view. Never retain the field, the signed
+  // instructions, the private value or the envelope in the activity feed.
+  let latest;
+  function clearReceipt() {
+    latest?.row.remove();
+    latest = null;
+  }
+  function submittedHere(m, job) {
+    clearReceipt();
+    const row = el("article", null, "post private-receipt");
+    row.dataset.own = "true";
+    row.dataset.id = "local-" + api.uuid();
+    const body = el("div", null, "post-content");
+    const head = el("div", null, "post-head");
+    const {recipient, collector, purpose} = m.secret_entry;
+    const source = m.chat_tag ? "#" + m.chat_tag : m.name;
+    const to = recipient.chat_id === collector.chat_id ? source + " on " + recipient.node_name
+      : endpoint(recipient) + " via " + source;
+    const status = el("small", "Encrypting…");
+    status.setAttribute("role", "status");
+    head.append(window.gentOwner.label(), api.when({at:Date.now()/1000}),
+      el("small", "to " + to), status);
+    const mask = el("div", "••••••••", "post-text");
+    mask.prepend(icon("lock", 14), " ");
+    body.append(el("div", "Gent Secrets · " + purpose, "quote"), head, mask);
+    row.append(window.gentIcons.avatar(m.chat, true), body);
+    latest = {row, status, id:m.id, thread:m.thread, request:m.secret_entry.request_id, until:job.until};
+    showReceipt(row, m);
+  }
+  function updateReceipt(m) {
+    const c = m.secret_entry;
+    if (!latest || latest.id !== m.id || latest.request !== c?.request_id) return;
+    const result = c.state === "sent" ? {
+      acknowledged:"Message acknowledged", declined:"Delivery declined",
+      unconfirmed:"No receipt confirmed", waiting:"Awaiting message receipt",
+    }[c.receipt] || "Sent · Receipt unavailable" : {
+      installed:"Received by " + c.recipient.node_name, entering:"In progress",
+      expired:"Expired · No receipt confirmed", failed:"Failed", cancelled:"Cancelled",
+      pending:c.submitted ? "Awaiting confirmation" : null,
+    }[c.state];
+    if (result) {
+      if (latest.status.textContent !== result) latest.status.textContent = result;
+      if (c.state !== "pending" && c.state !== "entering" && c.receipt !== "waiting")
+        latest.until = null;
+    }
+  }
   const live = card => card.expires_at * 1000 > Date.now();
   const canEnter = m => m.secret_entry.state === "pending" && live(m.secret_entry) &&
     !m.secret_entry.submitted && !pending.has(m.id);
@@ -60,6 +106,12 @@ window.gentPrivateEntry = (api, invalidate, link) => {
   function advance(job, phase) {
     if (pending.get(job.id) !== job || job.inbox !== scope()) return;
     job.phase = phase;
+    if (latest?.id === job.id) {
+      if (phase === "unsent") clearReceipt();
+      else latest.status.textContent = {
+        sealing:"Encrypting…", sending:"Sending…", queued:"Awaiting confirmation", uncertain:"Send unconfirmed",
+      }[phase];
+    }
     for (const item of mounted.values())
       if (item.inbox === job.inbox && item.m.id === job.id) progress(item, job);
   }
@@ -74,6 +126,10 @@ window.gentPrivateEntry = (api, invalidate, link) => {
     }
   });
   function sweep() {
+    if (latest?.until && latest.until <= Date.now()) {
+      latest.status.textContent = "Expired · No receipt confirmed";
+      latest.until = null;
+    }
     for (const [id, job] of pending)
       if (job.inbox !== scope() || job.until <= Date.now()) pending.delete(id);
     for (const item of mounted.values()) {
@@ -255,6 +311,7 @@ window.gentPrivateEntry = (api, invalidate, link) => {
         // awaiting native sealing and submit only the sealed response.
         const sealed = window.gent.sealEntry(ready.public_key, field.value);
         advance(job, "sealing");
+        submittedHere(m, job);
         const armor = await Promise.race([sealed, new Promise((_, reject) => {
           timer = setTimeout(reject, 10000);
         })]);
@@ -268,22 +325,31 @@ window.gentPrivateEntry = (api, invalidate, link) => {
         advance(job, job.phase === "sending" ? "uncertain" : "unsent");
       } finally {
         clearTimeout(timer);
-        if (inbox === scope() && job.phase !== "unsent") {
-          invalidate();
-          void refresh().catch(api.fail);
-        }
+        // Leave the mounted view intact. The normal read reconciles this
+        // card even when it moves from Needs input to Handled.
+        if (inbox === scope() && job.phase !== "unsent") void refresh().catch(api.fail);
       }
     }
   }
 
   function removed(ids) {
+    if (latest && ids.has(latest.id)) clearReceipt();
+    retireControls(ids);
+  }
+  function retireControls(ids) {
     for (const id of ids) pending.delete(id);
     for (const item of mounted.values()) if (ids.has(item.m.id)) retire(item, "");
   }
   function reconcile(messages) {
     const finished = new Set(messages.filter(m => !m.secret_entry ||
       m.secret_entry.state !== "pending" || m.secret_entry.submitted).map(m => m.id));
-    removed(finished);
+    if (latest) {
+      const m = messages.find(m => m.id === latest.id);
+      if (m) updateReceipt(m);
+    }
+    retireControls(finished);
   }
-  return { control, reconcile, removed, clear };
+  return { control, reconcile, removed, clear, clearReceipt, receipt: () => latest?.row,
+    waitingThread: () => latest?.until && latest.thread,
+  };
 };

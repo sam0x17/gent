@@ -88,7 +88,7 @@ window.gentOutbox = (api, { container, visible, rowFor, edit }) => {
     });
   }
   function rows() {
-    return [...jobs].filter(j => visible(j.m, j.error)).map(j => j.row);
+    return [...jobs].filter(j => j.inView || visible(j.m, j.error)).map(j => j.row);
   }
   function matches(j, message) {
     if (!message.user || !message.submission || message.submission !== (j.submission || j.draft?.id)) return false;
@@ -104,6 +104,11 @@ window.gentOutbox = (api, { container, visible, rowFor, edit }) => {
   }
   return {
     rows, controls, answering,
+    leaveView() {
+      for (const j of jobs) j.inView = false;
+    },
+    inView: () => [...jobs].filter(j => j.inView),
+    matches,
     needsRefresh() {
       const now = Date.now();
       // Slow down if the submission is outside the latest page.
@@ -137,7 +142,7 @@ window.gentOutbox = (api, { container, visible, rowFor, edit }) => {
       Object.assign(j, {row, body, status});
       jobs.add(j);
       const feed = container();
-      if (feed && visible(j.m)) {
+      if (feed && (j.inView || visible(j.m))) {
         feed.querySelector(".feed-empty")?.remove();
         feed.append(row);
         feed.scrollTop = feed.scrollHeight;
@@ -147,7 +152,7 @@ window.gentOutbox = (api, { container, visible, rowFor, edit }) => {
     reconcile(messages, background = false) {
       if (!jobs.size) return;
       for (const j of jobs) {
-        if (background && j.row.isConnected) continue;
+        if (background && (j.inView || j.row.isConnected)) continue;
         if (messages.some(m => matches(j, m))) drop(j);
       }
       controls();

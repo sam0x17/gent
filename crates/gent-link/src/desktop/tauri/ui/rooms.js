@@ -147,7 +147,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     let section;
     for (const copies of timeline) {
       const first = copies[0];
-      if (grouped && section !== first.needs_input) {
+      if (grouped && !first.user && section !== first.needs_input) {
         rows.push(api.questionHeading(first));
         section = first.needs_input;
       }

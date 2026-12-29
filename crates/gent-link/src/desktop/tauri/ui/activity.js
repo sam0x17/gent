@@ -6,7 +6,7 @@ window.gentActivity = (api) => {
   const { root, call, button, fail, reload } = api;
   const center = () => window.gentCenter;
   const { format, link, plainText } = window.gentMessageFormat(api, byTag);
-  const secrets = window.gentPrivateEntry(api, invalidate, link);
+  const secrets = window.gentPrivateEntry(api, showPrivateReceipt, link);
   const bindMessage = window.gentMessageActions(api, {
     scope: () => settings?.inbox || overview?.inbox,
     mark,
@@ -101,6 +101,48 @@ window.gentActivity = (api) => {
   const viewKey = () => conversation || JSON.stringify([query, !!center().chat()]);
   const all = JSON.stringify([{}, 1, false]);
   let savedScroll, renderedKey, returnPage, revealAfterLoad;
+
+  // A question list or root-only room can never include its outgoing
+  // replies. Keep only this visit's confirmed copies outside the page
+  // cache. They never change pagination, badge counts or Back history.
+  const sentHere = new Map();
+  function leaveView() {
+    outbox.leaveView();
+    sentHere.clear();
+    secrets.clearReceipt();
+  }
+  function showPrivateReceipt(row, m) {
+    api.clearAlerts(new Set([m.id]));
+    if (root.hidden || api.editor()) return;
+    feed.append(row);
+    anchored = true;
+    feed.scrollTop = feed.scrollHeight;
+  }
+  function sentPage() {
+    const jobs = outbox.inView();
+    const waiting = [...sentHere.values()].filter(m => ["pending","at_node"].includes(m.delivery));
+    // A request can move out of Unread or off the first Handled page.
+    // Refresh its status without making that thread the active view.
+    const privateThread = secrets.waitingThread();
+    if (!jobs.length && !waiting.length && !privateThread) return;
+    const threads = new Set([...jobs.map(j => j.m.thread), ...waiting.map(m => m.thread)]);
+    if (privateThread) threads.add(privateThread);
+    const thread = threads.size === 1 && [...threads][0];
+    return (thread ? call("list", {thread}) : call("activity")).catch(() => null);
+  }
+  function updateSent(sent) {
+    if (!sent) return false;
+    const jobs = outbox.inView();
+    let changed = false;
+    for (const m of sent.messages) {
+      if (!sentHere.has(m.id) && !jobs.some(j => outbox.matches(j, m))) continue;
+      if (JSON.stringify(sentHere.get(m.id)) === JSON.stringify(m)) continue;
+      sentHere.set(m.id, m);
+      changed = true;
+    }
+    while (sentHere.size > 64) sentHere.delete(sentHere.keys().next().value);
+    return changed;
+  }
   function remember(id, data) {
     if (data.messages.length > 128) return;
     pages.delete(id);
@@ -218,6 +260,7 @@ window.gentActivity = (api) => {
     for (const id of ids) removing.delete(id);
     removal.textContent = removing.size ? "Deleting…" : "";
     outbox.forget(ids);
+    for (const id of ids) sentHere.delete(id);
     quickRows = quickRows.filter(m => !ids.has(m.id));
     for (const source of new Set([page, thread, sourcePage, sourceThread, ...pages.values()]))
       if (source) source.messages = source.messages.filter(m => !ids.has(m.id));
@@ -244,6 +287,7 @@ window.gentActivity = (api) => {
     reset();
   }
   function reset() {
+    leaveView();
     reader.reset();
     secrets.clear();
     returnPage = savedScroll = renderedKey = revealAfterLoad = undefined;
@@ -277,6 +321,7 @@ window.gentActivity = (api) => {
     return reload();
   }
   function applySearch() {
+    leaveView();
     query.search = search.value.trim();
     depth = 1;
     jump = true;
@@ -459,7 +504,7 @@ window.gentActivity = (api) => {
   new ResizeObserver(checkVisible).observe(feed);
   function select(m, showThread = false) {
     const opening = showThread && conversation !== m.thread;
-    if (opening) { reader.reset(); window.gentHistory.record(); }
+    if (opening) { reader.reset(); window.gentHistory.record(); leaveView(); }
     editing = false;
     selected = m.id;
     selectedMessage = m;
@@ -785,9 +830,10 @@ window.gentActivity = (api) => {
       pending ? api.questionPage(filters, depth) : api.pageThroughActivity({...filters, roots:roots()}, depth),
       conversation ? api.pageThrough({ thread: conversation }, threadDepth, "list", selectedMessage) : null,
       mutationVersion,
+      !conversation && sentPage(),
     ]);
   }
-  function load(config, [next, opened, version], directory) {
+  function load(config, [next, opened, version, sent], directory) {
     // A page fetched before a read or deletion can contain stale rows.
     if (version !== mutationVersion) return reload();
     // A peer may have deleted this filter while its messages were loading.
@@ -801,6 +847,7 @@ window.gentActivity = (api) => {
     // Keep the existing controls, selection and focus if the cached result
     // was current. A partial preview must still acquire its reply target.
     const unchanged =
+      !updateSent(sent) &&
       renderedKey === viewKey() &&
       page &&
       !jump &&
@@ -811,6 +858,7 @@ window.gentActivity = (api) => {
       JSON.stringify([next, opened]) === JSON.stringify([sourcePage, sourceThread]);
     secrets.reconcile(next.messages);
     if (opened) secrets.reconcile(opened.messages);
+    if (sent && secrets.waitingThread()) secrets.reconcile(sent.messages);
     remember(key(), next);
     if (opened) {
       threadDepth = opened.loaded;
@@ -834,6 +882,11 @@ window.gentActivity = (api) => {
     for (const m of next.messages)
       if (settings.chats[m.chat]?.chat_tag && !agents.some((a) => a.id === m.chat))
         agents.push({ id: m.chat, name: m.name });
+    const originals = next.messages;
+    const extra = !conversation && sentHere.size
+      ? [...sentHere.values()].filter(m => !removing.has(m.id) && !next.messages.some(p => p.id === m.id))
+      : [];
+    if (extra.length) next = {...next, messages:next.messages.concat(extra)};
     const reading = jump ? null : api.readingPosition(feed);
     const fields = () => [
       ...compose.querySelectorAll(".reply-form input,.reply-form select,.reply-form textarea"),
@@ -858,7 +911,8 @@ window.gentActivity = (api) => {
     renderedKey = viewKey();
     const shown = conversation ? thread || {messages:[]} : page;
     const grouped = query.pending && !conversation && !query.search;
-    const messages = api.timeline(shown.messages, grouped);
+    const messages = api.timeline(conversation ? shown.messages : originals, grouped);
+    if (extra.length) messages.push(...api.timeline(extra));
     if (!conversation && selected == null && (!cached || pages.has(key()))) {
       const latest = grouped ? messages.at(-1) : page.messages.find(m => !m.user) || page.messages[0];
       selected = room() ? "" : latest?.id;
@@ -890,6 +944,7 @@ window.gentActivity = (api) => {
     });
     if (!cached) outbox.reconcile(shown.messages);
     rows.push(...outbox.rows());
+    if (secrets.receipt()) rows.push(secrets.receipt());
     if (!rows.length)
       rows.push(conversation ? el("p", removing.size ? "Deleting message…" : "Loading thread…",
         "feed-empty muted") : emptyFeed());
@@ -1177,34 +1232,16 @@ window.gentActivity = (api) => {
       const m = job.m;
       const focused = input === document.activeElement;
       const here = !job.background && !root.hidden && !api.editor();
-      // Room roots, Unread, search and Needs input intentionally omit
-      // replies. Show the exact thread immediately and keep Back available.
-      // A quick action from an alert or the dock never takes over the view.
-      if (here && m.route && query.search) {
-        // New posts may not match the text filter. Show their room and
-        // preserve the original search in Back history.
-        window.gentHistory.record();
-        clearTimeout(queryTimer);
-        search.value = "";
-        delete query.search;
-        composition = null;
-        depth = 1;
-        jump = true;
-        void reload();
-        composeReply(true);
-      } else if (here && !m.route && !conversation && (!center().chat() || query.search)) {
-        if (job.mode !== "choice") {
-          composition = null;
-          if (room()) { selected = ""; selectedMessage = null; editing = false; }
+      // A send never changes the filter, thread, search or recipient.
+      // Show replies excluded by a list only for this visit. Background
+      // quick actions must not take over a different conversation.
+      if (here) {
+        secrets.clearReceipt();
+        job.inView = !conversation && (!!query.search || (!m.route && !center().chat()));
+        if (job.mode !== "choice" && (current() || room())?.id === m.id) {
+          editing = false;
+          composeReply();
         }
-        select(m, true);
-      } else if (here && job.mode !== "choice" && (current() || room())?.id === m.id) {
-        if (room() && !conversation) {
-          selected = "";
-          selectedMessage = null;
-        }
-        editing = false;
-        composeReply();
       }
       outbox.enqueue(job);
       if (here) {
