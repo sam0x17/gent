@@ -413,23 +413,21 @@ body[data-mobile] #inbox .ib-thread .reactions button {width:44px;min-height:42p
 :is(#inbox,#dock) .message-flags button.completion {
   display:inline-grid;place-items:center;flex:none;box-sizing:border-box;
   width:34px;height:34px;min-height:34px;padding:0;margin:0;border-radius:50%;
-  color:var(--muted);background:color-mix(in srgb,currentColor 6%,transparent);
-  border:1.5px solid color-mix(in srgb,currentColor 56%,transparent);
-  box-shadow:inset 0 1px 1px #0000000a;cursor:pointer;
-  transition:background .14s,color .14s,border-color .14s,box-shadow .14s;
+  color:var(--muted);background:transparent;border:0;transition:color .14s;
 }
 .message-flags .completion svg {
-  width:22px;height:22px;stroke:currentColor;stroke-width:2.7;fill:none;
-  stroke-linecap:round;stroke-linejoin:round;opacity:.64;
-}
-:is(#inbox,#dock) .message-flags button.completion:hover {
-  color:var(--accent);border-color:currentColor;background:color-mix(in srgb,currentColor 13%,transparent);
+  width:26px;height:26px;border-radius:50%;border:1.5px solid currentColor;
+  stroke:currentColor;stroke-width:2.4;fill:none;stroke-linecap:round;stroke-linejoin:round;
 }
 :is(#inbox,#dock) .message-flags button.completion[aria-checked=true] {
-  background:linear-gradient(155deg,#467fd9,#255bb8);border-color:#356dc4;color:white;
-  box-shadow:inset 0 1px 0 #ffffff40,0 2px 6px #16438430;
+  color:var(--blue,#3082ce);
 }
-.message-flags .completion:is([aria-checked=true],:hover) svg {opacity:1}
+.message-flags .completion[aria-checked=false] svg {opacity:.65}
+.message-flags .completion[aria-checked=false] path {opacity:0}
+@media (hover:hover) {
+  .message-flags .completion[aria-checked=false]:hover path {opacity:.6}
+  .message-flags .completion[aria-checked=true]:hover svg {opacity:.8}
+}
 .message-flags .completion:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
 body[data-mobile] #inbox .message-flags button.completion {width:42px;height:42px}
 #inbox .ib-thread .actions > button.ib-read-action {
