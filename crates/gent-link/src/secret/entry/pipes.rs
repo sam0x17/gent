@@ -1,5 +1,6 @@
 //! Durable, value-free operation claims. A poll can never launch a second
 //! child, recreate a file or substitute a new viewer after a disconnect.
+pub(crate) mod offer;
 use super::*;
 use gent_daemon::tunnel::{
     self, Action,
@@ -16,9 +17,10 @@ use tokio::{
 pub(crate) fn show_tool() -> Tool {
     serde_json::from_value(json!({
         "name":"gent_secret_show",
-        "description":"Only when the user explicitly asks to see a secret. Offer this chat's installed Gent secret by its original request ID in a masked, temporary native Desktop viewer with Reveal and Copy. Never supply a value. Use a fresh request_id from gent_request_ids and repeat identical arguments for status. No value returns to chat.",
-        "inputSchema":{"type":"object","additionalProperties":false,"required":["secret_id","request_id","purpose"],"properties":{
-            "secret_id":{"type":"string","format":"uuid"},
+        "description":"Only when the user explicitly asks to see a secret. Offer a temporary peek with Reveal and Copy in Gent Desktop. Use secret_id for this chat's installed Gent secret. For an existing private file or local value use pipe=true instead, then feed the returned gent secret offer command through a trusted pipe or --input FILE. Never include a value, path or command in this tool. Keep the original file and transfer intact. Use a fresh request_id from gent_request_ids and repeat identical arguments for status. No value returns to chat.",
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["request_id","purpose"],"properties":{
+            "secret_id":{"type":"string","format":"uuid","description":"This chat's original installed Gent request ID. Omit for pipe."},
+            "pipe":{"type":"boolean","description":"Use true instead of secret_id for an authorized local source."},
             "request_id":{"type":"string","format":"uuid"},
             "purpose":{"type":"string","minLength":1,"maxLength":48,"description":"Public label. Letters, digits, spaces and ._/- only."}
         }}
@@ -30,7 +32,9 @@ pub(crate) fn show_tool() -> Tool {
 struct Show {
     request_id: String,
     purpose: String,
-    secret_id: String,
+    secret_id: Option<String>,
+    #[serde(default)]
+    pipe: bool,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -78,6 +82,7 @@ enum Work {
     Show {
         source: PathBuf,
     },
+    LocalPipe,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,6 +97,8 @@ struct Job {
     install: bool,
     published: bool,
     stage: Stage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    input_key: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Clone, Copy)]
@@ -104,6 +111,7 @@ enum Stage {
     Submission,
     DesktopClaim,
     PrivateFile,
+    LocalSource,
     PrivateOutput,
     ViewerDelivery,
 }
@@ -112,6 +120,7 @@ enum Stage {
 #[serde(rename_all = "snake_case")]
 enum Phase {
     Starting,
+    AwaitingSource,
     Pending,
     Submitted,
     Completed,
@@ -132,7 +141,7 @@ impl Job {
     fn status(&self, home: &Path, created: bool) -> Result<Value> {
         let state = if matches!(
             self.state,
-            Phase::Pending | Phase::Starting | Phase::Submitted
+            Phase::Pending | Phase::Starting | Phase::Submitted | Phase::AwaitingSource
         ) && now()? >= self.expires
         {
             Phase::Expired
@@ -142,6 +151,7 @@ impl Job {
         let mut data = json!({"request_id":self.id,"created":created,"state":state,"expires_at":self.expires,"inbox_published":self.published,
         "next_action":match state{
             Phase::Starting=>"Preparing the private command. Poll with identical arguments. Never retry with a different ID.",
+            Phase::AwaitingSource=>"Supply one authorized value to the returned command on this chat’s node via a private pipe or --input FILE. Never use literals, shell tracing or output in chat. Then poll this request with identical arguments.",
             Phase::Pending=>"Use the private card in Gent Desktop. Keep the connector running. Poll with identical arguments. Never request values in chat.",
             Phase::Submitted=>"Submission is in progress. Poll with identical arguments. Do not resend.",
             Phase::Completed=>"The command exited successfully. Verify application success separately.",
@@ -156,6 +166,10 @@ impl Job {
                     "Check Gent Shell status for this chat and update both nodes. No private command started."
                 );
             }
+        }
+        if state == Phase::AwaitingSource {
+            data["command"] = json!(format!("gent secret offer {}", self.id));
+            data["node_name"] = json!(self.local.node_name);
         }
         if self.install && state == Phase::Installed {
             data["secret_id"] = json!(self.id);
@@ -238,10 +252,19 @@ pub(crate) async fn show(
         request_id,
         purpose,
         secret_id,
+        pipe,
     } = serde_json::from_value(args.clone())
-        .map_err(|_| anyhow::anyhow!("expected request_id, purpose and secret_id"))?;
-    issued(&secret_id)?;
+        .map_err(|_| anyhow::anyhow!("expected request_id, purpose and secret_id or pipe"))?;
+    ensure!(
+        pipe != secret_id.is_some() && !args.get("secret_id").is_some_and(Value::is_null),
+        "choose secret_id or pipe=true"
+    );
     let (cluster, local) = identity(home, credential.clone()).await?;
+    let Some(secret_id) = secret_id else {
+        let job = Job::new(cluster, local, request_id, purpose, &args, false)?;
+        return begin(home, credential, job, Work::LocalPipe).await;
+    };
+    issued(&secret_id)?;
     let installed = Job::read(home, &secret_id).is_ok_and(|j| {
         j.id == secret_id
             && j.install
@@ -284,6 +307,7 @@ impl Job {
             state: Phase::Starting,
             published: false,
             stage: Stage::ShellAccess,
+            input_key: None,
         })
     }
 }
@@ -449,6 +473,7 @@ async fn begin(home: &Path, credential: String, mut job: Job, work: Work) -> Res
             Err(_) => Phase::Expired,
             Ok(Err(_)) => Phase::Failed,
         };
+        job.input_key = None;
         let _ = job.save(&base);
         drop(started);
         if job.published && job.state != Phase::Offered {
@@ -655,8 +680,13 @@ async fn execute(
             Ok(Phase::Installed)
         }
         source => {
+            let supplied = if matches!(source, Work::LocalPipe) {
+                Some(offer::receive(home, job, started).await?)
+            } else {
+                None
+            };
             let route = match &source {
-                Work::Show { .. } => PrivateRoute {
+                Work::Show { .. } | Work::LocalPipe => PrivateRoute {
                     kind: PrivateKind::Show,
                     node_id: job.local.node_id.clone(),
                     node_name: job.local.node_name.clone(),
@@ -688,9 +718,14 @@ async fn execute(
                 "request changed"
             );
             let armor = match source {
-                Work::Show { source } => {
+                Work::Show { .. } | Work::LocalPipe => {
                     job.stage = Stage::PrivateFile;
-                    let value = files::read(&source, MAX_SECRET_BYTES, true)?;
+                    let value = if let Work::Show { source } = source {
+                        files::read(&source, MAX_SECRET_BYTES, true)?
+                    } else {
+                        supplied.context("missing private source")?.open()?
+                    };
+                    offer::check(&value)?;
                     let recipient = super::super::parse_recipient(&key)?;
                     String::from_utf8(seal_bytes(&recipient, &value)?)?
                 }

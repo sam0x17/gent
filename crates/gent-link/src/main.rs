@@ -724,6 +724,19 @@ async fn execute(mut cli: Cli) -> Result<()> {
     {
         return secret::entry::compat::mirror(&root.context("cannot find Gent home")?).await;
     }
+    // Do not run setup or consume the producer's stdin for any other purpose.
+    if let Some(Command::Secret {
+        command: secret::Command::Offer { request_id, input },
+    }) = &cli.command
+    {
+        let home = node_home::resolve(
+            &root.context("cannot find Gent home")?,
+            cli.context.as_deref(),
+        )?;
+        let result =
+            secret::entry::pipes::offer::supply(&home, request_id, input.as_deref()).await?;
+        return ui::Output::for_cli(&cli).print(&result);
+    }
     // Enter owns its terminal. No other interactive prompts may precede it.
     if let Some(Command::Secret {
         command: secret::Command::Enter(args),

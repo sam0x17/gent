@@ -214,45 +214,84 @@ def private_viewer(base, home, connect, client, source, inbox_card):
         assert not {"path", "public_key", "armor"}.intersection(state)
         return state
 
-    offered = status()
-    assert offered["created"]
-    deadline = time.monotonic() + 10
-    while offered["state"] == "starting" and time.monotonic() < deadline:
-        time.sleep(.1)
+    def supply(pipe_input):
+        argv = [*base, "--json", "secret", "offer", args["request_id"]]
+        original = home / "secrets" / source
+
+        def feed(*extra, data=None, ok=False):
+            result = subprocess.run(argv + list(extra), input=data, capture_output=True, timeout=12)
+            assert MARKER not in result.stdout + result.stderr
+            assert (result.returncode == 0) == ok
+            if ok:
+                assert json.loads(result.stdout) == dict(state="accepted", request_id=args["request_id"])
+
+        if pipe_input:
+            for bad in (b"", b"\0", b"x" * 32769, b"\xff"):
+                feed(data=bad)
+            feed(data=MARKER, ok=True)
+        else:
+            link = home / "temporary-link"
+            link.symlink_to(original)
+            feed("--input", link)
+            link.unlink()
+            feed("--input", original, ok=True)
+        feed(data=MARKER)
+        assert original.read_bytes() == MARKER
+
+    def roundtrip(kind):
+        nonlocal args
+        if kind != "managed":
+            args = dict(pipe=True, request_id=client.request_id(), purpose="Local source")
+            client.call(tool, dict(args, secret_id=source), error=True)
         offered = status()
-    assert offered["state"] == "pending" and offered["inbox_published"]
-    assert not status()["created"]
-    client.call(tool, dict(args, purpose="Changed"), error=True)
-    mid = inbox_card(args, "pending")
-    with tempfile.TemporaryDirectory(dir=home.parent) as tmp:
-        root = Path(tmp)
-        key, envelope, result = root / "test.key", root / "test.age", root / "opened"
-        public = json.loads(subprocess.check_output([*base, "--json", "secret", "keygen", "--identity", key]))["recipient"]
-
-        def view():
-            action = dict(action="view", id=mid, public_key=public)
-            body = dict(role="owner", credential=(home / "owner.key").read_text().strip(),
-                        action=dict(op="secret_entry", action=action))
-            with socket.socket(socket.AF_UNIX) as sock:
-                sock.settimeout(5)
-                sock.connect(str(home / "daemon.sock"))
-                sock.sendall(json.dumps(body).encode() + b"\n")
-                with sock.makefile("rb") as response:
-                    packet = json.loads(response.readline(100000))
-            assert packet["status"] == "ok"
-            return (packet["data"] or {}).get("armor")
-
+        assert offered["created"]
+        if kind != "managed":
+            assert offered["state"] == "awaiting_source" and not offered["inbox_published"]
+            assert offered["command"] == "gent secret offer " + args["request_id"]
+            assert status()["state"] == "awaiting_source"
+            supply(kind == "pipe")
+            offered = status()
         deadline = time.monotonic() + 10
-        while not (armor := view()):
-            assert time.monotonic() < deadline, "missing encrypted reply"
+        while offered["state"] in ("starting", "awaiting_source") and time.monotonic() < deadline:
             time.sleep(.1)
-        envelope.write_text(armor)
-        subprocess.run([*base, "secret", "open", "--identity", key, "--input", envelope, "--out", result],
-                       check=True, capture_output=True)
-        assert result.read_bytes() == MARKER
-        assert view() == armor
-        assert inbox_card(args, "installed") == mid
-        assert status()["state"] == "offered"
+            offered = status()
+        assert offered["state"] == "pending" and offered["inbox_published"]
+        assert not status()["created"]
+        client.call(tool, dict(args, purpose="Changed"), error=True)
+        mid = inbox_card(args, "pending")
+        with tempfile.TemporaryDirectory(dir=home.parent) as tmp:
+            root = Path(tmp)
+            key, envelope, result = root / "test.key", root / "test.age", root / "opened"
+            public = json.loads(subprocess.check_output([*base, "--json", "secret", "keygen", "--identity", key]))["recipient"]
+
+            def view():
+                action = dict(action="view", id=mid, public_key=public)
+                body = dict(role="owner", credential=(home / "owner.key").read_text().strip(),
+                            action=dict(op="secret_entry", action=action))
+                with socket.socket(socket.AF_UNIX) as sock:
+                    sock.settimeout(5)
+                    sock.connect(str(home / "daemon.sock"))
+                    sock.sendall(json.dumps(body).encode() + b"\n")
+                    with sock.makefile("rb") as response:
+                        packet = json.loads(response.readline(100000))
+                assert packet["status"] == "ok"
+                return (packet["data"] or {}).get("armor")
+
+            deadline = time.monotonic() + 10
+            while not (armor := view()):
+                assert time.monotonic() < deadline, "missing encrypted reply"
+                time.sleep(.1)
+            envelope.write_text(armor)
+            subprocess.run([*base, "secret", "open", "--identity", key, "--input", envelope, "--out", result],
+                           check=True, capture_output=True)
+            assert result.read_bytes() == MARKER
+            assert view() == armor
+            assert inbox_card(args, "installed") == mid
+            assert status()["state"] == "offered"
+
+    for kind in ("managed", "pipe", "file"):
+        roundtrip(kind)
+    assert not list(home.glob(".peek-*"))
 
     # A declined destination never causes a fallback to an ordinary terminal.
     shell = dict(action="secret_receive", request_id=client.request_id(), purpose="Test pipe",

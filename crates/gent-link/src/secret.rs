@@ -66,6 +66,13 @@ use zeroize::Zeroizing;
 pub enum Command {
     /// Complete one pending private request in this foreground terminal.
     Enter(entry::Args),
+    /// Supply an existing private file or piped value for one Desktop peek.
+    Offer {
+        request_id: String,
+        /// A user-owned private file. Otherwise read from a pipe.
+        #[arg(long)]
+        input: Option<PathBuf>,
+    },
     #[command(hide = true)]
     MirrorPending,
     /// Create a fresh private identity file and show its public recipient and handoff URL.
@@ -95,7 +102,7 @@ pub enum Command {
 
 pub fn execute(command: Command) -> Result<Value> {
     match command {
-        Command::Enter(_) | Command::MirrorPending => {
+        Command::Enter(_) | Command::Offer { .. } | Command::MirrorPending => {
             anyhow::bail!("secret entry requires a live Gent node")
         }
         Command::Keygen { identity } => {

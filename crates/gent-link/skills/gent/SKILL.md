@@ -85,7 +85,10 @@ Only on the user's explicit request, check `gent_shell` status for the exact nod
 
 - `gent_shell` with `action=secret_send` starts one command with private stdin and posts a Desktop card. Optional public `message` and HTTPS `url` help the user. Use `login_host` instead of `url` when the command prints a public sign-in URL for that exact host on its own line before reading stdin. The command must accept one line without a TTY. Set `newline=false` to omit LF. Check application success separately.
 - `action=secret_receive` captures only successful command stdout. Use `destination=desktop` to let the user view or copy it privately. Only choose `destination=chat` when explicitly asked to install a private file on this machine. Never read it into context.
-- For an existing installed Gent secret belonging to this chat use `gent_secret_show` with the original request ID as `secret_id`, a fresh `request_id` and a public `purpose`. Tell the user to choose Reveal or Copy on the masked Inbox card within five minutes. An offer does not prove the user viewed it.
+- For a peek at an existing Gent secret belonging to this chat use `gent_secret_show` with the original installed request ID as `secret_id`, a fresh `request_id` and a public `purpose`. Leave the original file and transfer intact.
+- For another value the user explicitly asks to see, use `gent_secret_show` with `pipe=true` instead of `secret_id`. At `awaiting_source`, use the returned `gent secret offer REQUEST_ID` once on this node with `--input FILE` for a user-authorized private file, or pipe only the intended UTF-8 value from a trusted producer. Avoid partial output, diagnostics, traces, literals, substitutions and echo. Never read the value into context. No raw values, commands or paths go in the MCP request.
+
+When the card is pending tell the user to choose Reveal or Copy in Gent Desktop within five minutes. An offer does not prove the user viewed it.
 
 Repeat identical arguments for status only. Never use ordinary terminal input or output as a fallback. After interruption check application state before asking for another operation.
 

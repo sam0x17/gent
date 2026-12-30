@@ -403,8 +403,35 @@ Ask the originating native chat to “Show me the staging key privately in
 Gent Desktop.” The chat calls `gent_secret_show` with the installed secret's
 original request ID as `secret_id`, a public `purpose` and a fresh
 `request_id` from `gent_request_ids`. The original registration and
-private file must still be present. Gent accepts an ID for this chat's
-managed file, never a user-supplied path or value.
+private file must still be present. Peeking leaves the original file and
+the transfer receipt intact.
+
+For a key outside Gent's managed files, the chat can use `pipe: true` in
+place of `secret_id`. On `awaiting_source`, feed the returned command
+**once**, on the chat’s machine, using the user-authorized source. For
+example, use one of these with the returned request ID.
+
+```sh
+gent secret offer REQUEST_ID --input /path/to/private-file
+trusted-producer | gent secret offer REQUEST_ID
+```
+
+The first form requires a private regular file owned by the current OS user
+with one link. The second requires a pipe. Never paste a value in a terminal
+or put it in an argument. Use a trusted producer that emits only the intended
+value on successful completion, with no secrets in diagnostics or tracing.
+Both forms preserve 1–32768 bytes of UTF-8 text without NUL, including a
+final newline. A pipe cannot report the producer's exit status. Use a private
+file after checking the producer succeeded if it can emit partial results.
+
+The helper seals the input for the waiting native connector through a local
+one-use socket. It accepts no destination or key from the chat. The connector
+holds the sealed value and a temporary key in memory. It publishes a masked
+Inbox card and re-encrypts for the claiming Desktop. An `accepted` result
+means the connector received the envelope. Poll the original tool call for
+publication and delivery status. Keep it running until the peek is complete.
+The path and producer command stay out of the Inbox. The command itself may
+appear in the AI host history, so use public arguments only.
 
 Open the masked card in Inbox on a trusted screen. **Reveal** shows the
 value for 15 seconds. **Hide**, closing the viewer or leaving the window
