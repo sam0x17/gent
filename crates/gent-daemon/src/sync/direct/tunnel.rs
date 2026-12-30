@@ -35,6 +35,14 @@ struct Peer {
     pin: Pin,
 }
 
+// Only the monitor of a successfully opened stream can select Established.
+// A new operation on the same connection still needs full admission.
+enum Check {
+    Initiate(Request),
+    Accept(Action),
+    Established(Option<Request>),
+}
+
 impl Peer {
     async fn admit(&self, store: SharedStore) -> Result<()> {
         let mut nodes = vec![self.pin.node.clone()];
@@ -44,18 +52,15 @@ impl Peer {
         admission::direct(store, self.id, nodes).await
     }
 
-    async fn verify(
-        &self,
-        store: SharedStore,
-        conn: &Connection,
-        request: Option<&Request>,
-        action: Action,
-    ) -> Result<Value> {
+    async fn verify(&self, store: SharedStore, conn: &Connection, check: Check) -> Result<Value> {
         let direct = selected_ip(conn);
         let peer = self.clone();
-        let request = request.cloned();
         local(store, move |s| {
             let pin = &peer.pin;
+            let request = match &check {
+                Check::Initiate(req) | Check::Established(Some(req)) => Some(req),
+                Check::Accept(_) | Check::Established(None) => None,
+            };
             if let Some(h) = &peer.helper {
                 let remote = if request.is_some() {
                     &pin.node
@@ -65,20 +70,23 @@ impl Peer {
                 authorize_session_path(s, h, remote, direct)?;
             }
             if let Some(req) = request {
-                let (current, target) = s.tunnel_target(&req)?;
+                let (current, target) = s.tunnel_target(req)?;
                 ensure!(
                     current == *pin && target.id() == peer.id,
                     "shell destination changed"
                 );
-                if peer.helper.is_none() {
+                if peer.helper.is_none() && matches!(check, Check::Initiate(_)) {
                     ensure!(
                         matches!(target, NativeTarget::Advertised(_)),
                         "direct address expired"
                     )
                 }
                 Ok(Value::Null)
-            } else {
+            } else if let Check::Accept(action) = check {
                 s.accept_tunnel(peer.id, peer.helper.is_some(), pin, &action)
+            } else {
+                s.verify_active_terminal(peer.id, pin)?;
+                Ok(Value::Null)
             }
         })
         .await
@@ -95,13 +103,8 @@ impl Peer {
         loop {
             tokio::time::sleep(Duration::from_secs(1)).await;
             ensure!(!permit.semaphore().is_closed(), "daemon stopping");
-            let state = self
-                .verify(store.clone(), conn, req, Action::Status {})
+            self.verify(store.clone(), conn, Check::Established(req.cloned()))
                 .await?;
-            ensure!(
-                req.is_some() || state["state"] == "allowed",
-                "grant revoked"
-            );
             if Instant::now() >= online {
                 tokio::time::timeout(OPERATION, self.admit(store.clone())).await??;
                 online = Instant::now() + Duration::from_secs(30);
@@ -139,7 +142,7 @@ async fn inbound(
         };
         peer.admit(store.clone()).await?;
         let result = peer
-            .verify(store.clone(), &conn, None, action.clone())
+            .verify(store.clone(), &conn, Check::Accept(action.clone()))
             .await;
         let mut open = None;
         let response = match result {
@@ -256,7 +259,7 @@ async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Ope
         helper,
     };
     peer.admit(store.clone()).await?;
-    peer.verify(store.clone(), &conn, Some(&req), Action::Status {})
+    peer.verify(store.clone(), &conn, Check::Initiate(req.clone()))
         .await?;
     let (mut send, mut recv) = conn.open_bi().await?;
     let header = serde_json::to_vec(&(&peer.pin, &req.action))?;
@@ -266,7 +269,7 @@ async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Ope
         .await
         .context("shell host unavailable")?;
     let response = quic::read_frame(&mut recv, len, 256 * 1024).await?;
-    peer.verify(store, &conn, Some(&req), Action::Status {})
+    peer.verify(store, &conn, Check::Initiate(req.clone()))
         .await?;
     let mut value = match serde_json::from_slice(&response)? {
         Response::Error(_) => anyhow::bail!(

@@ -25,6 +25,13 @@ Use a node ID if its name is ambiguous. Resize the terminal normally. Type
 startup files. Zsh reads `.zshrc`. Bash reads its login profile and reads
 `.bashrc` when that profile sources it. Gent doesn't edit any startup files.
 
+An interactive `gent shell` has no idle time limit. You can leave it at a
+prompt without sending keystrokes. Both machines must stay online and able to
+verify access. A lost connection, daemon restart, revoked grant or the login
+shell's own timeout can end the session. For work that needs to survive a
+disconnect, start `tmux` or `screen` on the destination. Chat sessions opened
+with the `gent_shell` tool expire after five minutes without a tool interaction.
+
 ## Using your SSH agent in the shell
 
 For both people and native chats, Gent automatically forwards the SSH agent

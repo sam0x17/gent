@@ -69,8 +69,11 @@ async fn tunnel_policy_is_opt_in_and_scopes_are_independent() -> Result<()> {
     edit(set(Scope::Human, "*", false))?;
     edit(set(Scope::ChatNode, &me, true))?;
     assert_eq!(status(&agent), "allowed");
+    dest.verify_active_terminal(ids[0], &agent)?;
+    assert!(dest.verify_active_terminal(ids[0], &stale).is_err());
     assert_eq!(status(&human), "off");
     edit(set(Scope::ChatNode, "*", false))?;
+    assert!(dest.verify_active_terminal(ids[0], &agent).is_err());
     let request = access(&agent, Action::Request {})?["request"].clone();
     assert_eq!(access(&agent, Action::Request {})?["request"], request);
     assert_eq!(status(&agent), "pending");
@@ -122,6 +125,80 @@ async fn tunnel_policy_is_opt_in_and_scopes_are_independent() -> Result<()> {
     assert_eq!(status(&agent), "off");
     assert_eq!(status(&human), "off");
     assert!(track().is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn idle_shell_outlives_address_expiry_but_requires_the_same_endpoint() -> Result<()> {
+    let mut pair = Pair::new().await;
+    super::super::directory_push_tests::negotiate(&mut pair);
+    let stores = pair.stores.map(|s| Arc::new(Mutex::new(s)));
+    let direct = connect(&stores).await?;
+    let home = pair.homes[0].path();
+    let source = stores[0].lock().unwrap().local_node_id().to_owned();
+    stores[1].lock().unwrap().local_tunnels(&admin(
+        pair.homes[1].path(),
+        set(Scope::Human, &source, true),
+    ))?;
+    let owner = config::read_private(&home.join("owner.key"))?;
+    let open = login(&owner, false, Action::Open { rows: 23, cols: 90 });
+    let (pin, _) = stores[0].lock().unwrap().tunnel_target(&open)?;
+    let source_id = direct[0].endpoint().id();
+    let run = super::super::rpc_fixture::with_client(home, stores[0].clone(), async {
+        let (view, mut stream) = tunnel::connect(home, open.clone()).await?;
+        assert_eq!(view["route"]["path"], "direct");
+        assert!(matches!(
+            tunnel::output(&mut stream).await?,
+            Output::Bytes(_)
+        ));
+        // Only the advertised addresses age out. The live QUIC connection,
+        // identities, authority and grant all remain valid.
+        for store in &stores {
+            store
+                .lock()
+                .unwrap()
+                .db
+                .execute("UPDATE direct_peers SET expires_at=0", [])?;
+        }
+        let (current_pin, target) = stores[0].lock().unwrap().tunnel_target(&open)?;
+        assert!(current_pin == pin);
+        assert!(
+            matches!(target, crate::store::direct::NativeTarget::HelperOnly(id) if id == direct[1].endpoint().id())
+        );
+        assert!(
+            stores[1]
+                .lock()
+                .unwrap()
+                .accept_tunnel(source_id, false, &pin, &open.action)
+                .is_err()
+        );
+        tokio::time::sleep(Duration::from_millis(2200)).await;
+        tunnel::input(&mut stream, b"stty size\n").await?;
+        let mut buf = Vec::new();
+        while !String::from_utf8_lossy(&buf).contains("23 90") {
+            let Output::Bytes(bytes) = tunnel::output(&mut stream).await? else {
+                anyhow::bail!("idle shell exited");
+            };
+            buf.extend(bytes);
+        }
+        // Replacing the remote endpoint must still tear down this terminal.
+        stores[1].lock().unwrap().db.execute(
+            "UPDATE direct_peers SET endpoint=?1",
+            [iroh::SecretKey::generate().public().to_string()],
+        )?;
+        loop {
+            match tunnel::output(&mut stream).await {
+                Ok(Output::Bytes(_)) => continue,
+                Ok(Output::Exit(_)) => anyhow::bail!("expected the transport to disconnect"),
+                Err(err) => {
+                    assert_eq!(err.to_string(), "Gent Shell disconnected");
+                    break;
+                }
+            }
+        }
+        Ok(Value::Null)
+    });
+    timeout(Duration::from_secs(12), run).await??;
     Ok(())
 }
 

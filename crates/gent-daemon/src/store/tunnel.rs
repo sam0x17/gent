@@ -419,6 +419,34 @@ impl Store {
         })
     }
 
+    fn with_tunnel_peer<T>(
+        &self,
+        endpoint: EndpointId,
+        fresh: bool,
+        pin: &Pin,
+        write: bool,
+        check: impl FnOnce(&StoreSession<'_>) -> Result<T>,
+    ) -> Result<T> {
+        ensure!(
+            matches!(self.direct_settings()?.direct, config::Direct::Auto),
+            "direct transport disabled"
+        );
+        self.tunnel_session(write, |s| {
+            let (source, _) = s
+                .endpoint_binding(endpoint, fresh)?
+                .context("unknown shell endpoint")?;
+            ensure!(
+                pin.source == source
+                    && pin.node == self.local_node_id()
+                    && s.native_target(&source)?
+                        .is_some_and(|t| t.id() == endpoint)
+                    && s.tunnel_pin(&source, &pin.node, pin.chat.map(|c| c.0))? == *pin,
+                "shell identity changed"
+            );
+            check(s)
+        })
+    }
+
     pub(crate) fn accept_tunnel(
         &self,
         endpoint: EndpointId,
@@ -426,30 +454,22 @@ impl Store {
         pin: &Pin,
         action: &Action,
     ) -> Result<Value> {
-        ensure!(
-            matches!(self.direct_settings()?.direct, config::Direct::Auto),
-            "direct transport disabled"
+        let write = matches!(
+            action,
+            Action::Request { .. } | Action::Decide { .. } | Action::Set { .. }
         );
-        self.tunnel_session(
-            matches!(
-                action,
-                Action::Request { .. } | Action::Decide { .. } | Action::Set { .. }
-            ),
-            |s| {
-                let (source, _) = s
-                    .endpoint_binding(endpoint, !helper)?
-                    .context("unknown shell endpoint")?;
-                ensure!(
-                    pin.source == source
-                        && pin.node == self.local_node_id()
-                        && s.native_target(&source)?
-                            .is_some_and(|t| t.id() == endpoint)
-                        && s.tunnel_pin(&source, &pin.node, pin.chat.map(|c| c.0))? == *pin,
-                    "shell identity changed"
-                );
-                s.tunnel_access(pin, action)
-            },
-        )
+        self.with_tunnel_peer(endpoint, !helper, pin, write, |s| {
+            s.tunnel_access(pin, action)
+        })
         .and_then(|v| self.update_sessions(action, v))
+    }
+
+    // A live authenticated stream no longer needs a dial address. It still
+    // needs the same endpoint owner, membership, registration and grant.
+    pub(crate) fn verify_active_terminal(&self, endpoint: EndpointId, pin: &Pin) -> Result<()> {
+        self.with_tunnel_peer(endpoint, false, pin, false, |s| {
+            ensure!(s.allowed(pin)?, "grant revoked");
+            Ok(())
+        })
     }
 }
