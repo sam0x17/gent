@@ -346,7 +346,8 @@ def exercise_inbox(process, cli, env, publisher, agent):
         text=question, question=True, fields=[dict(kind="yes_no", id="run", label=question)]))[0]
     click(process, pyatspi.ROLE_PAGE_TAB, "Inbox", exact=True)
     wait_for(process, lambda: find(pyatspi.ROLE_CHECK_BOX, "Handled", exact=True), "inline question")
-    assert find(pyatspi.ROLE_PUSH_BUTTON, "Control Center", exact=True)
+    panel = wait_for(process, lambda: find(None, "Control Center", exact=True), "Inbox panel toggle")
+    assert panel.getRole() in (pyatspi.ROLE_TOGGLE_BUTTON, pyatspi.ROLE_PUSH_BUTTON)
     assert not find(pyatspi.ROLE_PUSH_BUTTON, "Thread", exact=True)
 
     def pending():
@@ -364,6 +365,10 @@ def exercise_inbox(process, cli, env, publisher, agent):
     wait_for(process, lambda: not inbox("list","--pending")["messages"], "checked off question")
     click(process, pyatspi.ROLE_CHECK_BOX, "Handled", exact=True, scroll=True)
     wait_for(process, lambda: inbox("list","--pending")["messages"] and pending(), "restored question")
+    # Hover the row after its completion state settles.
+    control = wait_for(process, lambda: find(pyatspi.ROLE_CHECK_BOX, "Handled", exact=True), "restored control")
+    rect = control.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+    subprocess.run(["xdotool", "mousemove", str(rect.x + rect.width // 2), str(rect.y + rect.height // 2)], check=True)
     click(process, pyatspi.ROLE_PUSH_BUTTON, "Reply", exact=True, scroll=True)
     click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel reply", exact=True, scroll=True)
     click(process, pyatspi.ROLE_PUSH_BUTTON, "No", exact=True, scroll=True)
