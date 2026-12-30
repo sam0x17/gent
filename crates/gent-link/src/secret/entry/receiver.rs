@@ -103,12 +103,12 @@ fn prune(dir: &Path, time: u64) -> Result<usize> {
         let Some(id) = name.to_str() else { continue };
         let Ok(stamp) = issued(id) else { continue };
         if stamp + LIFETIME <= time {
-            let expired = stamp + RETAIN <= time
-                || serde_json::from_slice::<Receiver>(&files::read(&entry.path(), 4096, true)?)?
-                    .installed
-                    .is_none();
-            if expired {
-                fs::remove_file(entry.path())?;
+            let record =
+                serde_json::from_slice::<Receiver>(&files::read(&entry.path(), 4096, true)?)?;
+            if record.installed.is_none() || stamp + RETAIN <= time {
+                if record.installed.is_none() || !dir.join("../secrets").join(id).try_exists()? {
+                    fs::remove_file(entry.path())?;
+                }
                 continue;
             }
         }
@@ -163,6 +163,10 @@ pub(crate) async fn run(
     let load = || Receiver::load(&dir, &id, &local, &cluster, host);
     let receiver = {
         let _guard = lock()?;
+        ensure!(
+            !home.join("private-operations").join(&id).try_exists()?,
+            "request ID already used"
+        );
         let time = now()?;
         let count = prune(&dir, time)?;
         if let Some(p) = &prepare {
@@ -263,4 +267,15 @@ pub(crate) async fn run(
         "path":output, "collector":receiver.collector,
         "next_action":"Use only by path. This receipt confirms past installation, not application use. Do not display the value."}),
     )
+}
+
+pub(super) fn installed(
+    home: &Path,
+    id: &str,
+    local: &Endpoint,
+    cluster: &str,
+    host: Host,
+) -> bool {
+    Receiver::load(&home.join("secret-receivers"), id, local, cluster, host)
+        .is_ok_and(|r| r.installed.is_some())
 }

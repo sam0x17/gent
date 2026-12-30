@@ -15,8 +15,14 @@ pub(crate) enum Envelope {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Request {
     Directory,
+    SecretView {
+        id: Uuid,
+        public_key: String,
+    },
     SecretReview {
         id: Uuid,
+        #[serde(default)]
+        pipe: bool,
     },
     SecretSubmit {
         id: Uuid,
@@ -74,9 +80,19 @@ impl Client {
                 desktop_cursor(&self.home, &inbox, through)
             }
             Request::Previews { enabled } => previews(&self.home, enabled).map(Value::Bool),
-            Request::SecretReview { id } => {
-                self.private_entry(EntryAction::Review { id: id.to_string() })
-                    .await
+            Request::SecretView { id, public_key } => {
+                self.private_entry(EntryAction::View {
+                    id: id.to_string(),
+                    public_key,
+                })
+                .await
+            }
+            Request::SecretReview { id, pipe } => {
+                self.private_entry(EntryAction::Review {
+                    id: id.to_string(),
+                    pipe,
+                })
+                .await
             }
             Request::SecretSubmit { id, binding, armor } => {
                 self.private_entry(EntryAction::Submit {
@@ -107,7 +123,9 @@ impl Client {
     }
     pub(super) async fn run(&self, request: Request) -> Result<Value> {
         match request {
-            Request::SecretReview { .. } | Request::SecretSubmit { .. } => {
+            Request::SecretView { .. }
+            | Request::SecretReview { .. }
+            | Request::SecretSubmit { .. } => {
                 anyhow::bail!("private entry requires Gent Desktop")
             }
             Request::DesktopCursor { .. } | Request::Notice { .. } | Request::Previews { .. } => {
@@ -230,7 +248,12 @@ mod tests {
         let paired = Client::new(dir.path());
         let id = Uuid::new_v4();
         for request in [
-            Request::SecretReview { id },
+            Request::SecretView {
+                id,
+                public_key: String::new(),
+            },
+            Request::SecretReview { id, pipe: false },
+            Request::SecretReview { id, pipe: true },
             Request::SecretSubmit {
                 id,
                 binding: "test".into(),

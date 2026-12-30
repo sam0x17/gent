@@ -147,9 +147,13 @@ async fn inbound(
         let mut open = None;
         let response = match result {
             Ok(mut value) => {
-                if let Action::Open { rows, cols } = action {
-                    value["agent_v1"] = true.into();
-                    open = Some((peer, slot(store.clone()).await?, rows, cols));
+                if action.stream() {
+                    if matches!(action, Action::Private {}) {
+                        value["private_pipe"] = 1.into();
+                    } else {
+                        value["agent_v1"] = true.into();
+                    }
+                    open = Some((peer, slot(store.clone()).await?, action));
                 }
                 Response::Ok(value)
             }
@@ -165,40 +169,61 @@ async fn inbound(
         Ok::<_, anyhow::Error>((open, forward))
     };
     let (open, forward) = tokio::time::timeout(TIMEOUT, start).await??;
-    let Some((peer, permit, rows, cols)) = open else {
+    let Some((peer, permit, action)) = open else {
         send.finish()?;
         let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
         return Ok(());
     };
     let ticket = peer.clone();
+    let launch = action.clone();
     let mut cancelled = local(store.clone(), move |s| {
-        s.track_terminal(
-            ticket.id,
-            ticket.helper.is_some(),
-            ticket.pin,
-            Action::Open { rows, cols },
-        )
+        s.track_terminal(ticket.id, ticket.helper.is_some(), ticket.pin, launch)
     })
     .await?;
     tokio::select! {
         biased;
         _=&mut cancelled=>Ok(()),
-        r=async {
-            if forward {
-                agent::host(tokio::io::join(&mut recv, &mut send), |stream, path| async move {
-                    let (read,write) = tokio::io::split(stream);
-                    pty::Terminal::start(rows,cols,Some(path)).await?.run(write,read).await
-                }).await?;
-            } else {
-                pty::Terminal::start(rows,cols,None).await?.run(&mut send,&mut recv).await?;
-                send.finish()?;
-            }
-            let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
-            Ok(())
-        }=>r,
+        result=run_stream(action,forward,&mut send,&mut recv)=>result,
         r=peer.monitor(store,&conn,None,permit)=>r,
         _=conn.closed()=>Ok(())
     }
+}
+
+async fn run_stream(
+    action: Action,
+    forward: bool,
+    send: &mut SendStream,
+    recv: &mut RecvStream,
+) -> Result<()> {
+    match action {
+        Action::Private {} if !forward => {
+            crate::tunnel::private::serve(recv, send).await?;
+            send.finish()?;
+        }
+        Action::Open { rows, cols } if forward => {
+            agent::host(
+                tokio::io::join(recv, &mut *send),
+                |stream, path| async move {
+                    let (read, write) = tokio::io::split(stream);
+                    pty::Terminal::start(rows, cols, Some(path))
+                        .await?
+                        .run(write, read)
+                        .await
+                },
+            )
+            .await?;
+        }
+        Action::Open { rows, cols } => {
+            pty::Terminal::start(rows, cols, None)
+                .await?
+                .run(&mut *send, recv)
+                .await?;
+            send.finish()?;
+        }
+        _ => anyhow::bail!("invalid stream"),
+    }
+    let _ = tokio::time::timeout(OPERATION, send.stopped()).await;
+    Ok(())
 }
 
 pub(super) async fn serve(conn: Connection, store: SharedStore, helper: Option<HelperPeer>) {
@@ -245,7 +270,7 @@ async fn initiate(store: SharedStore, bytes: &[u8]) -> Result<(Value, Option<Ope
         ))
     })
     .await?;
-    let permit = if matches!(req.action, Action::Open { .. }) {
+    let permit = if req.action.stream() {
         Some(slot(store.clone()).await?)
     } else {
         None

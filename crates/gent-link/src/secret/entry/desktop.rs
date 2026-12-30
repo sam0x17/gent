@@ -130,6 +130,7 @@ pub(super) async fn publish(
     crate::owner(
         home,
         operation(EntryAction::Publish {
+            route: None,
             ready: ready.clone(),
             prompt,
         }),
@@ -172,6 +173,7 @@ pub(super) async fn collect(home: &Path, dir: &Path, ready: Ready) -> Result<()>
         if let Ok(Value::String(armor)) = crate::owner(
             home,
             operation(EntryAction::Collect {
+                pipe: false,
                 ready: ready.clone(),
             }),
         )

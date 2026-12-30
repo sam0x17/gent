@@ -42,7 +42,7 @@ fn envelope(binary: &[u8]) -> Option<()> {
     (x25519 && is_base64_32(mac) && (1..=MAX_SECRET_BYTES).contains(&size)).then_some(())
 }
 
-fn valid_armor(bytes: &[u8]) -> bool {
+pub(crate) fn valid_armor(bytes: &[u8]) -> bool {
     if bytes.len() > MAX_ARMOR_BYTES
         || !bytes.is_ascii()
         || !bytes.starts_with(b"-----BEGIN AGE ENCRYPTED FILE-----")

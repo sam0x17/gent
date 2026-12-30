@@ -254,6 +254,10 @@ pub(super) fn schema(db: &Connection) -> Result<()> {
     }
     db.execute_batch("CREATE TABLE IF NOT EXISTS secret_answers (
         id TEXT PRIMARY KEY, expires INTEGER NOT NULL, armor TEXT);
+        CREATE TABLE IF NOT EXISTS secret_views(
+            id TEXT PRIMARY KEY, binding TEXT NOT NULL, viewer TEXT NOT NULL,
+            public_key TEXT NOT NULL, expires INTEGER NOT NULL, armor TEXT);
+        CREATE INDEX IF NOT EXISTS view_expiry ON secret_views(expires);
         CREATE INDEX IF NOT EXISTS secret_expiry ON secret_answers(expires);
         CREATE TRIGGER IF NOT EXISTS human_card_add AFTER INSERT ON human_items WHEN NEW.card IS NOT NULL
             BEGIN UPDATE human_usage SET bytes=bytes+length(NEW.card); END;
@@ -519,6 +523,10 @@ impl StoreSession<'_> {
             // Replay current records for any batch retired with the old switch.
             self.db.execute("UPDATE human_peers SET cursor=0 WHERE peer IN (SELECT n.peer FROM network_events n JOIN human_outbox o ON o.event=n.id WHERE o.away<>?1)",[enabled])?;
             self.db.execute("UPDATE network_events SET cancelled=1 WHERE id IN (SELECT event FROM human_outbox WHERE away<>?1)",[enabled])?;
+        }
+        if deleted {
+            self.db
+                .execute("DELETE FROM secret_views WHERE id=?1", [&k[2..]])?;
         }
         if deleted || matches!(&doc,Doc::Entry(e) if e.private_entry() && !e.question) {
             self.db

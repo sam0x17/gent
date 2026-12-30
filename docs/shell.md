@@ -113,6 +113,65 @@ gent permission shell --node studio approve REQUEST_ID
 gent permission shell --node studio deny REQUEST_ID
 ```
 
+## Private commands from a chat
+
+Ask a trusted chat to “Refresh the sign-in on the build server and send
+the link and private entry field to my Gent Desktop.” A native chat with
+a Shell grant on that server can run one private command there. The server
+only needs its existing Gent daemon. No second chat or proxy is needed.
+
+Check the **Send to** node and executable in Inbox before entering a value.
+Only approve a program you trust with the value. Its arguments and behavior
+come from the requesting chat. A program can store, log or transmit its input.
+Use a dedicated executable that reads stdin. Programs that need a TTY or ask
+several questions cannot use this flow.
+
+The chat calls `gent_shell` with a fresh UUIDv7 from `gent_request_ids`.
+This example uses a fictional command installed by the server owner.
+
+```json
+{
+  "action": "secret_send",
+  "node": "build-server",
+  "request_id": "<fresh UUIDv7>",
+  "purpose": "Staging sign-in",
+  "command": ["/opt/example/bin/sign-in", "--read-stdin"],
+  "message": "Open the sign-in link and enter the code here.",
+  "login_host": "accounts.example.org"
+}
+```
+
+- `secret_send` starts the command and publishes a signed private prompt.
+  Use `url` for a public HTTPS link or `login_host` to wait up to 45 seconds
+  for a complete public HTTPS URL on its own line on stdout or stderr before
+  entry. Only the requested host is accepted. Never use a bearer link.
+  Desktop encrypts the value to the destination process's one-use recipient.
+  The chat machine forwards ciphertext. The destination writes one printable
+  ASCII line up to 32 KiB to stdin and closes it. Set `newline: false` to
+  omit the final LF. Gent discards other output. A successful exit doesn't
+  confirm acceptance by the service.
+- `secret_receive` takes the same node, purpose, request ID and command,
+  plus an explicit `destination`. Use a command whose stdout contains only
+  the intended value. Gent seals the exact 1–32768 bytes on success, including
+  any trailing newline. Stderr is discarded. With `"desktop"`, the command
+  waits for the user to choose **Reveal** or **Copy**. Use UTF-8 text without
+  NUL for the viewer. With `"chat"`, the originating node receives a persistent
+  private file. The chat gets its ID and path. Use this option only if the
+  user wants a copy on that machine.
+
+Use an absolute executable path and separate **public** arguments. Gent runs
+the command in the destination user's home with a minimal environment, no
+login scripts, PTY or SSH agent. Never paste a private value into a terminal,
+command argument, URL, purpose, tool call or message.
+
+Keep the connector running. Repeat the identical call for status. A request
+lasts five minutes from ID creation. A status check cannot launch another
+command or recreate a file. If the connector or connection closes, the command
+may already have run. Verify the application's state before authorizing a new
+request. An unsupported node, expired request or revoked grant stops the flow.
+Gent never switches to ordinary Shell input. Update both nodes and Desktop
+and refresh an older connector if the new actions are missing.
+
 ## Trust and transport
 
 The destination checks signed membership, current endpoint ownership and local

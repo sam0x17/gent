@@ -1781,7 +1781,7 @@ async function alerts() {
     const entry = privateFixture();
     let limit = Infinity;
     const handle = (req) => {
-      if (req.secret_review || req.secret_submit) return entry.handle(req);
+      if (req.secret_review || req.secret_submit || req.secret_view) return entry.handle(req);
       if (req === "directory") return [];
       if (req.notice) {
         notifications.push(req.notice);

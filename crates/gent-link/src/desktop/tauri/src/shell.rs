@@ -382,12 +382,17 @@ pub(crate) fn gent_bridge(
         "send" if crate::popout::is_window(window.label()) => {
             crate::popout::send(&window, value).map(|()| None)
         }
-        "seal_entry"
+        "seal_entry" | "private_viewer_key" | "open_private_value"
             if window.label() == MAIN
                 && window.is_visible().unwrap_or(false)
                 && window.is_focused().unwrap_or(false) =>
         {
-            crate::private_entry::seal(value).map(Some)
+            match action.as_str() {
+                "private_viewer_key" => crate::private_entry::viewer_key(value),
+                "open_private_value" => crate::private_entry::open(value),
+                _ => crate::private_entry::seal(value),
+            }
+            .map(Some)
         }
         "send" if window.label() == MAIN => protocol::send(value).map(|()| None),
         "release_board" => {

@@ -7,6 +7,7 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
   // Only status lives across redraws. Never retain input or an envelope.
   const pending = new Map();
   const mounted = new Map();
+  const viewers = new Map();
   // One status-only row for this view. Never retain the field, the signed
   // instructions, the private value or the envelope in the activity feed.
   let latest;
@@ -23,7 +24,8 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
     const head = el("div", null, "post-head");
     const {recipient, collector, purpose} = m.secret_entry;
     const source = m.chat_tag ? "#" + m.chat_tag : m.name;
-    const to = recipient.chat_id === collector.chat_id ? source + " on " + recipient.node_name
+    const to = m.secret_entry.route ? "private stdin on " + m.secret_entry.route.node_name :
+      recipient.chat_id === collector.chat_id ? source + " on " + recipient.node_name
       : endpoint(recipient) + " via " + source;
     const status = el("small", "Encrypting…");
     status.setAttribute("role", "status");
@@ -43,7 +45,7 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
       acknowledged:"Message acknowledged", declined:"Delivery declined",
       unconfirmed:"No receipt confirmed", waiting:"Awaiting message receipt",
     }[c.receipt] || "Sent · Receipt unavailable" : {
-      installed:"Received by " + c.recipient.node_name, entering:"In progress",
+      installed:c.route ? "Command completed on " + c.route.node_name : "Received by " + c.recipient.node_name, entering:"In progress",
       expired:"Expired · No receipt confirmed", failed:"Failed", cancelled:"Cancelled",
       pending:c.submitted ? "Awaiting confirmation" : null,
     }[c.state];
@@ -61,7 +63,16 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
     a.generation === b.generation && a.node_name === b.node_name && a.chat_name === b.chat_name;
   const valid = s => s.length <= 32768 && !!s.trim() && !/[^\x20-\x7e]/.test(s);
 
+  // Keep the private value outside the message tree, cache and selection
+  // menus. A redraw can replace the card as soon as its envelope is sent.
+  let dialog;
+  const isViewer = card => ["show","shell_output"].includes(card?.route?.kind);
+  function closeViewer() {
+    dialog?.close();
+    dialog = null;
+  }
   function clear() {
+    closeViewer();
     for (const item of mounted.values()) item.clear?.();
   }
   window.addEventListener("blur", clear);
@@ -84,7 +95,7 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
   }
   function progress(item, job) {
     const {box, m} = item;
-    const node = m.secret_entry.collector.node_name;
+    const node = m.secret_entry.route?.node_name || m.secret_entry.collector.node_name;
     const labels = {
       sealing: "Encrypting…",
       sending: "Sending to " + node + "…",
@@ -126,6 +137,13 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
     }
   });
   function sweep() {
+    if (dialog && !dialog.current()) closeViewer();
+    for (const [box, card] of viewers) {
+      if (!box.isConnected || !live(card)) {
+        if (box.isConnected) box.replaceWith(el("span", "Private viewer expired", "muted"));
+        viewers.delete(box);
+      }
+    }
     if (latest?.until && latest.until <= Date.now()) {
       latest.status.textContent = "Expired · No receipt confirmed";
       latest.until = null;
@@ -141,8 +159,130 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
   }
   setInterval(sweep, 500);
 
+  function privateField() {
+    const field = el("input");
+    field.readOnly = true;
+    field.autocomplete = "off";
+    field.spellcheck = false;
+    field.type = "password";
+    field.value = "••••••••";
+    field.setAttribute("aria-label", "Masked secret");
+    return field;
+  }
+  function viewerControls(row, reveal, copy) {
+    const show = api.button("Reveal", reveal);
+    const duplicate = api.button("", copy);
+    show.prepend(icon("eye", 15));
+    duplicate.append(icon("copy", 15));
+    duplicate.title = "Copy secret to system clipboard";
+    duplicate.setAttribute("aria-label", duplicate.title);
+    row.append(show, duplicate);
+    return [show, duplicate];
+  }
+  function viewerCard(m, parent) {
+    const c = m.secret_entry;
+    const box = el("div", null, "private-entry private-view");
+    const heading = el("div", null, "private-heading");
+    heading.append(icon("lock", 15), el("strong", "Private value"), el("span",
+      "Until " + new Date(c.expires_at * 1000).toLocaleTimeString()));
+    const row = el("div", null, "private-input");
+    row.append(privateField());
+    viewerControls(row, () => view(m, false), () => view(m, true));
+    box.append(heading, el("bdi", c.route.node_name + (c.route.program ? " · " + c.route.program : "")), row,
+      el("p", "Only open on a trusted screen. Other apps may read the clipboard.", "muted"));
+    viewers.set(box, c);
+    parent.append(box);
+  }
+  async function view(m, copy) {
+    closeViewer();
+    const c = m.secret_entry, inbox = scope();
+    if (root.hidden || !api.focused() || !live(c)) return;
+    const modal = el("dialog", null, "private-entry private-view");
+    const field = privateField(), row = el("div", null, "private-input");
+    const feedback = el("p", "Waiting for the sealed value…", "muted");
+    feedback.setAttribute("role", "status");
+    const done = api.button("Done", closeViewer);
+    const title = el("div", null, "private-heading");
+    title.append(icon("lock", 16), el("strong", c.purpose), done);
+    row.append(field);
+    const [reveal, duplicate] = viewerControls(row, () => open(false), () => open(true));
+    let envelope, timer, revealed;
+    modal.setAttribute("aria-label", "Gent Secrets private viewer");
+    function mask() {
+      clearTimeout(timer);
+      if (revealed) {
+        revealed.value = "";
+        revealed.replaceWith(field);
+        revealed = null;
+      }
+      reveal.replaceChildren(icon("eye", 15), "Reveal");
+    }
+    const active = { id:m.id,
+      current: () => dialog === active && scope() === inbox && live(c) && api.focused() && !root.hidden,
+      close: () => { mask(); envelope = null; modal.close(); modal.remove(); }
+    };
+    dialog = active;
+    modal.oncancel = event => { event.preventDefault(); closeViewer(); };
+    modal.append(title, el("bdi", c.route.node_name), row, feedback);
+    document.body.append(modal);
+    modal.showModal();
+    async function value() {
+      const key = await window.gent.privateViewerKey(m.id, c.expires_at);
+      for (let attempt = 0; active.current() && !envelope && attempt < 90; attempt++) {
+        const reply = await send({secret_view:{id:m.id, public_key:key}});
+        if (!active.current()) throw Error();
+        if (reply?.armor) envelope = reply.armor;
+        else await new Promise(resolve => setTimeout(resolve, 650));
+      }
+      if (!envelope || !active.current()) throw Error();
+      const text = await window.gent.openPrivateValue(m.id, envelope);
+      if (!active.current() || !text) throw Error();
+      return text;
+    }
+    async function open(toClipboard) {
+      if (!active.current()) return;
+      if (!toClipboard && revealed) { mask(); feedback.textContent = ""; return; }
+      reveal.disabled = duplicate.disabled = true;
+      try {
+        if (toClipboard) {
+          // Start the write during the click. WebKit requires user activation.
+          if (window.ClipboardItem && navigator.clipboard?.write) {
+            const bytes = value().then(text => new Blob([text], {type:"text/plain"}));
+            await navigator.clipboard.write([new ClipboardItem({"text/plain":bytes})]);
+          } else await window.gentCopyText(await value());
+          feedback.textContent = "Copied to the system clipboard.";
+        } else {
+          const text = await value();
+          if (!active.current()) return;
+          revealed = el("textarea");
+          revealed.readOnly = true;
+          revealed.spellcheck = false;
+          revealed.autocomplete = "off";
+          revealed.setAttribute("aria-label", "Revealed secret");
+          revealed.rows = Math.min(6, Math.max(2, text.split("\n").length));
+          revealed.value = text;
+          field.replaceWith(revealed);
+          reveal.replaceChildren(icon("eye", 15), "Hide");
+          feedback.textContent = "Hides in 15 seconds or when you leave the window.";
+          timer = setTimeout(() => { mask(); feedback.textContent = ""; }, 15000);
+        }
+      } catch {
+        mask();
+        feedback.textContent = toClipboard ? "Couldn’t copy. Check access or use Reveal." :
+          "Value unavailable. This request may have expired or opened on another Desktop.";
+      } finally {
+        reveal.disabled = duplicate.disabled = false;
+      }
+    }
+    await open(copy);
+  }
   function control(m, parent) {
     const card = m.secret_entry;
+    if (isViewer(card) && live(card) && ["pending","installed"].includes(card.state)) {
+      if (window.gent?.privateViewerKey && window.gent?.openPrivateValue) return viewerCard(m, parent);
+      parent.append(el("p", "Open in an updated Gent Desktop to view privately.", "muted"));
+      return;
+    }
     if (card.state !== "pending" && card.state !== "unavailable") return;
     const box = el("div", null, "private-line");
     parent.append(box);
@@ -177,7 +317,7 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
     const retry = box.querySelector("button");
     if (retry) retry.disabled = true;
     try {
-      const { ready, binding, expires_at, prompt, waiting_for } = await send({ secret_review: { id:m.id } });
+      const { ready, binding, expires_at, prompt, waiting_for, route } = await send({ secret_review: card.route ? { id:m.id, pipe:true } : { id:m.id } });
       if (!current(item)) return;
       if (waiting_for === "connection") {
         // A verified card can reach us through a replica before the
@@ -193,6 +333,11 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
         item.retryAt = Date.now() + Math.min(12000, 3000 * 2 ** (item.attempts - 1));
         visible.observe(box);
         return;
+      }
+      if (route || card.route) {
+        if (!route || route.kind !== "shell_input" || card.route?.kind !== route.kind ||
+          route.node_id !== card.route.node_id || route.node_name !== card.route.node_name ||
+          route.program !== card.route.program) throw Error();
       }
       if (!binding || expires_at !== card.expires_at || ready.request_id !== card.request_id ||
           ready.purpose !== card.purpose || !same(ready.collector, card.collector) ||
@@ -241,12 +386,13 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
     }
     const route = el("details");
     const summary = el("summary");
-    summary.append("Send to ", el("bdi", endpoint(recipient)));
+    const pipe = m.secret_entry.route;
+    summary.append("Send to ", el("bdi", pipe ? pipe.node_name + " · " + pipe.program : endpoint(recipient)));
     route.append(summary, el("div", "Requested by " + endpoint(collector)),
       el("div", collector.chat_id));
     if (direct) route.append(el("div", "Destination · " + recipient.chat_id));
     route.append(el("div", "Request · " + ready.request_id.slice(-12)));
-    box.append(route, el("p", "Only continue if you requested this. The destination OS user can read the private file.", "muted"));
+    box.append(route, el("p", pipe ? "Only continue if you trust this command. Gent sends the value once to its private input." : "Only continue if you requested this. The destination OS user can read the private file.", "muted"));
 
     const field = el("input");
     field.type = "password";
@@ -349,6 +495,7 @@ window.gentPrivateEntry = (api, showReceipt, link) => {
   }
 
   function removed(ids) {
+    if (dialog && ids.has(dialog.id)) closeViewer();
     if (latest && ids.has(latest.id)) clearReceipt();
     retireControls(ids);
   }

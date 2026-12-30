@@ -111,10 +111,35 @@ impl EntryPrompt {
     }
 }
 
+/// Signed public metadata only. The viewer key travels separately.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PrivateKind {
+    ShellInput,
+    ShellOutput,
+    Show,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PrivateRoute {
+    pub kind: PrivateKind,
+    pub node_id: String,
+    pub node_name: String,
+    pub program: Option<String>,
+}
+impl PrivateRoute {
+    pub fn viewer(&self) -> bool {
+        self.kind != PrivateKind::ShellInput
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EntryCard {
     pub inbox: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<PrivateRoute>,
     pub ready: Ready,
     pub state: EntryState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,7 +151,21 @@ pub struct EntryCard {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum EntryAction {
+    View {
+        id: String,
+        public_key: String,
+    },
+    Viewer {
+        ready: Ready,
+    },
+    DeliverView {
+        ready: Ready,
+        public_key: String,
+        armor: String,
+    },
     Publish {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        route: Option<PrivateRoute>,
         ready: Ready,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<EntryPrompt>,
@@ -138,9 +177,15 @@ pub enum EntryAction {
     },
     Collect {
         ready: Ready,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pipe: bool,
     },
     Review {
         id: String,
+        // Never hand a remote command's key to an older presenter that
+        // would label the destination as the requesting chat's local file.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pipe: bool,
     },
     Submit {
         id: String,

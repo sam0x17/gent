@@ -1,11 +1,13 @@
 //! History carries a signed, value-free card. The sealed answer travels
 //! directly to the requesting node, never in an Inbox replication batch.
 use super::*;
+mod viewer;
 use crate::messages::{Event, wire::SECRET_ENTRY_CAPABILITY};
 use gent_crypto::secret_transfer::verify_entry_card;
 use gent_protocol::secret_handoff::{
     ENTRY_LIFETIME_SECONDS, EntryAction, EntryCard, EntryState, Ready, valid_purpose,
 };
+use gent_protocol::secret_handoff::{PrivateKind, PrivateRoute};
 
 pub(super) fn entry_id(chat: &str, request: &str) -> Result<String> {
     Ok(gent_crypto::scoped_id(
@@ -26,13 +28,26 @@ fn pending(state: EntryState) -> bool {
     matches!(state, EntryState::Pending | EntryState::Entering)
 }
 
-fn fingerprint(signed: &str, inline: bool) -> String {
-    let prefix = if inline { "secret:inline:" } else { "secret:" };
+fn fingerprint(signed: &str, inline: bool, pipe: bool) -> String {
+    let prefix = if pipe {
+        "secret:pipe:"
+    } else if inline {
+        "secret:inline:"
+    } else {
+        "secret:"
+    };
     format!("{prefix}{}", hash(signed))
 }
 
 fn caption(card: &EntryCard) -> String {
     let label = match card.state {
+        EntryState::Pending if card.route.as_ref().is_some_and(PrivateRoute::viewer) => {
+            "•••••••• · View privately in Gent Desktop"
+        }
+        EntryState::Installed if card.route.as_ref().is_some_and(PrivateRoute::viewer) => {
+            "•••••••• · Sent to private viewer"
+        }
+        EntryState::Installed if card.route.is_some() => "•••••••• · Command completed",
         EntryState::Pending => "Use private entry only. Never send the value in chat.",
         EntryState::Entering => "Private entry in progress",
         EntryState::Installed => "•••••••• · Saved privately",
@@ -87,13 +102,37 @@ impl StoreSession<'_> {
                     .prompt
                     .as_ref()
                     .is_none_or(|p| card.state == EntryState::Pending && p.valid())
-                && e.fingerprint == fingerprint(signed, card.prompt.is_some()),
+                && e.fingerprint
+                    == fingerprint(signed, card.prompt.is_some(), card.route.is_some()),
             UNAVAILABLE
         );
         Ok(card)
     }
 
-    fn check_destination(&self, ready: &Ready) -> Result<()> {
+    fn check_destination(&self, ready: &Ready, route: Option<&PrivateRoute>) -> Result<()> {
+        if let Some(r) = route {
+            let node = self
+                .state
+                .state()
+                .nodes
+                .get(&r.node_id)
+                .context(UNAVAILABLE)?;
+            ensure!(
+                ready.collector == ready.recipient
+                    && node.name == r.node_name
+                    && node.hosted_by.is_none()
+                    && self.state.may_exchange_data(&r.node_id)
+                    && if r.kind == PrivateKind::Show {
+                        r.node_id == ready.collector.node_id && r.program.is_none()
+                    } else {
+                        r.node_id != ready.collector.node_id
+                            && r.program.as_ref().is_some_and(|p| {
+                                crate::tunnel::private::valid_command(std::slice::from_ref(p))
+                            })
+                    },
+                UNAVAILABLE
+            );
+        }
         ensure!(
             self.can_replicate(&ready.collector.node_id)
                 && ready.cluster_id == self.config.cluster.id
@@ -103,7 +142,11 @@ impl StoreSession<'_> {
                     == self.secret_endpoint(&self.get_agent(&ready.recipient.chat_id)?)?
                 && valid_purpose(&ready.purpose)
                 && ready.public_key.len() <= 128
-                && ready.public_key.parse::<age::x25519::Recipient>().is_ok(),
+                && if route.is_some_and(PrivateRoute::viewer) {
+                    ready.public_key.is_empty()
+                } else {
+                    ready.public_key.parse::<age::x25519::Recipient>().is_ok()
+                },
             UNAVAILABLE
         );
         requests::admit(&ready.request_id, self.timestamp)?;
@@ -116,8 +159,9 @@ impl StoreSession<'_> {
         e.question = card.state == EntryState::Pending;
         let inline = card.prompt.is_some();
         let sent = (card.state == EntryState::Sent).then(|| e.id.clone());
+        let pipe = card.route.is_some();
         let signed = STANDARD.encode(self.identity.node.sign_entry_card(card)?);
-        e.fingerprint = fingerprint(&signed, inline);
+        e.fingerprint = fingerprint(&signed, inline, pipe);
         e.card = Some(signed);
         if !e.question && !self.human_read(&e.id)? {
             self.human_put(Doc::Read { id: e.id.clone() })?;
@@ -140,7 +184,7 @@ impl StoreSession<'_> {
             card.state == EntryState::Pending,
             "request is no longer pending"
         );
-        self.check_destination(&card.ready)?;
+        self.check_destination(&card.ready, card.route.as_ref())?;
         Ok((card, entry.fingerprint))
     }
 
@@ -150,7 +194,12 @@ impl StoreSession<'_> {
             return Ok(true);
         }
         ensure!(self.inbox_link_allowed(origin), UNAVAILABLE);
-        Ok(self.wire_version(origin)? >= SECRET_ENTRY_CAPABILITY)
+        Ok(self.wire_version(origin)?
+            >= if card.route.is_some() {
+                crate::messages::wire::PRIVATE_PIPE_CAPABILITY
+            } else {
+                SECRET_ENTRY_CAPABILITY
+            })
     }
 
     fn active_prompt(&self, id: &str) -> Result<(EntryCard, String)> {
@@ -171,7 +220,9 @@ impl StoreSession<'_> {
     fn accept_response(&self, r: &Response) -> Result<()> {
         let (card, binding) = self.active_prompt(&r.id)?;
         ensure!(
-            card.ready.collector.node_id == self.identity.node.id() && binding == r.binding,
+            card.ready.collector.node_id == self.identity.node.id()
+                && binding == r.binding
+                && !card.route.as_ref().is_some_and(PrivateRoute::viewer),
             UNAVAILABLE
         );
         secret_handoff::file_part(&r.armor)?;
@@ -228,7 +279,7 @@ impl StoreSession<'_> {
         Ok(
             json!({"purpose":card.ready.purpose,"request_id":card.ready.request_id,
             "collector":card.ready.collector,"recipient":card.ready.recipient,"expires_at":expires,
-            "state":card.state,"submitted":sent,"receipt":receipt}),
+            "state":card.state,"submitted":sent,"receipt":receipt,"route":card.route}),
         )
     }
 
@@ -236,10 +287,21 @@ impl StoreSession<'_> {
         let local = self.identity.node.id();
         ensure!(self.can_replicate(local), UNAVAILABLE);
         match action {
-            EntryAction::Publish { ready, prompt } => {
+            EntryAction::View { id, public_key } => self.view_secret(&id, &public_key),
+            EntryAction::Viewer { ready } => self.viewer(&ready, None),
+            EntryAction::DeliverView {
+                ready,
+                public_key,
+                armor,
+            } => self.viewer(&ready, Some((public_key, armor))),
+            EntryAction::Publish {
+                ready,
+                prompt,
+                route,
+            } => {
                 ensure!(ready.collector.node_id == local, UNAVAILABLE);
                 ensure!(prompt.as_ref().is_none_or(|p| p.valid()), UNAVAILABLE);
-                self.check_destination(&ready)?;
+                self.check_destination(&ready, route.as_ref())?;
                 let chat = &ready.collector.chat_id;
                 let mid = entry_id(chat, &ready.request_id)?;
                 if let Some(old) = self.human_entry(&mid)? {
@@ -247,7 +309,8 @@ impl StoreSession<'_> {
                     ensure!(
                         card.state == EntryState::Pending
                             && card.ready == ready
-                            && card.prompt == prompt,
+                            && card.prompt == prompt
+                            && card.route == route,
                         UNAVAILABLE
                     );
                     return Ok(json!({"id":mid}));
@@ -290,6 +353,7 @@ impl StoreSession<'_> {
                     entry,
                     EntryCard {
                         inbox: self.human_scope(),
+                        route,
                         ready,
                         state: EntryState::Pending,
                         prompt,
@@ -331,14 +395,23 @@ impl StoreSession<'_> {
                 self.write_card(entry, card)?;
                 Ok(json!(true))
             }
-            EntryAction::Collect { ready } => {
+            EntryAction::Collect { ready, pipe } => {
                 ensure!(ready.collector.node_id == local, UNAVAILABLE);
                 let mid = entry_id(&ready.collector.chat_id, &ready.request_id)?;
-                if !self.submitted(&mid)? {
+                let submitted = self.submitted(&mid)?;
+                if !pipe && !submitted {
                     return Ok(Value::Null);
                 }
                 let (card, _) = self.active_prompt(&mid)?;
-                ensure!(ready == card.ready, UNAVAILABLE);
+                ensure!(
+                    ready == card.ready
+                        && card.route.is_some() == pipe
+                        && !card.route.as_ref().is_some_and(PrivateRoute::viewer),
+                    UNAVAILABLE
+                );
+                if !submitted {
+                    return Ok(Value::Null);
+                }
                 let armor: String = self.db.query_row(
                     "SELECT armor FROM secret_answers WHERE id=?1",
                     [mid],
@@ -346,8 +419,13 @@ impl StoreSession<'_> {
                 )?;
                 Ok(json!(armor))
             }
-            EntryAction::Review { id } => {
+            EntryAction::Review { id, pipe } => {
                 let (card, binding) = self.checked_prompt(&id)?;
+                ensure!(
+                    card.route.is_some() == pipe
+                        && !card.route.as_ref().is_some_and(PrivateRoute::viewer),
+                    UNAVAILABLE
+                );
                 ensure!(!self.submitted(&id)?, "already submitted");
                 if !self.prompt_connected(&card)? {
                     // The card can arrive through a replica or outlive the
@@ -358,13 +436,15 @@ impl StoreSession<'_> {
                 }
                 Ok(
                     json!({"binding":binding,"ready":card.ready,"expires_at":expires(&card.ready)?,
-                    "prompt":card.prompt}),
+                    "prompt":card.prompt,"route":card.route}),
                 )
             }
             EntryAction::Submit { id, binding, armor } => {
                 let (card, expected) = self.active_prompt(&id)?;
                 ensure!(
-                    binding == expected && !self.submitted(&id)?,
+                    binding == expected
+                        && !self.submitted(&id)?
+                        && !card.route.as_ref().is_some_and(PrivateRoute::viewer),
                     "request changed or already submitted"
                 );
                 let r = Response { id, binding, armor };

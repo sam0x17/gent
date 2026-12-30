@@ -9,7 +9,7 @@ use crate::messages::{
         ENTRY_PROMPT_CAPABILITY, INBOX_CAPABILITY, INBOX_DELETE_CAPABILITY,
         INBOX_HANDLING_CAPABILITY, INBOX_REACTION_CAPABILITY, INBOX_TAG_LIFETIME_CAPABILITY,
         INBOX_TAGS_CAPABILITY, INBOX_UNREAD_CAPABILITY, OWNER_PROFILE_CAPABILITY,
-        SECRET_ENTRY_CAPABILITY, SECRET_RECEIPT_CAPABILITY,
+        PRIVATE_PIPE_CAPABILITY, SECRET_ENTRY_CAPABILITY, SECRET_RECEIPT_CAPABILITY,
     },
 };
 
@@ -50,6 +50,7 @@ impl StoreSession<'_> {
         // Keep the existing 0/1 projections readable by V17 and V18.
         let version = self.wire_version(peer)?;
         let projection = match version {
+            PRIVATE_PIPE_CAPABILITY.. => 8u8,
             SECRET_RECEIPT_CAPABILITY.. => 7u8,
             INBOX_UNREAD_CAPABILITY.. => 6u8,
             ENTRY_PROMPT_CAPABILITY.. => 5u8,
@@ -111,6 +112,12 @@ impl StoreSession<'_> {
                 [cursor], |r| r.get(0),
             )?;
         }
+        if projection >= 8 && previous.is_some_and(|old| old < 8) && cursor > 0 {
+            cursor = self.db.query_row(
+                "SELECT coalesce(min(seq)-1,?1) FROM human_items WHERE card IS NOT NULL AND seq<=?1 AND json_extract(doc,'$.fingerprint') GLOB 'secret:pipe:*'",
+                [cursor], |r| r.get(0),
+            )?;
+        }
         let mut records = Vec::new();
         let mut bytes = 0;
         // An old UI would offer an ordinary text reply on a private request.
@@ -146,8 +153,13 @@ impl StoreSession<'_> {
         } else {
             "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.receipt IS NOT NULL)"
         };
+        let pipes = if projection >= 8 {
+            ""
+        } else {
+            "AND NOT EXISTS(SELECT 1 FROM human_items p WHERE p.seq=m.seq AND p.card IS NOT NULL AND json_extract(p.doc,'$.fingerprint') GLOB 'secret:pipe:*')"
+        };
         let mut q = self.db.prepare_cached(&format!(
-            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} {flags} {receipts} ORDER BY seq LIMIT 65"
+            "SELECT seq,clock,origin,doc FROM {source} m WHERE seq>?1 {filter} {flags} {receipts} {pipes} ORDER BY seq LIMIT 65"
         ))?;
         let mut rows = q.query([cursor])?;
         while let Some(r) = rows.next()? {
@@ -229,6 +241,9 @@ impl StoreSession<'_> {
         }
         if value.get("owner_profile").is_some() {
             return self.receive_owner_profile(value);
+        }
+        if value.get("secret_view").is_some() {
+            return self.receive_secret_view(peer, value);
         }
         if value.get("secret_response").is_some() {
             return self.receive_secret_response(peer, value);

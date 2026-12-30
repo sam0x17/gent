@@ -11,6 +11,7 @@ use tokio::{
 };
 use uuid::Uuid;
 pub(crate) mod agent;
+pub mod private;
 pub use agent::Forwarding;
 
 pub(crate) const PREFIX: &[u8] = b"gent-tunnel/1 ";
@@ -44,6 +45,7 @@ pub enum Action {
     },
     Status {},
     Request {},
+    Private {},
     Open {
         rows: u16,
         cols: u16,
@@ -51,6 +53,10 @@ pub enum Action {
 }
 
 impl Action {
+    pub(crate) fn stream(&self) -> bool {
+        matches!(self, Self::Open { .. } | Self::Private {})
+    }
+
     pub(crate) fn management(&self) -> bool {
         matches!(
             self,
@@ -125,7 +131,15 @@ pub(crate) async fn connect_inner(
             Response::Ok(mut value) => {
                 ensure!(reader.buffer().is_empty(), "unexpected early shell output");
                 let mut socket = reader.into_inner();
-                if matches!(request.action, Action::Open { .. }) {
+                if request.action.stream() {
+                    if matches!(request.action, Action::Private {}) {
+                        ensure!(
+                            value["private_pipe"] == 1,
+                            "update both Gent Shell nodes for private pipes"
+                        );
+                        socket.write_u8(1).await?;
+                        return Ok((value, socket, None));
+                    }
                     let supported = value.get("local_agent_v1") == Some(&Value::Bool(true));
                     if let Some(obj) = value.as_object_mut() {
                         obj.remove("local_agent_v1");

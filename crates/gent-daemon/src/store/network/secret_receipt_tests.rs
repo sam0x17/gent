@@ -38,6 +38,7 @@ fn submit(p: &mut Pair, node: usize, recipient: String) -> Result<Trial> {
     let published = p.owner(
         0,
         entry(EntryAction::Publish {
+            route: None,
             ready: ready.clone(),
             prompt: None,
         }),

@@ -6,6 +6,7 @@ import os
 import pty
 import select
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -197,6 +198,75 @@ def direct(connect, home, enter, inbox_card):
         resumed.call("gent_secret_prepare", prepare, error=True)
 
 
+def private_viewer(base, home, connect, client, source, inbox_card):
+    """The private Desktop owner endpoint is separate from MCP and Inbox history."""
+    tool = "gent_secret_show"
+    args = dict(secret_id=source, request_id=client.request_id(), purpose="Staging viewer")
+    for invalid in (dict(args, path="file"), dict(args, value="dummy"), dict(args, secret_id=client.request_id())):
+        client.call(tool, invalid, error=True)
+    with closing(connect(str(uuid.uuid4()))) as other:
+        other.call("gent_register", {"provider": "quip", "name": "viewer-other"})
+        other.call(tool, args, error=True)
+
+    def status():
+        state, result = client.call(tool, args)
+        assert MARKER not in json.dumps(result).encode()
+        assert not {"path", "public_key", "armor"}.intersection(state)
+        return state
+
+    offered = status()
+    assert offered["created"]
+    deadline = time.monotonic() + 10
+    while offered["state"] == "starting" and time.monotonic() < deadline:
+        time.sleep(.1)
+        offered = status()
+    assert offered["state"] == "pending" and offered["inbox_published"]
+    assert not status()["created"]
+    client.call(tool, dict(args, purpose="Changed"), error=True)
+    mid = inbox_card(args, "pending")
+    with tempfile.TemporaryDirectory(dir=home.parent) as tmp:
+        root = Path(tmp)
+        key, envelope, result = root / "test.key", root / "test.age", root / "opened"
+        public = json.loads(subprocess.check_output([*base, "--json", "secret", "keygen", "--identity", key]))["recipient"]
+
+        def view():
+            action = dict(action="view", id=mid, public_key=public)
+            body = dict(role="owner", credential=(home / "owner.key").read_text().strip(),
+                        action=dict(op="secret_entry", action=action))
+            with socket.socket(socket.AF_UNIX) as sock:
+                sock.settimeout(5)
+                sock.connect(str(home / "daemon.sock"))
+                sock.sendall(json.dumps(body).encode() + b"\n")
+                with sock.makefile("rb") as response:
+                    packet = json.loads(response.readline(100000))
+            assert packet["status"] == "ok"
+            return (packet["data"] or {}).get("armor")
+
+        deadline = time.monotonic() + 10
+        while not (armor := view()):
+            assert time.monotonic() < deadline, "missing encrypted reply"
+            time.sleep(.1)
+        envelope.write_text(armor)
+        subprocess.run([*base, "secret", "open", "--identity", key, "--input", envelope, "--out", result],
+                       check=True, capture_output=True)
+        assert result.read_bytes() == MARKER
+        assert view() == armor
+        assert inbox_card(args, "installed") == mid
+        assert status()["state"] == "offered"
+
+    # A declined destination never causes a fallback to an ordinary terminal.
+    shell = dict(action="secret_receive", request_id=client.request_id(), purpose="Test pipe",
+                 node="no-such-node", command=["/bin/false"], destination="desktop")
+    for invalid in (dict(shell, command=["false"]), dict(shell, destination="text"), dict(shell, text="x")):
+        client.call("gent_shell", invalid, error=True)
+    assert client.call("gent_shell", shell)[0]["created"]
+    denied = client.call("gent_shell", shell)[0]
+    assert not denied["created"] and denied["state"] == "failed" and denied["last_stage"] == "shell_access"
+    client.call("gent_shell", dict(shell, destination="chat"), error=True)
+    client.call("gent_shell", dict(shell, request_id=args["request_id"]), error=True)
+    print("PASS: private Desktop reply, native MCP isolation, binding and status-only retries")
+
+
 def exercise(base, home):
     session = str(uuid.uuid4())
 
@@ -356,6 +426,7 @@ def exercise(base, home):
         assert path == home / "secrets" / args["request_id"]
         assert path.read_bytes() == MARKER and path.stat().st_mode & 0o777 == 0o600
         assert not client.call("gent_inbox")[0]
+        private_viewer(base, home, connect, client, args["request_id"], inbox_card)
         path.unlink()
         assert client.call(TOOL, args)[0] == done and not path.exists()
         # Simulate the original v1 connector's private record without a

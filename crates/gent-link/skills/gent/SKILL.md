@@ -7,7 +7,7 @@ description: Use Gent MCP for requested chat communication, authorized coordinat
 
 Use Gent only for communication the user authorized.
 
-For a user-offered secret use `gent_secret_request` if listed. Another chat must `gent_secret_prepare` first. Never ask for the value in chat.
+Never ask for secrets in chat. Use listed tools `gent_secret_request`, `gent_secret_show` or private `gent_shell` commands only if authorized.
 
 Prefer native Gent with `gent_file_paths`. Remote connectors have separate inboxes. On a remote route without a saved handle, call `gent_conversation_open` once if listed and keep `conversation`. Use `gent_register` with the host label. Omit `name` for the title. Reconnect with `gent_identity` on the original route. Never invent credentials or selectors.
 
@@ -78,6 +78,16 @@ For automatic terminal entry in Codex, immediately before the first call show a 
 For `pending`, point to the **Private entry** field in Gent Desktop Inbox when available. Ask the user to verify the requester, link and destination. Briefly explain `fallback_reason` when present and show the exact node and command as a terminal fallback. For status or reconnect, repeat the identical call with all original arguments. The request expires five minutes after ID issuance. Stop on cancellation, expiry or failure.
 
 Only `installed` confirms a private file. Supply its path to the intended application without reading or displaying the contents. The file persists on that node until removed. Never run the entry command yourself or automate the prompt.
+
+## Private commands and the Desktop viewer
+
+Only on the user's explicit request, check `gent_shell` status for the exact node. Use a dedicated trusted command with an absolute executable and separate public arguments. Use a public purpose and fresh UUIDv7 from `gent_request_ids`. Keep all values out of chat and tool arguments. No destination chat is needed.
+
+- `gent_shell` with `action=secret_send` starts one command with private stdin and posts a Desktop card. Optional public `message` and HTTPS `url` help the user. Use `login_host` instead of `url` when the command prints a public sign-in URL for that exact host on its own line before reading stdin. The command must accept one line without a TTY. Set `newline=false` to omit LF. Check application success separately.
+- `action=secret_receive` captures only successful command stdout. Use `destination=desktop` to let the user view or copy it privately. Only choose `destination=chat` when explicitly asked to install a private file on this machine. Never read it into context.
+- For an existing installed Gent secret belonging to this chat use `gent_secret_show` with the original request ID as `secret_id`, a fresh `request_id` and a public `purpose`. Tell the user to choose Reveal or Copy on the masked Inbox card within five minutes. An offer does not prove the user viewed it.
+
+Repeat identical arguments for status only. Never use ordinary terminal input or output as a fallback. After interruption check application state before asking for another operation.
 
 ## Send a secret without reading it
 

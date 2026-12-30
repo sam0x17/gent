@@ -211,6 +211,7 @@ window.gentMessageFormat = (api, byTag) => {
       const title = "Gent Secrets · " + card.purpose;
       // Local acceptance of the sealed response is not a destination receipt.
       if (card.state === "pending") result.append(title);
+      else if (card.route) result.append(m.text);
       else if (card.state === "installed")
         result.append(title + "\n•••••••• · Received by " + card.recipient.node_name);
       else if (card.state === "sent") {

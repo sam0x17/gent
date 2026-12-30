@@ -76,6 +76,7 @@ impl GentMcp {
 
     fn add_host_tools(tools: &mut Vec<Tool>, host_files: bool) {
         tools.push(crate::secret::entry::tool());
+        tools.push(crate::secret::entry::pipes::show_tool());
         tools.extend(crate::secret::entry::receiver::tools());
         if host_files {
             tools.extend(crate::integration::codex_files::tools());
@@ -1017,13 +1018,21 @@ impl ServerHandler for GentMcp {
         let mut file_checkin_ids = std::collections::BTreeSet::new();
         let result = if matches!(
             operation,
-            "secret_request" | "secret_prepare" | "secret_accept"
+            "secret_request" | "secret_prepare" | "secret_accept" | "secret_show"
         ) {
             let Credentials::Host(bindings) = &self.credentials else {
                 return Err(ErrorData::invalid_params("native chat required", None));
             };
             let host = bindings.lock().expect("host bindings lock poisoned").host();
-            if operation == "secret_request" {
+            if operation == "secret_show" {
+                crate::secret::entry::pipes::show(
+                    &self.home,
+                    host,
+                    credential,
+                    Value::Object(arguments),
+                )
+                .await
+            } else if operation == "secret_request" {
                 crate::secret::entry::request(
                     &self.home,
                     host,

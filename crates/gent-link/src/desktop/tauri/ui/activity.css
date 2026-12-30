@@ -150,8 +150,13 @@
 .private-entry details div,.private-entry .muted {font-size:12px;color:var(--muted)}
 .private-entry details div {margin-top:3px;user-select:text;-webkit-user-select:text}
 .private-input {justify-content:flex-end}
-.private-input input {flex:1 1 175px;min-width:0;padding:8px 10px;font-size:15px;letter-spacing:2px;background:var(--bg);border:1px solid var(--edge);border-radius:7px}
+.private-input :is(input,textarea) {flex:1 1 175px;min-width:0;padding:8px 10px;font-size:15px;letter-spacing:2px;background:var(--bg);border:1px solid var(--edge);border-radius:7px}
 .private-input input::placeholder {font-size:13px;letter-spacing:0}
 .private-input button {white-space:normal;max-width:100%}
 .private-error {color:var(--error);font-size:12px}
 .private-error:empty {display:none}
+.private-view .private-input button {display:inline-flex;align-items:center;gap:6px;justify-content:center;min-height:34px}
+.private-view .private-input textarea {resize:vertical;overflow-wrap:anywhere;color:var(--chat);font-family:monospace;letter-spacing:normal;user-select:text;-webkit-user-select:text}
+.private-view .private-heading button {margin-left:auto}
+dialog.private-view {color:var(--chat);width:min(460px,92vw);margin:auto;padding:20px;box-shadow:0 24px 70px #0005}
+dialog.private-view::backdrop {background:#080c1599;backdrop-filter:blur(6px)}

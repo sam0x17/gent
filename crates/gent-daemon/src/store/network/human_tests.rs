@@ -1533,7 +1533,7 @@ async fn direct_chat_replies_follow_the_chat_tag_without_enrolling() -> Result<(
 
 #[tokio::test]
 async fn private_inbox_request_routes_only_sealed_input_without_chat_enrollment() -> Result<()> {
-    private_inbox_trial(None, 22).await
+    private_inbox_trial(None, 22, false).await
 }
 
 #[tokio::test]
@@ -1542,17 +1542,115 @@ async fn signed_instructions_follow_upgrades_and_clear_after_claim() -> Result<(
         message: Some("Review the staging app before continuing.".into()),
         url: Some("https://example.org/consent?mode=test&service=staging".into()),
     };
-    private_inbox_trial(Some(prompt), 24).await
+    private_inbox_trial(Some(prompt), 24, false).await
 }
 
-async fn private_inbox_trial(
-    prompt: Option<gent_protocol::secret_handoff::EntryPrompt>,
-    legacy: u8,
-) -> Result<()> {
-    use gent_protocol::secret_handoff::{Endpoint, EntryAction as Op, EntryState, Ready};
-    let mut p = cluster().await?;
-    let request_id = Uuid::now_v7().to_string();
-    let key = age::x25519::Identity::generate();
+#[tokio::test]
+async fn private_pipe_input_is_signed_and_hidden_until_upgrade() -> Result<()> {
+    private_inbox_trial(None, 30, true).await
+}
+
+#[tokio::test]
+async fn private_pipe_viewer_is_single_claim_and_never_replicates_values() -> Result<()> {
+    use gent_protocol::secret_handoff::{EntryAction as Op, PrivateKind, PrivateRoute};
+    for desktop in [0, 1] {
+        let mut p = cluster().await?;
+        let ready = private_ready(&mut p, String::new())?;
+        let route = PrivateRoute {
+            kind: PrivateKind::Show,
+            node_id: ready.collector.node_id.clone(),
+            node_name: ready.collector.node_name.clone(),
+            program: None,
+        };
+        let op = |action| OwnerOp::SecretEntry {
+            action: Box::new(action),
+        };
+        let card = p.owner(
+            1,
+            op(Op::Publish {
+                ready: ready.clone(),
+                route: Some(route.clone()),
+                prompt: None,
+            }),
+        )?;
+        let id = card["id"].as_str().unwrap().to_owned();
+        p.pump();
+        let key = age::x25519::Identity::generate();
+        let public_key = key.to_public().to_string();
+        let other = age::x25519::Identity::generate().to_public().to_string();
+        let armor = age::encrypt_and_armor(&key.to_public(), b"synthetic-view-only")?;
+        let viewer = op(Op::Viewer {
+            ready: ready.clone(),
+        });
+        assert!(p.owner(1, viewer.clone())?.is_null());
+        assert!(p.owner(0, viewer.clone()).is_err());
+        for pipe in [false, true] {
+            assert!(
+                p.owner(
+                    desktop,
+                    op(Op::Review {
+                        id: id.clone(),
+                        pipe
+                    })
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            p.owner(
+                desktop,
+                op(Op::Submit {
+                    id: id.clone(),
+                    binding: "unavailable".into(),
+                    armor: armor.clone()
+                })
+            )
+            .is_err()
+        );
+        let view = |k: &str| {
+            op(Op::View {
+                id: id.clone(),
+                public_key: k.into(),
+            })
+        };
+        assert!(p.owner(desktop, view(&public_key))?.is_null());
+        p.pump();
+        assert!(p.owner(desktop, view(&other)).is_err());
+        assert_eq!(p.owner(1, viewer.clone())?, public_key);
+        let deliver = |k: &str| {
+            op(Op::DeliverView {
+                ready: ready.clone(),
+                public_key: k.into(),
+                armor: armor.clone(),
+            })
+        };
+        assert!(p.owner(1, deliver(&other)).is_err());
+        assert!(p.owner(0, deliver(&public_key)).is_err());
+        p.owner(1, deliver(&public_key))?;
+        assert!(p.owner(1, deliver(&public_key)).is_err());
+        p.pump();
+        assert!(p.owner(1, viewer).is_err());
+        assert_eq!(p.owner(desktop, view(&public_key))?["armor"], armor);
+        assert!(p.owner(1 - desktop, view(&public_key)).is_err());
+        for i in 0..2 {
+            let items = list(&mut p, i)?;
+            assert_eq!(items[0]["secret_entry"]["state"], "installed");
+            assert_eq!(items[0]["secret_entry"]["route"], json!(route));
+            assert_eq!(items[0]["needs_input"], false);
+            for forbidden in ["synthetic-view-only", "AGE ENCRYPTED", &public_key] {
+                assert!(!items.to_string().contains(forbidden));
+            }
+        }
+        p.stores[desktop]
+            .db
+            .execute("UPDATE secret_views SET expires=0", [])?;
+        assert!(p.owner(desktop, view(&public_key)).is_err());
+    }
+    Ok(())
+}
+
+fn private_ready(p: &mut Pair, public_key: String) -> Result<gent_protocol::secret_handoff::Ready> {
+    use gent_protocol::secret_handoff::{Endpoint, Ready};
     let who = p.agent(1, AgentOp::Identity)?;
     let local = Endpoint {
         chat_id: p.agents[1].clone(),
@@ -1561,18 +1659,38 @@ async fn private_inbox_trial(
         chat_name: who["agent"]["name"].as_str().unwrap().into(),
         generation: who["registration_generation"].as_u64().unwrap(),
     };
-    let ready = Ready {
+    Ok(Ready {
         cluster_id: p.stores[1].config.cluster.id.clone(),
-        request_id: request_id.clone(),
+        request_id: Uuid::now_v7().to_string(),
         purpose: "Synthetic test".into(),
         collector: local.clone(),
         recipient: local.clone(),
-        public_key: key.to_public().to_string(),
-    };
+        public_key,
+    })
+}
+
+async fn private_inbox_trial(
+    prompt: Option<gent_protocol::secret_handoff::EntryPrompt>,
+    legacy: u8,
+    pipe: bool,
+) -> Result<()> {
+    use gent_protocol::secret_handoff::{EntryAction as Op, EntryState, PrivateKind, PrivateRoute};
+    let mut p = cluster().await?;
+    let key = age::x25519::Identity::generate();
+    let ready = private_ready(&mut p, key.to_public().to_string())?;
+    let request_id = ready.request_id.clone();
+    let local = ready.collector.clone();
+    let route = pipe.then(|| PrivateRoute {
+        kind: PrivateKind::ShellInput,
+        node_id: p.stores[0].config.node.id.clone(),
+        node_name: p.stores[0].config.node.name.clone(),
+        program: Some("/fixture/sign-in".into()),
+    });
     let op = |action| OwnerOp::SecretEntry {
         action: Box::new(action),
     };
     let publish = op(Op::Publish {
+        route: route.clone(),
         ready: ready.clone(),
         prompt: prompt.clone(),
     });
@@ -1592,6 +1710,7 @@ async fn private_inbox_trial(
             p.owner(
                 1,
                 op(Op::Publish {
+                    route: route.clone(),
                     ready: ready.clone(),
                     prompt: Some(changed)
                 })
@@ -1635,7 +1754,20 @@ async fn private_inbox_trial(
         )
         .is_err()
     );
-    let review = op(Op::Review { id: id.clone() });
+    assert!(
+        p.owner(
+            0,
+            op(Op::Review {
+                id: id.clone(),
+                pipe: !pipe
+            })
+        )
+        .is_err()
+    );
+    let review = op(Op::Review {
+        id: id.clone(),
+        pipe,
+    });
     let stored: String = p.stores[0].db.query_row(
         "SELECT card FROM human_items WHERE card IS NOT NULL",
         [],
@@ -1653,6 +1785,7 @@ async fn private_inbox_trial(
     )?;
     let verified = p.owner(0, review.clone())?;
     assert_eq!(verified["ready"], json!(ready));
+    assert_eq!(verified["route"], json!(route));
     assert_eq!(verified["prompt"], json!(prompt));
     let synthetic = b"synthetic-fixture";
     let armor = age::encrypt_and_armor(&key.to_public(), synthetic)?;
@@ -1699,7 +1832,7 @@ async fn private_inbox_trial(
     assert!(p.owner(0, review.clone()).is_err());
     assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
     p.pump();
-    let collect = op(Op::Collect { ready });
+    let collect = op(Op::Collect { ready, pipe });
     assert!(p.owner(0, collect.clone()).is_err());
     assert_eq!(p.owner(1, collect.clone())?, armor);
     let state = |state| {
@@ -1711,7 +1844,11 @@ async fn private_inbox_trial(
     };
     assert!(p.owner(0, state(EntryState::Installed)).is_err());
     p.owner(1, state(EntryState::Entering))?;
-    assert!(p.owner(1, collect)?.is_null());
+    if pipe {
+        assert!(p.owner(1, collect).is_err());
+    } else {
+        assert!(p.owner(1, collect)?.is_null());
+    }
     p.owner(1, state(EntryState::Installed))?;
     p.pump();
     assert!(p.owner(0, review).is_err());

@@ -23,6 +23,8 @@
     hourCycle: () => call('hour_cycle'),
     notificationAccess: __GENT_APPKIT__ ? mode => call("notification_access", mode) : null,
     editMenu: __GENT_APPKIT__ ? mode => call('edit_menu', mode) : null,
+    privateViewerKey: (id, expires) => call("private_viewer_key", [id, expires]),
+    openPrivateValue: (id, armor) => call("open_private_value", [id, armor]),
     sealEntry: (recipient, input) => call("seal_entry", [recipient, input]),
     send: value => call('send', value),
     open: url => call('open', url),

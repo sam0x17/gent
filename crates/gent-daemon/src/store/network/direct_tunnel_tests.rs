@@ -321,3 +321,119 @@ async fn tunnel_approval_is_exact_and_real_terminal_resizes_and_exits() -> Resul
     timeout(Duration::from_secs(6), revoke).await??;
     Ok(())
 }
+
+#[tokio::test]
+async fn private_pipes_use_the_exact_grant_without_terminal_output() -> Result<()> {
+    use tunnel::private::{Reply, Start, read, send};
+    let mut pair = Pair::new().await;
+    super::super::directory_push_tests::negotiate(&mut pair);
+    let stores = pair.stores.map(|s| Arc::new(Mutex::new(s)));
+    let _direct = connect(&stores).await?;
+    let home = pair.homes[0].path();
+    let target = pair.homes[1].path();
+    let manage = |op| stores[1].lock().unwrap().local_tunnels(&admin(target, op));
+    let owner = config::read_private(&home.join("owner.key"))?;
+    let private = || login(&pair.keys[0], true, Action::Private {});
+    let call = |req| {
+        super::super::rpc_fixture::with_client(home, stores[0].clone(), async move {
+            Ok(tunnel::connect(home, req).await?.0)
+        })
+    };
+    assert!(call(private()).await.is_err());
+    let source = stores[0].lock().unwrap().local_node_id().to_owned();
+    manage(set(Scope::Human, &source, true))?;
+    assert!(
+        call(login(&owner, false, Action::Private {}))
+            .await
+            .is_err()
+    );
+    assert!(call(private()).await.is_err());
+    manage(set(Scope::Chat, &pair.agents[0], true))?;
+    let cmd = |script: &str| vec!["/bin/sh".into(), "-c".into(), script.into()];
+    let run = super::super::rpc_fixture::with_client(home, stores[0].clone(), async {
+        let (info, mut io) = tunnel::connect(home, private()).await?;
+        assert_eq!(info["private_pipe"], 1);
+        assert_eq!(info["node_name"], "joined");
+        assert!(info.get("agent_v1").is_none());
+        let command = cmd(r#"test ! -t 0 && test -z "$SSH_AUTH_SOCK" || exit 1
+echo 'https://other.example/ignored' >&2
+echo 'noise https://test.example/ignored' >&2
+echo '  https://test.example/sign-in?a=1&b=two  ' >&2
+IFS= read -r code || exit 2
+echo "$code"; echo "$code" >&2
+test "$code" = synthetic-input && ! read -r another"#);
+        send(
+            &mut io,
+            &Start::Consume {
+                command,
+                login_host: Some("test.example".into()),
+                newline: true,
+            },
+        )
+        .await?;
+        let Reply::Ready { public_key, url } = read(&mut io).await? else {
+            anyhow::bail!("not ready")
+        };
+        assert_eq!(
+            url.as_deref(),
+            Some("https://test.example/sign-in?a=1&b=two")
+        );
+        let key: age::x25519::Recipient = public_key.parse().unwrap();
+        send(&mut io, &age::encrypt_and_armor(&key, b"synthetic-input")?).await?;
+        assert_eq!(
+            read::<Value>(&mut io).await?,
+            json!({"kind":"finished","success":true})
+        );
+        Ok(Value::Null)
+    });
+    timeout(Duration::from_secs(10), run).await??;
+    let key = age::x25519::Identity::generate();
+    for (script, ok) in [
+        ("echo excluded >&2; printf synthetic-output", true),
+        ("printf discard; exit 1", false),
+        ("true", false),
+        ("head -c 32769 /dev/zero", false),
+    ] {
+        let run = super::super::rpc_fixture::with_client(home, stores[0].clone(), async {
+            let (_, mut io) = tunnel::connect(home, private()).await?;
+            send(
+                &mut io,
+                &Start::Produce {
+                    command: cmd(script),
+                    public_key: key.to_public().to_string(),
+                },
+            )
+            .await?;
+            let response: Value = read(&mut io).await?;
+            assert!(!response.to_string().contains("synthetic-output"));
+            if ok {
+                let Reply::Sealed { armor } = serde_json::from_value(response)? else {
+                    anyhow::bail!("no sealed result")
+                };
+                assert_eq!(age::decrypt(&key, armor.as_bytes())?, b"synthetic-output");
+            } else {
+                assert_eq!(response, json!({"kind":"failed"}));
+            }
+            Ok(Value::Null)
+        });
+        timeout(Duration::from_secs(10), run).await??;
+    }
+    let run = super::super::rpc_fixture::with_client(home, stores[0].clone(), async {
+        let (_, mut io) = tunnel::connect(home, private()).await?;
+        send(
+            &mut io,
+            &Start::Consume {
+                command: cmd("read -r input"),
+                login_host: None,
+                newline: false,
+            },
+        )
+        .await?;
+        assert!(matches!(read(&mut io).await?, Reply::Ready { .. }));
+        manage(set(Scope::Chat, &pair.agents[0], false))?;
+        assert!(read::<Reply>(&mut io).await.is_err());
+        Ok(Value::Null)
+    });
+    timeout(Duration::from_secs(10), run).await??;
+    Ok(())
+}

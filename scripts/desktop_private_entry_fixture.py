@@ -64,8 +64,23 @@ def exercise_private_entry(process, cli, home, env):
         path = Path(status["path"])
         assert path == home / "secrets" / args["request_id"]
         assert path.stat().st_mode & 0o777 == 0o600 and path.read_text() == sample
-        path.unlink()
         final = card()
         assert first["id"] == final["id"] and not final["needs_input"] and final["read"]
         assert sample not in json.dumps(final) and not client.call("gent_inbox")[0]
+        show = dict(secret_id=args["request_id"], request_id=client.request_id(), purpose="View fixture")
+        reply, result = client.call("gent_secret_show", show)
+        assert reply["created"] and sample not in json.dumps(result)
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Reveal", exact=True, scroll=True)
+        def displayed():
+            text = find(None, "Revealed secret", exact=True)
+            return text and "Text" in text.get_interfaces() and text.queryText().getText(0, -1) == sample
+        wait_for(process, displayed, "native private viewer opened on the selected Desktop")
+        path.unlink()
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Hide", exact=True)
+        wait_for(process, lambda: not displayed(), "private viewer masked again")
+        click(process, pyatspi.ROLE_PUSH_BUTTON, "Done", exact=True)
+        status, result = client.call("gent_secret_show", show)
+        assert status["state"] == "offered" and not status["created"] and sample not in json.dumps(result)
+        data = subprocess.check_output([*cli, "--json", "inbox", "list"], env=env, timeout=15)
+        assert sample.encode() not in data and b"AGE ENCRYPTED" not in data
         print("PASS inline Desktop entry, clearing, file delivery and masked Inbox history", flush=True)

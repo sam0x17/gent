@@ -11,14 +11,20 @@ export function privateFixture() {
     url:"https://fixture.example/review?target=one%2Ftwo&mode=test" };
   let active, acknowledge, mismatch = false, connecting = false;
   const sent = [], reviews = [];
+  const views = [];
   function handle(req) {
+    if (req.secret_view) {
+      assert.deepEqual(req.secret_view, {id:active.id, public_key:"fixture-key"});
+      views.push(req.secret_view);
+      return {armor:"encrypted-fixture"};
+    }
     if (req.secret_review) {
       reviews.push(req.secret_review.id);
       assert.equal(req.secret_review.id, active.id);
       if (connecting) return {waiting_for:"connection"};
       const { expires_at, ...ready } = active.secret_entry;
       return { ready:{ ...ready, public_key:"fixture", recipient:mismatch ? collector : ready.recipient },
-        binding:"fixture-binding", prompt, expires_at };
+        binding:"fixture-binding", prompt, expires_at, route:active.secret_entry.route };
     }
     sent.push(req.secret_submit);
     return new Promise(resolve => { acknowledge = resolve; });
@@ -259,6 +265,56 @@ export function privateFixture() {
     await row().getByText(/Expired/).waitFor();
     assert.equal(await row().getByRole("button", {name:"Check again"}).count(), 0);
     assert.equal(sent.length, 2);
+    finish("expired");
+    add(120, collector);
+    const route = {node_name:"Remote", node_id:"remote", program:"/bin/fixture",kind:"shell_input"};
+    active.secret_entry.route = route;
+    await row().getByText("Send to Remote · /bin/fixture").waitFor();
+    assert.equal(await field.inputValue(), "");
+    finish();
+    await field.waitFor({state:"detached"});
+
+    await page.evaluate(() => {
+      window.gent.privateViewerKey = async () => "fixture-key";
+      window.gent.openPrivateValue = async (_, armor) => {
+        if (armor !== "encrypted-fixture") throw Error();
+        return "synthetic-view\nsecond-line";
+      };
+      Object.defineProperty(navigator, "clipboard", {configurable:true, value:{
+        write:async items => {window.copyProof = await (await items[0].getType("text/plain")).text();}
+      }});
+    });
+    add(120, collector);
+    active.secret_entry.route = {...route,kind:"shell_output"};
+    const viewer = page.locator("dialog.private-view");
+    const masked = row().getByLabel("Masked secret");
+    await masked.waitFor();
+    assert.equal(await masked.inputValue(), "••••••••");
+    assert.equal(views.length,0);
+    await row().getByRole("button",{name:"Reveal"}).click();
+    const visible = viewer.getByLabel("Revealed secret");
+    await visible.waitFor();
+    const shown = await visible.elementHandle();
+    assert.equal(await visible.inputValue(),"synthetic-view\nsecond-line");
+    assert(!(await page.locator("body").textContent()).includes("synthetic-view"));
+    assert(!(await page.content()).includes("synthetic-view"));
+    if (process.env.INBOX_SCREENSHOTS)
+      await viewer.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"viewer.png")});
+    await viewer.getByRole("button",{name:"Hide"}).click();
+    assert.equal(await shown.evaluate(n=>n.value),"");
+    await viewer.getByRole("button",{name:"Copy secret to system clipboard"}).click();
+    await viewer.getByText(/Copied to the system clipboard/).waitFor();
+    assert.equal(await page.evaluate(()=>window.copyProof),"synthetic-view\nsecond-line");
+    assert.equal(await viewer.getByLabel("Masked secret").inputValue(),"••••••••");
+    assert.equal(views.length,1);
+    await viewer.getByRole("button",{name:"Reveal"}).click();
+    await visible.waitFor();
+    await page.evaluate(() => dispatchEvent(new Event("blur")));
+    await viewer.waitFor({state:"detached"});
+    assert.equal(await masked.inputValue(), "••••••••");
+    assert.equal(sent.length,2);
+    finish();
+    console.log("PASS private command destination, viewer, multiline reveal, masking, copy and blur");
     console.log("PASS private mouse press, clearing, single submission, delayed and missing receipts, destination change, automatic review retry, competing answer and expiry");
   }
   return { handle, test };

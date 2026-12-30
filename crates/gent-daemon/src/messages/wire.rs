@@ -49,7 +49,9 @@ pub const CHAT_MOVE_CAPABILITY: u8 = 28;
 pub const SECRET_RECEIPT_CAPABILITY: u8 = 29;
 /// Independent per-message reactions, including removals.
 pub const INBOX_REACTION_CAPABILITY: u8 = 30;
-pub const CURRENT_CAPABILITY: u8 = INBOX_REACTION_CAPABILITY;
+// V31 supports signed Shell destinations and one-viewer encrypted replies.
+pub const PRIVATE_PIPE_CAPABILITY: u8 = 31;
+pub const CURRENT_CAPABILITY: u8 = PRIVATE_PIPE_CAPABILITY;
 pub const NEGOTIATED: &[u8] = &[
     2,
     3,
@@ -80,6 +82,7 @@ pub const NEGOTIATED: &[u8] = &[
     CHAT_MOVE_CAPABILITY,
     SECRET_RECEIPT_CAPABILITY,
     INBOX_REACTION_CAPABILITY,
+    PRIVATE_PIPE_CAPABILITY,
 ];
 
 /// Older peers cannot decode new configuration edits on their ordered streams.

@@ -397,6 +397,34 @@ Tell the chat you are using “Ask deployment-helper to prepare for a staging AP
 
 The five-minute window starts with the preparation ID and includes acceptance. A `sent` receipt confirms submission for delivery. A message acknowledgment confirms receipt. Only `installed` confirms file installation. Check the application separately before reporting success. Never reuse an entry for a different session. The receiving helper keeps its one-use key in a private file until installation or expiry cleanup. If the host exits early, the next prepare or accept clears abandoned expired keys. The installed file persists until removed.
 
+### View a secret privately
+
+Ask the originating native chat to “Show me the staging key privately in
+Gent Desktop.” The chat calls `gent_secret_show` with the installed secret's
+original request ID as `secret_id`, a public `purpose` and a fresh
+`request_id` from `gent_request_ids`. The original registration and
+private file must still be present. Gent accepts an ID for this chat's
+managed file, never a user-supplied path or value.
+
+Open the masked card in Inbox on a trusted screen. **Reveal** shows the
+value for 15 seconds. **Hide**, closing the viewer or leaving the window
+clears the displayed text. The **Copy** icon copies it without revealing it.
+Other applications and clipboard history may retain a copy. Gent does not
+clear the system clipboard.
+
+Only the first claiming Desktop gets the encrypted reply. Its key stays in
+memory until the five-minute request expires or Desktop exits. Inbox history
+keeps a fixed mask and status. The chat sees `offered` when the sealed reply
+is committed for that Desktop. This does not confirm that you saw or copied
+it. As with other Gent Secrets features, trust enrolled administrators, the
+local OS user and the application handling the secret.
+
+For a command on a different enrolled machine, use
+[private commands over Gent Shell](shell.md#private-commands-from-a-chat).
+The chat can send a private prompt straight to the remote command or have
+the command return its output to your Desktop. Neither direction needs a
+chat registered on the destination.
+
 ### How native entry works
 
 Codex needs the final 12 characters of the request ID and the active tool call visible in one foreground window. Gent recognizes the compact call and the expanded layout with the tool on the row immediately below “Calling”. Claude Code needs the foreground parent terminal. Ambiguous, small, unsupported or disconnected clients use manual entry. A shared Codex server can retain another tmux server’s socket. Gent never chooses the most recently used pane as a fallback. Reconnect the native MCP server after an upgrade if the new tool is missing.

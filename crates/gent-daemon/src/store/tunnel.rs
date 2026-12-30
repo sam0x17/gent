@@ -263,6 +263,13 @@ impl StoreSession<'_> {
             ensure!(pin.chat.is_none(), "chat cannot manage shells");
             return self.manage_tunnels(&pin.source, action);
         }
+        if matches!(action, Action::Private {}) {
+            ensure!(pin.chat.is_some(), "private pipes require a native chat");
+            ensure!(self.allowed(pin)?, "shell permission required");
+            return Ok(
+                json!({"state":"allowed","node_name":self.state.state().nodes[&pin.node].name}),
+            );
+        }
         if self.allowed(pin)? {
             if let Action::Open { rows, cols } = action {
                 ensure!(
@@ -270,12 +277,11 @@ impl StoreSession<'_> {
                     "invalid terminal size"
                 );
             }
-            return Ok(json!({"state":"allowed"}));
+            return Ok(
+                json!({"state":"allowed","node_name":self.state.state().nodes[&pin.node].name}),
+            );
         }
-        ensure!(
-            !matches!(action, Action::Open { .. }),
-            "shell permission required"
-        );
+        ensure!(!action.stream(), "shell permission required");
         if let Some((chat, generation)) = pin.chat {
             let key = self.tunnel_key(&pin.source)?;
             let chat = chat.to_string();
@@ -335,7 +341,7 @@ impl Store {
         pin: Pin,
         action: Action,
     ) -> Result<oneshot::Receiver<()>> {
-        ensure!(matches!(action, Action::Open { .. }), "expected a terminal");
+        ensure!(action.stream(), "expected a terminal");
         self.accept_tunnel(endpoint, helper, &pin, &action)?;
         let (tx, rx) = oneshot::channel();
         let mut live = self.active_tunnels.lock().expect("shell sessions poisoned");

@@ -64,7 +64,7 @@ mod relay;
 pub(crate) mod removals;
 mod requests;
 pub mod rollback;
-mod secret_handoff;
+pub(crate) mod secret_handoff;
 mod secret_transfer;
 #[cfg(test)]
 mod storage_tests;
@@ -499,6 +499,7 @@ impl Store {
                 **action,
                 // Review can queue a presence challenge for a stale link.
                 gent_protocol::secret_handoff::EntryAction::Collect { .. }
+                    | gent_protocol::secret_handoff::EntryAction::Viewer { .. }
             ) =>
             {
                 !projection_pending

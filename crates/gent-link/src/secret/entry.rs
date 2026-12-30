@@ -2,6 +2,7 @@
 //! seals to a fresh local identity or to a verified receiver's one-use key.
 pub(crate) mod compat;
 mod desktop;
+pub(crate) mod pipes;
 pub(crate) mod receiver;
 use super::{PromptFallback, files, open, seal_bytes, terminal, tmux};
 use crate::{integration::Host, managed_file, node_home};
@@ -279,7 +280,14 @@ fn records(dir: &Path, time: u64) -> Result<Vec<Record>> {
             continue;
         };
         if stamp.saturating_add(RETAIN) < time {
-            fs::remove_file(entry.path())?;
+            // Keep the original registration binding while its private file exists.
+            if !dir
+                .join("../secrets")
+                .join(prompt.unwrap_or(id))
+                .try_exists()?
+            {
+                fs::remove_file(entry.path())?;
+            }
         } else if prompt.is_none() {
             records.push(Record::load(dir, id)?);
         }
@@ -289,6 +297,12 @@ fn records(dir: &Path, time: u64) -> Result<Vec<Record>> {
 
 fn create(dir: &Path, record: Record, prompt_hash: Option<[u8; 32]>) -> Result<(Record, bool)> {
     let _lock = managed_file::lock(&dir.join("requests.lock"))?;
+    ensure!(
+        !dir.join("../private-operations")
+            .join(&record.request_id)
+            .try_exists()?,
+        "request ID already used"
+    );
     let time = now()?;
     // Running v1 helpers scan every UUID file with deny_unknown_fields.
     // Store only an immutable digest alongside it, under the same lock.
