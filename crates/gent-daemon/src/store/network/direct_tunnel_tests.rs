@@ -280,16 +280,23 @@ async fn tunnel_approval_is_exact_and_real_terminal_resizes_and_exits() -> Resul
         )
         .await?;
         assert_eq!(result["ssh_agent_forwarded"], true);
-        tunnel::input(&mut stream, b"printf '\\n%s\\n' \"$SSH_AUTH_SOCK\"\n").await?;
+        // Wait for the whole response, including the next prompt. The PTY
+        // can deliver the prompt in its own frame before we revoke access.
+        tunnel::input(
+            &mut stream,
+            b"PS1='ready> '; printf '\\n%s\\n' \"$SSH_AUTH_SOCK\"\n",
+        )
+        .await?;
         let mut buf = Vec::new();
         let remote = loop {
             let Output::Bytes(bytes) = tunnel::output(&mut stream).await? else {
                 panic!("early exit")
             };
             buf.extend(bytes);
-            if let Some(path) = String::from_utf8_lossy(&buf)
-                .lines()
-                .find(|s| s.starts_with("/tmp/gent-agent-") && s.ends_with("/agent"))
+            if buf.ends_with(b"ready> ")
+                && let Some(path) = String::from_utf8_lossy(&buf)
+                    .lines()
+                    .find(|s| s.starts_with("/tmp/gent-agent-") && s.ends_with("/agent"))
             {
                 break std::path::PathBuf::from(path);
             }
