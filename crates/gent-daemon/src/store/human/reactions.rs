@@ -27,6 +27,7 @@ impl StoreSession<'_> {
                 .is_some_and(|e| !e.deleted && !e.user),
             UNAVAILABLE
         );
+        let before = self.mark_revision(REACTIONS)?;
         let desired = serde_json::to_value(reaction)?;
         let current: Option<String> = self
             .db
@@ -44,7 +45,11 @@ impl StoreSession<'_> {
             )?;
             self.sync_human()?;
         }
-        Ok(json!({"reaction":reaction}))
+        Ok(self.marker_receipt(
+            json!({"reaction":reaction}),
+            before,
+            self.mark_revision(REACTIONS)?,
+        ))
     }
 
     pub(super) fn receive_reactions(&self, value: Value) -> Result<()> {

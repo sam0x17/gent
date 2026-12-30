@@ -52,6 +52,28 @@ pub(crate) enum Request {
     },
 }
 
+impl Request {
+    // Slow history and notification reads must not consume the last slots
+    // available to an interactive write. Keep the combined pool bounded.
+    pub(crate) fn has_capacity(&self, running: usize) -> bool {
+        running < 12
+            || (running < 16
+                && matches!(
+                    self,
+                    Self::Action(
+                        Action::Handle { .. }
+                            | Action::React { .. }
+                            | Action::Reply { .. }
+                            | Action::Direct { .. }
+                            | Action::Send { .. }
+                            | Action::DeleteMessages { .. }
+                            | Action::Unread { .. }
+                            | Action::Retag { .. }
+                    ) | Self::SecretSubmit { .. }
+                ))
+    }
+}
+
 struct Upload {
     id: Uuid,
     name: String,
@@ -242,6 +264,21 @@ fn desktop_cursor(home: &Path, inbox: &str, through: Option<u64>) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn background_requests_leave_room_for_triage() {
+        let history = Request::Action(Action::Overview);
+        let triage = Request::Action(Action::Handle {
+            message_id: Uuid::new_v4().to_string(),
+            handled: true,
+        });
+        assert!(history.has_capacity(11));
+        assert!(!history.has_capacity(12));
+        assert!(triage.has_capacity(12));
+        assert!(triage.has_capacity(15));
+        assert!(!triage.has_capacity(16));
+    }
+
     #[tokio::test]
     async fn web_client_cannot_review_or_submit_private_answers() -> Result<()> {
         let dir = tempfile::tempdir()?;

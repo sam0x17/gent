@@ -14,11 +14,7 @@ impl StoreSession<'_> {
     }
     pub(super) fn human_settings(&self) -> Result<Value> {
         let catalog = self.tag_catalog()?;
-        let revision: i64 =
-            self.db
-                .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
-                    r.get(0)
-                })?;
+        let revision = self.human_revision()?;
         let incomplete = self
             .db
             .prepare_cached("SELECT 1 FROM metadata WHERE key='human_overflow'")?
@@ -133,7 +129,8 @@ impl StoreSession<'_> {
             })?
             .collect::<rusqlite::Result<BTreeMap<_, _>>>()?;
         Ok(
-            json!({"inbox":self.human_scope(),"pending":pending,"unread":unread,"tags":tags,"chats":chats,"recent":recent}),
+            json!({"inbox":self.human_scope(),"pending":pending,"unread":unread,"tags":tags,"chats":chats,"recent":recent,
+                "revision":self.human_revision()?, "handling_revision":self.mark_revision(markers::HANDLING)?}),
         )
     }
 

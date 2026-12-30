@@ -42,9 +42,14 @@ impl StoreSession<'_> {
             UNAVAILABLE
         );
         // A mark never alters an answer, withdraws a request, or reopens private entry.
+        let before = self.mark_revision(HANDLING)?;
         self.write_handling(message_id, handled)?;
         self.sync_human()?;
-        Ok(json!({"handled":handled}))
+        Ok(self.marker_receipt(
+            json!({"handled":handled}),
+            before,
+            self.mark_revision(HANDLING)?,
+        ))
     }
 
     pub(super) fn write_handling(&self, id: String, handled: bool) -> Result<()> {

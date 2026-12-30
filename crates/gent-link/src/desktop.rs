@@ -444,7 +444,7 @@ async fn serve_presenter(
                         continue;
                     }
                     if let Ok(crate::human::client::Envelope::Human{ticket,request})=serde_json::from_str(&line) {
-                        if inbox_jobs.len()<12 {
+                        if request.has_capacity(inbox_jobs.len()) {
                             let client=inbox.clone();
                             let dest=destination.clone();
                             let home=home.to_owned();

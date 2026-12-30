@@ -136,9 +136,19 @@ def run(binary, browser=None):
             assert not cli("inbox", "list", "--pending")["messages"][0]["notify"]
             cli("inbox", "retag", second["message_id"], "--tag", "General")
             assert len(cli("inbox", "list", "--tag", "General")["messages"]) == 2
-            cli("inbox", "handle", first["message_id"])
+            before = cli("inbox", "settings")
+            start = time.monotonic()
+            handled = cli("inbox", "handle", first["message_id"])
+            elapsed = (time.monotonic() - start) * 1000
+            after = cli("inbox", "settings")
+            assert handled["handled"] and handled["change"] == dict(
+                inbox=before["inbox"], before=before["handling_revision"], after=after["handling_revision"]
+            )
+            assert after["handling_revision"] > before["handling_revision"]
+            print(f"Local Handled CLI receipt in {elapsed:.1f} ms")
             assert not cli("inbox", "list", "--pending")["messages"]
-            cli("inbox", "unhandle", first["message_id"])
+            undo = cli("inbox", "unhandle", first["message_id"])
+            assert not undo["handled"] and undo["change"]["before"] == handled["change"]["after"]
             assert not cli("inbox", "list", "--pending")["messages"][0]["read"]
             cli("inbox", "read", first["message_id"])
             assert cli("inbox", "list", "--pending")["messages"][0]["read"]

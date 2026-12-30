@@ -771,6 +771,20 @@ impl StoreSession<'_> {
             _ => unreachable!(),
         }
     }
+    fn human_revision(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT coalesce(max(seq),0) FROM human_items")?
+            .query_row([], |r| r.get(0))?)
+    }
+
+    // Fence a single marker change inside this transaction. A presenter can
+    // advance its matching cursor only if it has all preceding changes.
+    fn marker_receipt(&self, mut result: Value, before: i64, after: i64) -> Value {
+        result["change"] = json!({"inbox":self.human_scope(),"before":before,"after":after});
+        result
+    }
+
     pub(super) fn human_owner(&mut self, action: Action) -> Result<Value> {
         self.authorize_registration_admin(self.identity.node.id())?;
         let change = match action {
@@ -783,11 +797,7 @@ impl StoreSession<'_> {
                 return self.save_owner_profile(inbox, expected, profile);
             }
             Action::Revision => {
-                let revision: i64 =
-                    self.db
-                        .query_row("SELECT coalesce(max(seq),0) FROM human_items", [], |r| {
-                            r.get(0)
-                        })?;
+                let revision = self.human_revision()?;
                 let deleted_through: i64 = self.db.query_row(
                     "SELECT coalesce(max(seq),0) FROM human_items WHERE deleted=1",
                     [],
@@ -871,6 +881,7 @@ impl StoreSession<'_> {
                     (1..=64).contains(&message_ids.len()),
                     "select up to 64 messages"
                 );
+                let before = self.human_revision()?;
                 let mut saved = 0;
                 for mid in message_ids {
                     id(&mid)?;
@@ -885,11 +896,15 @@ impl StoreSession<'_> {
                         saved += 1;
                     }
                 }
+                // Publishing held questions can add new mail. Never include
+                // those sequences in a receipt for read markers.
+                let receipt =
+                    self.marker_receipt(json!({"saved":saved}), before, self.human_revision()?);
                 if saved > 0 {
                     self.publish_held()?;
                     self.sync_human()?;
                 }
-                return Ok(json!({"saved":saved}));
+                return Ok(receipt);
             }
             Action::Read { message_id } => {
                 ensure!(
@@ -949,8 +964,13 @@ impl StoreSession<'_> {
             action @ Action::Reply { .. } => return self.human_reply(action),
         };
         let tag = matches!(change, Doc::Chat { .. } | Doc::Tag { .. });
+        let read = matches!(change, Doc::Read { .. } | Doc::Unread { .. });
+        let before = read.then(|| self.human_revision()).transpose()?;
         self.human_put(change)?;
         let mut result = json!({"saved":true});
+        if let Some(before) = before {
+            result = self.marker_receipt(result, before, self.human_revision()?);
+        }
         if tag {
             result["tag_version"] = json!(self.tag_version(self.db.last_insert_rowid()));
         }

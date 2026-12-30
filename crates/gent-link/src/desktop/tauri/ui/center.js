@@ -294,7 +294,7 @@ window.gentCenter = (() => {
   // the gesture finishes, then restore the range against its message ID.
   let selecting, repaintPending = false;
   dock.addEventListener("pointerdown", event => {
-    if (event.button === 0 && event.target.closest(".quick-row [data-message-text]"))
+    if (event.button === 0 && event.target.closest(".quick-row :is([data-message-text], .completion)"))
       selecting = { pointer: event.pointerId, page: current, scope };
   }, true);
   function endSelection(event) {
@@ -454,6 +454,12 @@ window.gentCenter = (() => {
       }
     },
     paintDock,
+    pending(n) {
+      tally = {...tally, pending:n};
+      counts();
+      if (current === "inbox") side.querySelector("[data-pending] .badge")?.replaceWith(badge(n));
+      else paintDock();
+    },
     drawSide,
     boards,
     board,

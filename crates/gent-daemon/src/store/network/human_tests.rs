@@ -1993,8 +1993,17 @@ async fn human_read_batch_is_scoped_atomic_and_does_not_handle_questions() -> Re
         },
     )?;
     let batch = read(vec![first.clone(), removed, next, first.clone()]);
-    assert_eq!(owner(&mut p, 0, batch.clone())?["saved"], 2);
-    assert_eq!(owner(&mut p, 0, batch)?["saved"], 0);
+    let start = owner(&mut p, 0, Action::Revision)?;
+    let saved = owner(&mut p, 0, batch.clone())?;
+    let end = owner(&mut p, 0, Action::Revision)?;
+    assert_eq!(saved["saved"], 2);
+    assert_eq!(
+        saved["change"],
+        json!({"inbox":inbox,"before":start["revision"],"after":end["revision"]})
+    );
+    let duplicate = owner(&mut p, 0, batch)?;
+    assert_eq!(duplicate["saved"], 0);
+    assert_eq!(duplicate["change"]["before"], duplicate["change"]["after"]);
     p.pump();
     for node in 0..2 {
         let counts = owner(&mut p, node, Action::Overview)?;
@@ -2049,8 +2058,11 @@ async fn human_feedback_is_passive_private_and_independent_of_answers() -> Resul
         json!([{"message_id":mid,"read":"👀"}])
     );
     for (value, emoji) in [(ThumbsUp, "👍"), (Hundred, "💯"), (Check, "✅")] {
-        owner(&mut p, 0, react(Some(value)))?;
+        let previous = owner(&mut p, 0, Action::Revision)?;
+        let receipt = owner(&mut p, 0, react(Some(value)))?;
         let revision = owner(&mut p, 0, Action::Revision)?;
+        assert_eq!(receipt["change"]["before"], previous["reaction_revision"]);
+        assert_eq!(receipt["change"]["after"], revision["reaction_revision"]);
         owner(&mut p, 0, react(Some(value)))?;
         assert_eq!(owner(&mut p, 0, Action::Revision)?, revision);
         p.pump();
@@ -2210,6 +2222,93 @@ async fn human_reactions_replay_after_upgrade_and_reject_invalid_targets() -> Re
 }
 
 #[tokio::test]
+async fn handling_commits_after_admission_and_before_direct_delivery() -> Result<()> {
+    use crate::sync::{direct::session::Prepared, test_http};
+    use std::{
+        sync::Mutex,
+        time::{Duration, Instant},
+    };
+    let mut pair = cluster().await?;
+    enroll(&mut pair, 1, &["General"])?;
+    pair.pump();
+    let sent = pair.agent(1, post(true))?;
+    pair.pump();
+    let home = pair.homes[0].path();
+    let owner = config::read_private(&home.join("owner.key"))?;
+    let mark = || Request::Owner {
+        credential: owner.clone(),
+        action: OwnerOp::HumanInbox {
+            action: Box::new(Action::Handle {
+                message_id: sent["message_id"].as_str().unwrap().into(),
+                handled: true,
+            }),
+        },
+    };
+    let health = pair.stores[0].sync_health.clone();
+    let stores = pair.stores.map(|store| Arc::new(Mutex::new(store)));
+    let [sender, _receiver] = direct_tests::connect(&stores).await?;
+    let stream = stores[0]
+        .lock()
+        .unwrap()
+        .data_streams()?
+        .into_iter()
+        .find(|s| s.outgoing)
+        .unwrap();
+    let pending = |i: usize| -> Result<Value> {
+        let mut store = stores[i].lock().unwrap();
+        let receipt = store.execute(Request::Owner {
+            credential: config::read_private(&pair.homes[i].path().join("owner.key"))?,
+            action: OwnerOp::HumanInbox {
+                action: Box::new(Action::Overview),
+            },
+        })?;
+        Ok(receipt["pending"].clone())
+    };
+    let allow = (204, vec![], "X-Gent-Suspension: 1\r\n");
+    let (relay, calls) =
+        test_http::service(vec![(403, vec![], ""), allow.clone(), allow.clone()]).await;
+    let (peer, incoming) = test_http::service(vec![allow]).await;
+    stores[0].lock().unwrap().transport_relay = Some(relay);
+    stores[1].lock().unwrap().transport_relay = Some(peer);
+    let rpc = |request| rpc_fixture::call(home, stores[0].clone(), request);
+    assert!(rpc(mark()).await.unwrap_err().to_string().contains("403"));
+    assert_eq!(pending(0)?, 1);
+    let start = Instant::now();
+    let receipt = rpc(mark()).await?;
+    let saved = start.elapsed();
+    assert_eq!(receipt["handled"], true);
+    assert_eq!(pending(0)?, 0);
+    assert_eq!(pending(1)?, 1);
+    let transfer = Instant::now();
+    sender
+        .transfer(
+            stores[0].clone(),
+            &stream,
+            &health,
+            &mut Prepared::default(),
+        )
+        .await
+        .context("no direct route")??
+        .context("no receipt")?;
+    let delivered = transfer.elapsed();
+    assert_eq!(pending(1)?, 0);
+    eprintln!(
+        "Handled over loopback with fixture admission: RPC {saved:?}, QUIC delivery {delivered:?}"
+    );
+    let calls = tokio::time::timeout(Duration::from_secs(3), calls).await??;
+    assert!(
+        calls[..2]
+            .iter()
+            .all(|(head, _)| head.starts_with("GET /v1/configuration/admission/self "))
+    );
+    let received = tokio::time::timeout(Duration::from_secs(3), incoming).await??;
+    for call in [&calls[2], &received[0]] {
+        assert!(call.0.starts_with("GET /v1/configuration/admission "));
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn human_handling_is_independent_and_replays_after_upgrade() -> Result<()> {
     let mut p = cluster().await?;
     enroll(&mut p, 1, &["General"])?;
@@ -2231,9 +2330,14 @@ async fn human_handling_is_independent_and_replays_after_upgrade() -> Result<()>
     for store in &p.stores {
         store.db.execute("UPDATE wire_peers SET version=26", [])?;
     }
-    owner(&mut p, 0, mark(true))?;
-    p.pump();
+    let receipt = owner(&mut p, 0, mark(true))?;
     let changed = owner(&mut p, 0, Action::Revision)?;
+    assert_eq!(
+        receipt["change"],
+        json!({"inbox":revision["inbox"],
+        "before":revision["handling_revision"],"after":changed["handling_revision"]})
+    );
+    p.pump();
     assert_eq!(revision["revision"], changed["revision"]);
     assert_ne!(revision["handling_revision"], changed["handling_revision"]);
     assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
@@ -2251,7 +2355,12 @@ async fn human_handling_is_independent_and_replays_after_upgrade() -> Result<()>
         assert!(done["messages"][0]["resolution"].is_null());
     }
     assert!(p.agent(1, AgentOp::UserContext)?.get("pending").is_none());
-    owner(&mut p, 1, mark(false))?;
+    let follow_up = owner(&mut p, 1, mark(false))?;
+    assert_eq!(
+        owner(&mut p, 1, Action::Overview)?["handling_revision"],
+        follow_up["change"]["after"]
+    );
+    assert_eq!(owner(&mut p, 0, Action::Overview)?["pending"], 0);
     p.pump();
     assert_eq!(owner(&mut p, 0, group(false))?["messages"][0]["id"], id);
     assert!(p.agent(1, AgentOp::UserContext)?["pending"].is_array());

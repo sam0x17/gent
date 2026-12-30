@@ -1759,9 +1759,11 @@ async function alerts() {
       replies = [],
       errors = [];
     let revision = 0,
+      handling = 0,
       cursor = 0;
     const settings = () => ({
       revision,
+      handling_revision:handling,
       inbox: "test",
       tags: { general: {}, "all-messages": {} },
       chats: {builder: {chat_tag: {name:"builder",color:"blue"},tags:[]}},
@@ -1810,7 +1812,7 @@ async function alerts() {
       if (!a) return {};
       if (["revision", "settings"].includes(a.kind)) return settings();
       if (a.kind === "overview") return {
-        inbox:"test", pending:pending.filter(m => m.needs_input).length,
+        inbox:"test", revision, handling_revision:handling, pending:pending.filter(m => m.needs_input).length,
         unread:pending.filter(m => !m.user && !m.read).length,
       };
       if (a.kind === "list" || a.kind === "activity") {
@@ -1830,7 +1832,7 @@ async function alerts() {
       }
       if (a.kind === "handle") {
         item.needs_input = !a.handled;
-        revision++;
+        return {handled:a.handled, change:{inbox:"test", before:handling, after:++handling}};
       }
       if (a.kind === "read" || a.kind === "unread") {
         item.read = a.kind === "read";

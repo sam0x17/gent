@@ -19,13 +19,19 @@ struct Revision {
 #[derive(Deserialize)]
 struct Overview {
     inbox: String,
+    revision: Option<u64>,
+    #[serde(default)]
+    handling_revision: u64,
     pending: u64,
     unread: u64,
 }
 
 impl Overview {
-    fn count(&self, key: &Revision) -> Result<u64> {
-        ensure!(key.inbox == self.inbox, "Inbox changed");
+    fn count(&self, key: Option<&Revision>) -> Result<u64> {
+        ensure!(
+            key.is_none_or(|key| key.inbox == self.inbox),
+            "Inbox changed"
+        );
         // Match the Inbox rail. An unanswered question can also be unread.
         Ok(if self.pending > 0 {
             self.pending
@@ -35,14 +41,28 @@ impl Overview {
     }
 }
 
-async fn sample(home: &Path, last: &mut Option<Revision>) -> Result<Option<u64>> {
-    let key: Revision = serde_json::from_value(human::call(home, Action::Revision).await?)?;
-    if last.as_ref() == Some(&key) {
-        return Ok(None);
+async fn sample(home: &Path, last: &mut Option<Revision>, changed: bool) -> Result<Option<u64>> {
+    // A commit hint already tells us to check the counts. Read them and
+    // their cursors together, avoiding a second online admission round trip.
+    let mut expected = None;
+    if !changed {
+        let key: Revision = serde_json::from_value(human::call(home, Action::Revision).await?)?;
+        if last.as_ref() == Some(&key) {
+            return Ok(None);
+        }
+        expected = Some(key);
     }
     let totals: Overview = serde_json::from_value(human::call(home, Action::Overview).await?)?;
-    let count = totals.count(&key)?;
-    *last = Some(key);
+    let count = totals.count(expected.as_ref())?;
+    // Older daemons omit the cursors. Check again on the next timer tick.
+    *last = totals
+        .revision
+        .map(|revision| Revision {
+            inbox: totals.inbox,
+            revision,
+            handling_revision: totals.handling_revision,
+        })
+        .or(expected);
     Ok(Some(count))
 }
 
@@ -57,10 +77,10 @@ pub(super) async fn watch(
     let mut shown = None;
     let mut refresh = time::Instant::now() + Duration::from_secs(30);
     loop {
-        tokio::select! {
-            _ = timer.tick() => {}
-            _ = changed.notified() => {}
-        }
+        let hint = tokio::select! {
+            _ = timer.tick() => false,
+            _ = changed.notified() => true,
+        };
         // Notification permissions can change while hidden. Reassert the
         // current count after wake and account for time-based expirations.
         if time::Instant::now() >= refresh {
@@ -68,7 +88,7 @@ pub(super) async fn watch(
             shown = None;
             refresh = time::Instant::now() + Duration::from_secs(30);
         }
-        let count = match sample(home, &mut last).await {
+        let count = match sample(home, &mut last, hint).await {
             Ok(None) => continue,
             Ok(Some(count)) => count,
             Err(_) => {
@@ -113,10 +133,13 @@ mod tests {
                 (false, json!({"inbox":"a","pending":1,"unread":2})),
                 (true, json!({"inbox":"a","revision":1})),
                 (
+                    false,
+                    json!({"inbox":"a","revision":1,"handling_revision":1,"pending":0,"unread":2}),
+                ),
+                (
                     true,
                     json!({"inbox":"a","revision":1,"handling_revision":1}),
                 ),
-                (false, json!({"inbox":"a","pending":0,"unread":2})),
                 (
                     true,
                     json!({"inbox":"a","revision":2,"handling_revision":1}),
@@ -144,8 +167,15 @@ mod tests {
             }
         });
         let mut last = None;
-        for expected in [Some(1), None, Some(2), Some(2), Some(0)] {
-            assert_eq!(sample(&home, &mut last).await?, expected);
+        for (hint, expected) in [
+            (false, Some(1)),
+            (false, None),
+            (true, Some(2)),
+            (false, None),
+            (false, Some(2)),
+            (false, Some(0)),
+        ] {
+            assert_eq!(sample(&home, &mut last, hint).await?, expected);
         }
         server.await?;
         Ok(())
@@ -160,17 +190,19 @@ mod tests {
         };
         let mut totals = Overview {
             inbox: "a".into(),
+            revision: None,
+            handling_revision: 0,
             pending: 2,
             unread: 5,
         };
-        assert_eq!(totals.count(&key).unwrap(), 2);
+        assert_eq!(totals.count(Some(&key)).unwrap(), 2);
         totals.unread = 3;
-        assert_eq!(totals.count(&key).unwrap(), 2);
+        assert_eq!(totals.count(Some(&key)).unwrap(), 2);
         totals.pending = 0;
-        assert_eq!(totals.count(&key).unwrap(), 3);
+        assert_eq!(totals.count(Some(&key)).unwrap(), 3);
         totals.unread = 0;
-        assert_eq!(totals.count(&key).unwrap(), 0);
+        assert_eq!(totals.count(Some(&key)).unwrap(), 0);
         totals.inbox = "b".into();
-        assert!(totals.count(&key).is_err());
+        assert!(totals.count(Some(&key)).is_err());
     }
 }

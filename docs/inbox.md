@@ -184,11 +184,18 @@ questions, approvals and private requests unchanged.
 
 Reading a question leaves it in **Needs input**. Click the circular checkmark
 to mark it handled without sending a reply. Click again to flag it for
-follow-up. The question moves between groups and stays in the list. Only
-open questions count toward the badge. Replying or resolving it in its original chat also
-marks it handled.
+follow-up. In Desktop, the question moves between groups immediately and the
+Needs input count changes with it. **Saving…** stays beside the checkmark
+until the local daemon confirms the change. You can reverse it while it saves.
+If the save fails, Desktop restores the last confirmed state and shows the error.
+For a service account the daemon checks access online before saving.
+Other devices receive the change through background sync. A slow or offline
+peer does not hold up local confirmation.
+
+Only open questions count toward the Needs input badge. Replying or
+resolving a question in its original chat also marks it handled.
 A submitted form stays closed and private entry cannot be repeated this
-way. Read and handling changes sync to your other devices as they update.
+way.
 The CLI's `gent inbox list --pending` shows only open questions.
 
 To start a direct conversation, open **Chats** and select a registered

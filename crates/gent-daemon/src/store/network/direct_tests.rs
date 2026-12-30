@@ -667,7 +667,7 @@ async fn remote_dashboard_html_requires_current_owner_peer_revision_and_file() -
     Ok(())
 }
 
-async fn connect(stores: &[Arc<Mutex<Store>>; 2]) -> Result<[Arc<Direct>; 2]> {
+pub(super) async fn connect(stores: &[Arc<Mutex<Store>>; 2]) -> Result<[Arc<Direct>; 2]> {
     let health = stores
         .each_ref()
         .map(|s| s.lock().unwrap().sync_health.clone());

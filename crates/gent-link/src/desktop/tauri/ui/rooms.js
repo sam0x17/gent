@@ -127,7 +127,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     targets.clear();
     tagState = null;
   }
-  function append(rows, messages, {feed, selected, article, config, parent, grouped, filtered}) {
+  function append(rows, messages, {feed, selected, article, config, parent, grouped, filtered, changed}) {
     const tags = JSON.stringify([config.inbox, config.tag_versions, filtered]);
     if (tags !== tagState) clear();
     tagState = tags;
@@ -154,12 +154,18 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
         rows.push(api.questionHeading(first));
         section = first.needs_input;
       }
+      let entry = rendered.get(first.id);
+      if (changed && first.id !== changed && entry) {
+        next.set(first.id, entry);
+        for (const copy of copies) targets.set(copy.id, entry.row);
+        rows.push(entry.row);
+        continue;
+      }
       const original = first.reply_to && parent(first);
       const signature = JSON.stringify([
         copies.map(({read, reaction, ...content}) => content),
         original?.seq, original?.name, original?.user, original?.text?.slice(0, 512),
       ]);
-      let entry = rendered.get(first.id);
       // Private controls are retired when settings detach the feed.
       // Rebuild them on return so they get a fresh native review.
       if (entry?.signature !== signature || (first.secret_entry && !entry.row.isConnected)) {
@@ -184,5 +190,10 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     rendered = next;
   }
 
-  return { describe, audience, append, clear, rowFor: id => targets.get(id) };
+  // Listeners can belong to an older, visually identical cached row.
+  function savedFlag(id, flag, value) {
+    const message = rendered.get(id)?.first;
+    if (message) message[flag] = value;
+  }
+  return { describe, audience, append, clear, savedFlag, rowFor: id => targets.get(id) };
 };

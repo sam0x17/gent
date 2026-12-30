@@ -724,6 +724,8 @@ window.gentInbox = (() => {
     } else {
       node.setAttribute("aria-checked", String(value));
       node.title = value ? "Mark for follow-up" : "Mark handled without replying";
+      const status = node.parentElement?.querySelector(".handling-status");
+      if (status) status.textContent = saving ? "Saving…" : "";
     }
   }
   function messageFlags(m, setHandled, jobs) {
@@ -732,8 +734,8 @@ window.gentInbox = (() => {
       node.dataset.message = m.id;
       node.dataset.flag = flag;
       const job = jobs?.get(flag + m.id);
-      paintFlag(node, job?.desired ?? !!m[flag], !!job);
       controls.append(node);
+      paintFlag(node, job?.desired ?? !!m[flag], !!job);
     }
     const dot = el("i", null, "unread-dot");
     dot.setAttribute("role", "img");
@@ -741,6 +743,9 @@ window.gentInbox = (() => {
     dot.title = "Unread";
     add(dot, "read");
     if (m.handled != null) {
+      const status = el("small", "", "handling-status");
+      status.setAttribute("role", "status");
+      controls.append(status);
       const control = el("button", null, "completion");
       control.type = "button";
       control.setAttribute("role", "checkbox");
@@ -998,12 +1003,12 @@ window.gentInbox = (() => {
   }
   // Anchor to a visible message, not to total height. Earlier pages, a new
   // arrival and a removal can all land in the same refresh.
-  function readingPosition(box) {
+  function readingPosition(box, moving) {
     if (!box?.clientHeight || box.scrollHeight - box.scrollTop - box.clientHeight <= 2) return null;
     const top = box.getBoundingClientRect().top;
     const marks = [];
     for (const row of box.children) {
-      if (!row.dataset.id) continue;
+      if (!row.dataset.id || row.dataset.id === moving) continue;
       const rect = row.getBoundingClientRect();
       if (rect.bottom > top) marks.push([row.dataset.id, rect.top - top]);
       if (marks.length === 2) break;
@@ -1613,7 +1618,7 @@ window.gentInbox = (() => {
       if (desktop && desktopVisible) void desktop.sync(info);
       const needsPage = () => view === "list" && !root.hidden &&
         (expired || outbox.needsRefresh() || error.dataset.refresh || config?.revision !== info.revision ||
-         config?.handling_revision !== info.handling_revision ||
+         (config?.handling_revision !== info.handling_revision && !desktop?.savingHandling()) ||
          config?.reaction_revision !== info.reaction_revision) && !refreshing;
       // Render incoming room posts before deciding whether an alert is
       // redundant. Background alerts never wait for the activity feed.
@@ -1705,6 +1710,7 @@ window.gentInbox = (() => {
         configure,
         editor: () => (view === "settings" ? (manageTags ? "Tags" : "Inbox settings") : null),
         scope: () => scope,
+        config: () => config,
         refresh: refreshActivity,
         restoreDraft,
       });

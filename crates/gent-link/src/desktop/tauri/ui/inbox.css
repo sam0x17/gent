@@ -376,6 +376,8 @@ body[data-mobile] #inbox:has(.ib-conversations),
 .message-flags {display:inline-flex;align-items:center;gap:10px;margin-left:auto}
 .message-flags .unread-dot {flex:none;width:7px;height:7px;border-radius:50%;background:var(--blue,#368de3)}
 .message-flags [hidden] {display:none}
+.message-flags .handling-status:empty {display:none}
+.message-flags .handling-status {font-size:11px;color:var(--muted);white-space:nowrap}
 #inbox .reactions button {
   font-family:"Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
 }

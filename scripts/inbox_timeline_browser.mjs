@@ -1,5 +1,93 @@
 import assert from "node:assert/strict";
 
+// Keep the write outstanding while navigating and refreshing. Don't use a
+// timing threshold: every visible change must precede the save receipt.
+async function checkTriage(page, question, open, count, channel) {
+  const flag = question.locator(".completion");
+  const pending = page.locator("#side-list [data-pending] .badge");
+  const toggle = () => flag.evaluate(node => node.click());
+  await page.evaluate(async () => {
+    window.pauseInboxTimer = true;
+    window.gentInbox.desktop.idle();
+    await window.gentInbox.desktop.sync(await window.mock({action:{kind:"revision"}}));
+    const send = window.gent.send;
+    window.triageCalls = [];
+    window.gent.send = async packet => {
+      const a = packet.request?.action;
+      if (!a) return send(packet);
+      window.triageCalls.push(a.kind);
+      if (a.kind === "handle") {
+        const result = await new Promise(resolve => { window.finishTriage = resolve; });
+        delete window.finishTriage;
+        if (result === "peer") {
+          const receipt = await window.mock(packet.request);
+          await window.mock({action:{...a, handled:!a.handled}});
+          await window.gentInbox.load();
+          dispatchEvent(new CustomEvent("gent-message", {
+            detail:{page:"inbox", ticket:packet.ticket, result:receipt},
+          }));
+          return;
+        }
+        if (result !== true) {
+          dispatchEvent(new CustomEvent("gent-message", {
+            detail:{page:"inbox", ticket:packet.ticket, error:result},
+          }));
+          return;
+        }
+      }
+      return send(packet);
+    };
+    window.endTriage = () => {
+      window.gent.send = send;
+      window.pauseInboxTimer = false;
+    };
+  });
+  const finish = async result => {
+    await page.waitForFunction(() => !!window.finishTriage);
+    await page.evaluate(value => window.finishTriage(value), result);
+  };
+  const displayed = async (handled, saving) => {
+    assert.equal(await flag.isChecked(), handled);
+    assert.equal(await flag.getAttribute("aria-busy"), String(saving));
+    assert.equal(await question.locator(".handling-status").textContent(), saving ? "Saving…" : "");
+    assert.equal(await question.locator(".attention").count(), Number(!handled));
+    assert.equal(await question.evaluate(row => !!row.parentElement.querySelector(
+      '[data-id="' + row.dataset.id + '"] ~ .ib-section')), handled);
+    assert.equal(await pending.textContent(), String(count - Number(handled)));
+    assert.equal(await page.locator("#tab-inbox .badge").textContent(), String(count - Number(handled)));
+  };
+  await displayed(false, false);
+  await toggle();
+  await displayed(true, true);
+  assert.equal(open.needs_input, true);
+  await finish("Inbox busy. Try again.");
+  await page.waitForFunction(() => !!window.finishTriage);
+  await displayed(true, true);
+  await finish(true);
+  await question.locator('.completion[aria-busy="false"]').waitFor();
+  await page.evaluate(() => window.changed());
+  await page.waitForFunction(() => window.triageCalls.includes("revision"));
+  await displayed(true, false);
+  const calls = await page.evaluate(() => window.triageCalls);
+  assert.equal(calls.filter(k => k === "handle").length, 2);
+  assert(!calls.some(k => ["settings","activity","overview"].includes(k)), calls.join(","));
+  await toggle();
+  await displayed(false, true);
+  await channel(false);
+  await channel(true);
+  await question.waitFor();
+  await displayed(false, true);
+  await finish("Fixture refused handling");
+  await page.locator("#inbox .error").filter({hasText:"Fixture refused handling"}).waitFor();
+  await displayed(true, false);
+  await toggle();
+  await finish("peer");
+  await question.locator('.completion[aria-busy="false"]').waitFor();
+  await displayed(true, false);
+  await page.evaluate(() => window.endTriage());
+  console.log("Desktop optimistic handling, counts, busy retry, stale navigation, rollback and peer edits passed");
+}
+
 // The fixture returns pages newest first, with open questions and completed
 // ones fetched independently. All messages use the same timestamp.
 export async function checkTimeline(page, mobile, post) {
@@ -43,12 +131,12 @@ export async function checkTimeline(page, mobile, post) {
   if (!mobile) {
     const open = roots.find(m => m.needs_input);
     const control = item(box,open).getByRole("checkbox", {name:"Handled",exact:true});
-    await control.check();
-    await item(box,open).locator('.completion[aria-busy="false"][aria-checked="true"]').waitFor();
+    await checkTriage(page, item(box,open), open, roots.filter(m => m.needs_input).length, channel);
     await box.locator('[data-id="' + open.id + '"] ~ .ib-section').waitFor();
     assert.equal(open.needs_input, false);
     assert.deepEqual(await ids(box), grouped());
     await control.uncheck();
+    await item(box,open).locator('.completion[aria-busy="false"][aria-checked="false"]').waitFor();
     await box.locator('.ib-section ~ .ib-section + .post[data-id="' + open.id + '"]').waitFor();
     assert.equal(open.needs_input, true);
     assert.deepEqual(await ids(box), grouped());

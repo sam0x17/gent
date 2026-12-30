@@ -186,9 +186,19 @@ window.gentActivity = (api) => {
   removal.setAttribute("role", "status");
   let sourcePage, mutationVersion = 0;
   const reading = new Map();
+  // Keep the persisted copies intact until the daemon commits. Every view,
+  // including stale reads and cached navigation, sees the latest click.
+  function projected(m) {
+    const job = reading.get("handled" + m.id);
+    if (!job) return m;
+    return {...m, handled:job.desired, needs_input:!job.desired};
+  }
+  function handling() {
+    return [...reading.values()].filter(job => job.flag === "handled");
+  }
   function filtered(source) {
-    if (!source || !removing.size) return source;
-    return { ...source, messages: source.messages.filter(m => !removing.has(m.id)) };
+    if (!source || (!removing.size && !handling().length)) return source;
+    return { ...source, messages: source.messages.filter(m => !removing.has(m.id)).map(projected) };
   }
   function repaintMessages() {
     removal.textContent = removing.size ? "Deleting…" : "";
@@ -226,7 +236,10 @@ window.gentActivity = (api) => {
     mutationVersion++;
     generation++;
     lastRevision = undefined;
-    for (const id of ids) removing.delete(id);
+    for (const id of ids) {
+      removing.delete(id);
+      reading.delete("handled" + id);
+    }
     removal.textContent = removing.size ? "Deleting…" : "";
     outbox.forget(ids);
     for (const id of ids) sentHere.delete(id);
@@ -256,6 +269,7 @@ window.gentActivity = (api) => {
     agents = [];
     quickRows = [];
     overview = null;
+    lastRevision = undefined;
     generation++;
     reset();
   }
@@ -334,6 +348,7 @@ window.gentActivity = (api) => {
         ),
       );
       if (!key) b.setAttribute("aria-label", "#all-messages");
+      if (key === "pending") b.dataset.pending = "";
       b.title = who ? [name, who.node, who.id].join(" · ") : name;
       if (tag) b.dataset.color = tone || "blue";
       if (tag) bindTag(b, name, who?.id);
@@ -372,11 +387,82 @@ window.gentActivity = (api) => {
   // Each click changes the control immediately. Serialize writes for one
   // message while allowing navigation and other messages to proceed.
   function readControl(m) {
-    return api.messageFlags(m, value => mark(m, value, "handled").catch(fail), reading);
+    return api.messageFlags(m, value => {
+      api.error.textContent = "";
+      return mark(m, value, "handled").catch(fail);
+    }, reading);
   }
   function paintFlags(id, flag, value, saving) {
-    for (const node of document.querySelectorAll(".message-flags [data-flag], .reactions[data-flag]"))
-      if (node.dataset.message === id && node.dataset.flag === flag) api.paintFlag(node, value, saving);
+    for (const container of [rooms.rowFor(id), byId("dock")]) {
+      if (!container) continue;
+      for (const node of container.querySelectorAll("[data-flag]"))
+        if (node.dataset.message === id && node.dataset.flag === flag) api.paintFlag(node, value, saving);
+    }
+  }
+  function triage(id) {
+    if (overview) {
+      let pending = overview.pending;
+      for (const job of handling()) pending += Number(job.saved) - Number(job.desired);
+      center().pending(Math.max(0, pending));
+    } else center().paintDock();
+    if (root.hidden || api.editor() || !page || !rooms.rowFor(id)?.isConnected) return;
+    const focused = document.activeElement === rooms.rowFor(id).querySelector(".completion");
+    render(settings, sourcePage, page !== livePage, id);
+    if (focused) rooms.rowFor(id)?.querySelector(".completion")?.focus({preventScroll:true});
+  }
+  // The streams are independent. Advance only across this exact write.
+  // A gap means another change needs to be fetched by the normal poll.
+  const markerCursor = {handled:"handling_revision", reaction:"reaction_revision", read:"revision"};
+  function advance(change, flag, live) {
+    if (!change || change.inbox !== api.scope()) return false;
+    const cursor = markerCursor[flag];
+    for (const state of new Set([settings, api.config()])) {
+      if (state?.inbox === change.inbox && state[cursor] === change.before) state[cursor] = change.after;
+    }
+    // Read receipts affect per-tag totals. Let the next change hint fetch
+    // those totals without reloading the history underneath the reader.
+    if (flag !== "read" && lastRevision?.[cursor] === change.before &&
+        (flag !== "handled" || (live && !quickFilter && overview?.handling_revision === change.before))) {
+      lastRevision[cursor] = change.after;
+    }
+    return api.config()?.[cursor] === change.after;
+  }
+  function rememberFlag(m, flag, value) {
+    // Keep the projected row intact when an earlier save finishes during
+    // an undo. Other controls can update in place without a new render.
+    if (flag !== "handled") {
+      m[flag] = value;
+      rooms.savedFlag(m.id, flag, value);
+      const visible = page?.messages.find(row => row.id === m.id);
+      if (visible) visible[flag] = value;
+    }
+    const copies = new Set([quickRows, sourcePage?.messages]);
+    for (const cached of pages.values()) copies.add(cached.messages);
+    for (const rows of copies) {
+      const copy = rows?.find(row => row.id === m.id);
+      if (!copy) continue;
+      copy[flag] = value;
+      if (flag === "handled") copy.needs_input = !value;
+    }
+    if (value && flag !== "reaction") api.clearAlerts(new Set([m.id]));
+    mutationVersion++;
+    generation++;
+  }
+  async function saveHandling(id, job) {
+    const delays = [120, 360, 900, 1800];
+    while (reading.get("handled" + id) === job && job.desired !== job.saved) {
+      const value = job.desired;
+      try {
+        const result = await call("handle", {message_id:id, handled:value});
+        return {value, result};
+      } catch (error) {
+        // Only a definite refusal before dispatch is safe to retry. A
+        // timeout could have committed and a peer may have since edited it.
+        if (!delays.length || !["Inbox busy. Try again.", "daemon is busy; retry the same request"].includes(error.message))
+          throw error;
+        await new Promise(resolve => setTimeout(resolve, delays.shift()));
+      }
+    }
   }
   async function mark(m, desired = !m.read, flag = "read", receipt) {
     if (m.user) return;
@@ -387,45 +473,66 @@ window.gentActivity = (api) => {
     const inbox = api.scope();
     const key = flag + m.id;
     const active = reading.get(key);
-    paintFlags(m.id, flag, desired, true);
     if (active) {
       active.desired = desired;
+      if (flag === "handled") triage(m.id);
+      else paintFlags(m.id, flag, desired, true);
       return;
     }
-    const job = { desired };
+    const live = page === livePage && settings?.handling_revision === overview?.handling_revision;
+    const job = { flag, desired, saved:flag === "reaction" ? m.reaction ?? null : !!m[flag] };
     reading.set(key, job);
-    let saved = flag === "reaction" ? m.reaction ?? null : !!m[flag];
+    let refresh = false;
     try {
-      while (saved !== job.desired) {
-        const value = job.desired;
+      if (flag !== "handled") paintFlags(m.id, flag, desired, true);
+      while (job.saved !== job.desired) {
+        let value = job.desired, result;
         if (receipt) {
-          await receipt;
+          result = await receipt;
           receipt = null;
-        } else if (flag === "handled") await call("handle", {message_id:m.id, handled:value});
-        else if (flag === "reaction") await call("react", {inbox, message_id:m.id, reaction:value});
-        else await call(value ? "read" : "unread", {message_id:m.id});
+        } else if (flag === "handled") {
+          // Dispatch before laying out even a very long question history.
+          const request = saveHandling(m.id, job);
+          generation++;
+          triage(m.id);
+          const response = await request;
+          if (!response) break;
+          ({value, result} = response);
+        } else if (flag === "reaction") result = await call("react", {inbox, message_id:m.id, reaction:value});
+        else result = await call(value ? "read" : "unread", {message_id:m.id});
         if (reading.get(key) !== job || api.scope() !== inbox) return;
-        saved = value;
-        m[flag] = value;
-        for (const rows of new Set([quickRows, ...[page, sourcePage, ...pages.values()]
-          .map(p => p?.messages)])) {
-          const copy = rows?.find(row => row.id === m.id);
-          if (copy) {
-            copy[flag] = value;
-            if (flag === "handled") copy.needs_input = !value;
-          }
+        const change = result?.change;
+        if (change && change.inbox === inbox && api.config()?.[markerCursor[flag]] > change.after) {
+          // A newer peer edit was already loaded while the receipt was in
+          // flight. Never copy this older value over that page.
+          refresh = true;
+          const current = sourcePage?.messages.find(row => row.id === m.id);
+          if (current) job.saved = current[flag];
+          if (job.desired !== value) continue;
+          break;
         }
-        if (saved && flag !== "reaction") api.clearAlerts(new Set([m.id]));
-        // Reject any page or dock read begun before this write.
-        mutationVersion++;
-        generation++;
-        lastRevision = undefined;
+        if (!advance(change, flag, live)) refresh = true;
+        if (flag === "handled" && overview) {
+          overview.pending = Math.max(0, overview.pending + Number(job.saved) - Number(value));
+          if (change && overview.handling_revision === change.before)
+            overview.handling_revision = change.after;
+        }
+        job.saved = value;
+        rememberFlag(m, flag, value);
       }
+    } catch (error) {
+      if (reading.get(key) !== job) return;
+      refresh = true;
+      throw error;
     } finally {
       if (reading.get(key) === job) {
         reading.delete(key);
-        paintFlags(m.id, flag, saved, false);
-        void api.refresh();
+        if (flag === "handled" && job.desired !== job.saved) triage(m.id);
+        paintFlags(m.id, flag, job.saved, false);
+        if (refresh) {
+          lastRevision = undefined;
+          void api.refresh();
+        }
       }
     }
   }
@@ -565,7 +672,8 @@ window.gentActivity = (api) => {
     heading.append(m.user ? window.gentOwner.label() : el("strong", m.name), api.when(m));
     if (m.user && !m.reply_to) heading.append(el("small", m.chat_tag ? "to" : "to " + m.name));
     heading.append(...api.tags.badges(m, byTag));
-    if (!m.secret_entry && api.status(m)) heading.append(el("small", api.status(m), m.needs_input ? "attention" : ""));
+    const status = api.status(m) || (m.handled ? "Handled" : "");
+    if (!m.secret_entry && status) heading.append(el("small", status, m.needs_input ? "attention" : ""));
     if (!m.user) heading.append(readControl(m));
     if (m.reply_to) content.append(reference(parent, m.chat));
     const text = el("div", null, "post-text rich-text");
@@ -792,7 +900,7 @@ window.gentActivity = (api) => {
     agents = directory.filter((c) => config.chats[c.id]?.chat_tag);
     return render(config, next, false);
   }
-  function render(config, next, cached) {
+  function render(config, next, cached, changed) {
     settings = config;
     sourcePage = next;
     next = filtered(next);
@@ -804,7 +912,7 @@ window.gentActivity = (api) => {
       ? [...sentHere.values()].filter(m => !removing.has(m.id) && !next.messages.some(p => p.id === m.id))
       : [];
     if (extra.length) next = {...next, messages:next.messages.concat(extra)};
-    const reading = jump ? null : api.readingPosition(feed);
+    const reading = jump ? null : api.readingPosition(feed, changed);
     const fields = () => [
       ...compose.querySelectorAll(".reply-form input,.reply-form select,.reply-form textarea"),
     ];
@@ -829,14 +937,14 @@ window.gentActivity = (api) => {
     }, "earlier"));
     const ids = new Map(page.messages.map(m => [m.id, m]));
     rooms.append(rows, messages, {
-      feed, selected, grouped, config:settings, article, filtered:!!(query.search || query.pending),
+      feed, selected, grouped, config:settings, article, changed, filtered:!!(query.search || query.pending),
       parent(m) {
         if (removing.has(m.reply_to)) return;
         const p = ids.get(m.reply_to);
         return p && p.chat === m.chat && p.thread === m.thread ? p : m.parent;
       },
     });
-    if (!cached) outbox.reconcile(page.messages);
+    if (!cached && !changed) outbox.reconcile(page.messages);
     rows.push(...outbox.rows());
     if (secrets.receipt()) rows.push(secrets.receipt());
     if (!rows.length) rows.push(emptyFeed());
@@ -856,8 +964,10 @@ window.gentActivity = (api) => {
     composeReply(true);
     outbox.controls();
     // Restore the previous width before measuring wrapped messages.
-    center().drawSide();
-    center().layout();
+    if (!changed) {
+      center().drawSide();
+      center().layout();
+    }
     api.placeReader(feed, reading);
     anchored = !reading;
     jump = false;
@@ -954,14 +1064,31 @@ window.gentActivity = (api) => {
     if (quickRows.some(due)) lastRevision = null;
     return page?.messages.some(due);
   }
+  let syncing;
   async function sync(info) {
-    const revision = JSON.stringify([info.revision, info.handling_revision, info.reaction_revision]);
-    if (overview && overview.inbox === info.inbox && lastRevision === revision) return;
+    const same = state => state && ["inbox","revision","handling_revision","reaction_revision"]
+      .every(k => state[k] === info[k]);
+    if (same(lastRevision)) return;
     if (overview && overview.inbox !== info.inbox) {
       clearCache();
       center().overview({ inbox: info.inbox });
     }
+    // Don't double-count a local change observed before its RPC returns.
+    if (handling().length) return;
+    // A poll can arrive before its predecessor's reads finish. Repeatedly
+    // superseding those reads can starve the sidebar on slow connections.
+    if (syncing?.version === generation && syncing.filter === quickFilter && same(syncing.info))
+      return syncing.result;
     const version = ++generation;
+    const result = loadOverview(info, version);
+    syncing = {version, info, filter:quickFilter, result};
+    try {
+      await result;
+    } finally {
+      if (syncing?.version === version) syncing = null;
+    }
+  }
+  async function loadOverview(info, version) {
     try {
       const [totals, recent] = await Promise.all([
         call("overview"),
@@ -973,10 +1100,11 @@ window.gentActivity = (api) => {
       if (!quickFilter) remember("recent", recent);
       quickError = null;
       overview = totals;
-      lastRevision = revision;
+      lastRevision = {...info};
       center().overview(totals);
     } catch (e) {
       if (version !== generation) return;
+      lastRevision = undefined;
       quickRows = [];
       quickError = e.message;
       center().overview({ inbox: info.inbox });
@@ -1028,7 +1156,7 @@ window.gentActivity = (api) => {
     }
     dock.append(filters);
     if (quickError) dock.append(el("p", quickError, "muted"));
-    const visibleRows = quickRows.filter(m => !removing.has(m.id));
+    const visibleRows = quickRows.filter(m => !removing.has(m.id)).map(projected);
     if (!visibleRows.length && !quickError)
       dock.append(el("p", overview ? "No messages here." : "Checking Inbox…", "muted"));
     const recent = api.timeline(visibleRows, quickFilter === "pending").slice(-4);
@@ -1136,6 +1264,7 @@ window.gentActivity = (api) => {
       composeReply();
     },
     navigation,
+    savingHandling: () => handling().length > 0,
     inspector,
     sync,
     quickPanel,
