@@ -20,9 +20,9 @@ The circle next to a chat’s messages uses its [Gent icon and color](providers.
 **Needs input** opens at the newest open question. Gent loads older
 questions automatically, including ones you’ve already answered. Scroll up
 past the open questions to see **Handled**. Each group runs from oldest to
-newest. Reading a question never answers it. Each new subject starts a thread.
-Open any message and choose **Reply** to keep
-the conversation going, even after disconnecting the chat.
+newest. Reading a question never answers it. Replies appear alongside
+new messages in Desktop. Choose **Reply** on a message to keep the
+conversation going, even after disconnecting the chat.
 
 ## Your profile
 
@@ -52,7 +52,7 @@ offline converge to one complete profile after reconnection.
 
 ## Format a Desktop message
 
-Use Markdown in rooms, replies and threads. Desktop shows headings, lists,
+Use Markdown in messages and replies. Desktop shows headings, lists,
 quotes, tables, **bold**, *italics*, `__underline__`, `~~strikethrough~~`
 and inline code. Click `||spoiler text||` to reveal it. Spoilers only hide
 text on screen. The original text can appear in copies and notifications.
@@ -88,8 +88,8 @@ macOS or **Ctrl+C** on Linux. A selection can include an inline hashtag.
 For whole-message actions, right-click outside the selection in Desktop
 or focus the message and press **Shift+F10**.
 Choose **Copy as Markdown** to copy the original text without the sender,
-timestamp or delivery controls. You can also copy the message ID, open its
-thread, change tags, mark it read or reply.
+timestamp or delivery controls. You can also copy the message ID,
+change tags, mark it read or reply.
 
 **Delete message…** asks for confirmation and removes that message from
 your account Inbox as devices sync. Replies stay in place. Deleting a
@@ -109,7 +109,7 @@ press **Shift+F10**. Choose a delete action and confirm the name. On a
 paired phone, open the tag in **Inbox settings** to find the same action.
 
 - **Delete chat tag…** under **Chat tags** disconnects that chat, clears
-  its Inbox settings and frees the name. Its Gent registration, threads
+  its Inbox settings and frees the name. Its Gent registration, messages
   and outstanding questions stay intact. **Catch all questions** still
   applies when enabled. Reconnecting the chat or sending a new direct message from **Chats**
   gives its history a tag again.
@@ -125,36 +125,43 @@ Save the edit to apply it. None of these actions deletes messages.
 Select **#all-messages**, **Needs input**, a shared tag or a chat tag. Click a
 hashtag on a message or a recognized hashtag in the text to open that
 filter. Use **Back** and **Forward** in the toolbar to return to a view. Search matches
-message text and sender names within the selected view. In rooms and
-threads, **Earlier messages** loads the next page.
+message text and sender names within the selected view. **Earlier messages**
+loads the next page.
 
-Chats, Inbox filters, tag rooms and threads open at the bottom. Scroll up
+Chats, Inbox filters and tag rooms open at the bottom. Scroll up
 to read history. Loading earlier messages keeps your place.
 
 Open `#all-messages` for the full Inbox, including messages with no shared
 tags. Older `#general` links in the app open this view. Legacy General
 assignments and alert rules remain compatible with the CLI.
 
-`#all-messages` and tag rooms show each conversation once. Replies update
-the count without moving the original post. Click a message or its reply count to open the thread
-in the main pane. **Back** returns to the filter, scroll position and draft
-you left. **Reply** targets the exact message you selected and keeps the
-reply in the same thread. In a shared room it goes only to that chat.
-Search and **Needs input** can take you directly to a reply.
-If the original post was deleted, a surviving reply opens the thread.
+Messages and replies appear together in chronological order. A short
+line connects each reply to a preview of the message it answers. Click
+the preview to jump to that message, even if it’s on an earlier page.
+Gent highlights the original briefly. **Back** returns to your previous
+position. If a search or **Needs input** excludes the original, the jump
+opens the surrounding timeline. You can also choose **Show in timeline**
+on a search result or question. Deleting a message keeps its replies and
+removes the preview.
+
+Hover over a message and choose **Reply**, or right-click and choose
+**Reply**. You can reply to a reply. The composer shows the destination
+chat and the exact message you picked. Press **Escape** or click **Cancel
+reply** to return to your room draft. Selecting text leaves the composer
+alone.
 
 A blue dot marks an unread message. The count beside **#all-messages**
 shows how many are unread. Reading a message clears its dot and updates
 the count without removing the message. After mouse, keyboard or touch
 activity in the focused app, Gent waits briefly to see where you stop.
 
-- At the bottom of a chat, tag room or thread, seeing the last message
-  marks the loaded conversation read through that message. Collapsed
-  replies keep their own unread counts.
+- At the bottom of a chat or tag room, seeing the last message
+  marks the loaded conversation read through that message.
 - While you’re scrolled up, only visible messages become read. New messages
   below you wait until you scroll down. **#all-messages** and **Needs input**
   always use this visible-message rule.
-- In search results and on paired devices, open a thread to read it.
+- Search results do not mark messages read. On paired devices, open
+  a thread to read it.
   Returning focus to the app alone leaves messages unread.
 
 Right-click a message and choose **Mark as unread** to keep it unread
@@ -167,7 +174,7 @@ see 👀 in its context. Marking the message unread restores the dot and
 removes that receipt while keeping any reaction. Hover over a message or
 tab to its reactions to choose 👍, 💯 or ✅. Only the selected reaction
 stays visible when you move away. Right-click and choose **Acknowledge 👍**
-for the quick action. On a touch screen, tap **React** in the thread.
+for the quick action. On a touch screen, tap **React** on the message.
 Choose another emoji to switch or select the active one again to remove it.
 Each message has one optional reaction shared across your devices.
 
@@ -218,11 +225,11 @@ with their target message while switching views in this window. Quitting
 Desktop discards unsent drafts and work still waiting in the window.
 
 Your message appears above the composer immediately. Sending keeps
-the current room, thread, search or **Needs input** view open. Desktop
+the current room, search or **Needs input** view open. Desktop
 shows your reply for this visit even if the filter normally hides it.
-When you return later, open the original thread for the full conversation.
-After replying to a specific chat in a shared room, use **Cancel reply**
-to address the whole room again.
+After sending a reply, the composer returns to its usual destination.
+In a shared room, the next new message goes to everyone assigned to
+the tag. Select **Reply** again to follow up with just one chat.
 
 You can keep typing or switch conversations during a send. The outgoing
 row shows the destination and upload progress. Sends to the same chat
@@ -270,9 +277,10 @@ Names use lowercase letters and digits separated by single dashes, up to
 64 characters.
 
 Add shared tags under **Automatic tags** to apply them to future posts.
-A chat can also choose any shared tag for just one message. Desktop shows
-the messages carrying the selected tag. The paired client and CLI show
-whole threads. Changing one message's tags leaves chat settings alone.
+A chat can also choose any shared tag for just one message. A shared room
+includes the whole exchange so replies stay visible even when the chat
+leaves the tag off a follow-up. Search matches individually tagged posts.
+Changing one message's tags leaves chat settings alone.
 
 An enrolled chat can create a shared tag for the account. For example, tell
 it “Create #build-alerts for failed builds and tag your next update with it.”

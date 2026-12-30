@@ -141,12 +141,12 @@ impl StoreSession<'_> {
         &self,
         query: Activity,
         thread: Option<String>,
-        tag: Option<String>,
+        activity: bool,
     ) -> Result<Value> {
         let Activity {
             after,
             chat,
-            tag: channel,
+            tag,
             pending,
             handled,
             roots,
@@ -163,15 +163,14 @@ impl StoreSession<'_> {
             handled.map(|v| !v)
         };
         let catalog = self.tag_catalog()?;
-        let (thread_chat, tag) = tag
+        let (tag_chat, tag) = tag
             .map(|t| catalog.filter(&t))
             .transpose()?
             .unwrap_or_default();
-        let (channel_chat, channel) = channel
-            .map(|t| catalog.filter(&t))
-            .transpose()?
-            .unwrap_or_default();
-        let tag_chat = channel_chat.or(thread_chat);
+        // The same conversations belong in a shared room whether collapsed
+        // or inline. An agent replying to a one-off tag need not repeat it.
+        // Search, unread and question filters still match individual posts.
+        let room = !activity || (open.is_none() && !unread && search.is_empty());
         if let (Some(filter), Some(explicit)) = (&tag_chat, &chat) {
             ensure!(filter == explicit, "chat and tag filters disagree");
         }
@@ -202,9 +201,10 @@ impl StoreSession<'_> {
             ("", "1", "0")
         };
         let mut q=self.db.prepare(&format!("SELECT m.seq,m.doc,q.closed,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card,
-             q.manual,{count},{extra},a.reaction
+             q.manual,{count},{extra},a.reaction,p.seq,p.doc,p.deleted
          FROM human_items m {group}
          JOIN human_questions q ON q.seq=m.seq
+         LEFT JOIN human_items p ON p.k='m/'||json_extract(m.doc,'$.reply_to')
          LEFT JOIN human_items r ON r.k='read/'||substr(m.k,3) AND r.unread=0
          LEFT JOIN human_items d ON d.k='received/'||substr(m.k,3)
          LEFT JOIN human_reactions a ON a.id=substr(m.k,3)
@@ -228,12 +228,12 @@ impl StoreSession<'_> {
         let mut rows = q.query(params![
             after.unwrap_or(i64::MAX),
             thread,
-            if roots { channel.clone() } else { tag },
+            if room { tag.as_ref() } else { None },
             open,
             chat,
             unread,
             search,
-            if roots { None } else { channel },
+            if room { None } else { tag.as_ref() },
             self.timestamp - gent_protocol::secret_handoff::ENTRY_LIFETIME_SECONDS as i64
         ])?;
         let mut messages = vec![];
@@ -264,11 +264,14 @@ impl StoreSession<'_> {
                 Some(Doc::Closed { reason, .. }) => Some(reason),
                 _ => None,
             };
-            let is_reply = if let Some(parent) = &e.reply_to {
-                self.human_entry(parent)?.is_some_and(|p| p.user)
-            } else {
-                false
-            };
+            // Use the immediate parent even for nested replies. The local
+            // sequence lets Desktop page to the original on demand without
+            // issuing a second history query for each visible reference.
+            let parent = row
+                .get::<_, Option<String>>(11)?
+                .map(|s| serde_json::from_str::<Doc>(&s))
+                .transpose()?;
+            let is_reply = matches!(&parent, Some(Doc::Entry(p)) if p.user);
             e.card = card;
             let secret = if e.private_entry() {
                 let displayed = self.card_view(&mut e)?;
@@ -307,6 +310,30 @@ impl StoreSession<'_> {
                 view["chat_tag"] = json!(tag.name);
             }
             let obj = view.as_object_mut().context("invalid message")?;
+            if activity && !roots && e.reply_to.is_some() {
+                let preview = match parent {
+                    Some(Doc::Entry(p))
+                        if !row.get::<_, bool>(12)? && p.chat == e.chat && p.thread == e.thread =>
+                    {
+                        let text = if p.private_entry() {
+                            "Gent Secrets"
+                        } else {
+                            // Do not cut a spoiler in half and expose its contents.
+                            let end = p.text.floor_char_boundary(512.min(p.text.len()));
+                            let prefix = &p.text[..end];
+                            if end < p.text.len() && prefix.contains("||") {
+                                prefix.split("||").next().unwrap_or_default()
+                            } else {
+                                prefix
+                            }
+                        };
+                        json!({"id":p.id, "seq":row.get::<_, i64>(10)?,
+                            "user":p.user, "name":p.name, "text":text})
+                    }
+                    _ => Value::Null,
+                };
+                obj.insert("parent".into(), preview);
+            }
             if !e.user
                 && let Some(reaction) = row.get::<_, Option<String>>(9)?
             {

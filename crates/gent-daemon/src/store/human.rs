@@ -922,13 +922,14 @@ impl StoreSession<'_> {
                     Activity {
                         after,
                         pending,
+                        tag,
                         ..Default::default()
                     },
                     thread,
-                    tag,
+                    false,
                 );
             }
-            Action::Activity(query) => return self.human_list(query, None, None),
+            Action::Activity(query) => return self.human_list(query, None, true),
             Action::Overview => return self.human_overview(),
             Action::Paths => {
                 let a = self.inbox_sender()?;

@@ -116,7 +116,6 @@ window.gentOutbox = (api, { container, visible, rowFor, edit }) => {
       for (const j of due) j.nextRead = now + (now - j.accepted < 30000 ? 2000 : 30000);
       return due.length > 0;
     },
-    hasThread: thread => [...jobs].some(j => j.m.thread === thread),
     async checkQuestion(m, verify) {
       if (answering(m.id)) return false;
       checking.add(m.id);

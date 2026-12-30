@@ -242,7 +242,7 @@ async function resizePanels(page) {
   await page.setViewportSize({ width: 600, height: 800 });
   await page.keyboard.press("Control+Shift+i");
   await checkGallery();
-  // A delayed thread load or an Inbox refresh must not reopen the panel.
+  // A delayed message load or an Inbox refresh must not reopen the panel.
   await page.evaluate(() => {
     window.gentCenter.layout();
     window.gentCenter.paintDock();
@@ -609,7 +609,8 @@ async function dragCopy(page, node, fragment, duringDrag) {
     }
     return [point(start, false), point(end - 1, true), value.slice(start, end)];
   }, fragment);
-  const before = await page.locator(".compose-bar textarea").getAttribute("placeholder");
+  const destination = () => page.evaluate(() => document.querySelector(".compose-bar textarea")?.placeholder);
+  const before = await destination();
   await page.mouse.move(...first);
   await page.mouse.down();
   if (duringDrag) await duringDrag();
@@ -618,7 +619,7 @@ async function dragCopy(page, node, fragment, duringDrag) {
   assert.equal(await page.evaluate(() => getSelection().toString()), expected);
   await page.keyboard.press("Control+c");
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), expected);
-  assert.equal(await page.locator(".compose-bar textarea").getAttribute("placeholder"), before);
+  assert.equal(await destination(), before);
   return [first[0] + 6, first[1]];
 }
 
@@ -684,7 +685,7 @@ async function desktopMenus(page) {
   const message = page.locator(".feed .post-text").filter({hasText:"First build finished."});
   await message.click({button:"right"});
   assert.deepEqual((await items.allTextContents()).filter(label => !/^Mark as (un)?read$/.test(label)),
-    ["Reply", "Open thread", "Edit message tags…", "Acknowledge 👍", "Copy as Markdown", "Copy message ID", "Delete message…"]);
+    ["Reply", "Edit message tags…", "Acknowledge 👍", "Copy as Markdown", "Copy message ID", "Delete message…"]);
   await menu.getByText("Acknowledge 👍").click();
   const post = page.locator(".feed .post").filter({has:page.getByText(/First build finished/)});
   await post.locator('.reactions[aria-busy=false] [data-emoji="👍"][aria-pressed=true]').waitFor();
@@ -737,22 +738,14 @@ async function inboxNavigation(page) {
   const back = page.locator("#go-back"), forward = page.locator("#go-forward");
   await idle();
   assert.deepEqual(await mention.allTextContents(), ["#incidents"]);
-  // Hold the thread read while the cached root's link is under the
-  // pointer. Its existing reply should arrive without replacing the link.
-  await page.evaluate(() => {
-    const send = window.gent.send;
-    window.gent.send = async m => {
-      if (m.request?.action?.kind !== "list") return send(m);
-      window.gent.send = send;
-      await new Promise(resolve => { window.releaseThread = resolve; });
-      return send(m);
-    };
-  });
-  await messages.filter({hasText:"First build finished."}).click();
-  await page.waitForFunction(() => !!window.releaseThread);
+  const first = messages.filter({hasText:"First build finished."});
+  await first.click();
+  assert.equal(await draft.count(), 0, "clicking text must not redirect the composer");
+  await first.click({button:"right"});
+  await page.getByRole("menuitem",{name:"Reply",exact:true}).click();
   await draft.fill("Unsent navigation draft");
   const link = await mention.elementHandle();
-  await page.evaluate(() => window.releaseThread());
+  await page.evaluate(() => window.gentInbox.load());
   await messages.filter({hasText:"Tell me more"}).waitFor();
   assert.equal(await link.evaluate(node => node.isConnected),true);
   await mention.scrollIntoViewIfNeeded();
@@ -1036,11 +1029,11 @@ async function roomMessages(page) {
   await builder.getByRole("button",{name:"Reply",exact:true}).click();
   assert.equal(await draft.inputValue(),"Only for Builder");
   // Fail the first send transiently and then withhold the accepted message
-  // from the thread. A successful *stale* read must not remove the local row.
+  // from the tag room. A successful *stale* read must not remove the local row.
   await page.evaluate(() => {
     const send = window.gent.send;
     window.replyAttempts = [];
-    window.threadRead = "stale";
+    window.roomRead = "stale";
     window.gent.send = async m => {
       const a = m.request?.action;
       const result = data => dispatchEvent(new CustomEvent("gent-message", {
@@ -1050,8 +1043,8 @@ async function roomMessages(page) {
         window.replyAttempts.push(JSON.stringify(a));
         if (window.replyAttempts.length === 1) return result({error:"Inbox busy. Try again."});
       }
-      if (a?.kind === "list" && a.thread && window.threadRead) {
-        if (window.threadRead === "failed") return result({error:"Fixture read interrupted"});
+      if (a?.kind === "activity" && a.tag === "builds" && window.roomRead) {
+        if (window.roomRead === "failed") return result({error:"Fixture read interrupted"});
         const value = await window.fixtureInbox(m.request);
         value.result.messages = value.result.messages.filter(row => row.text !== "Only for Builder");
         return result(value);
@@ -1060,49 +1053,45 @@ async function roomMessages(page) {
     };
   });
   await draft.press("Enter");
-  const inThread = page.locator(".feed .post-text").filter({hasText:"Only for Builder"});
+  const inRoom = page.locator(".feed .post-text").filter({hasText:"Only for Builder"});
   const staged = page.locator(".feed .outgoing-row");
   assert.equal(await page.locator(".thread-back").count(),0);
   await staged.getByText(/Retrying/).waitFor();
-  assert.equal(await inThread.count(),1);
-  await draft.fill("Next reply");
+  assert.equal(await inRoom.count(),1);
+  assert.equal(await draft.getAttribute("placeholder"),"Message #builds · 2 chats…");
+  assert.equal(await staged.locator(".quote").innerText().then(s => s.includes("Room check")),true);
+  await draft.fill("Next room draft");
   await staged.getByText(/Accepted/).waitFor();
   await page.evaluate(() => window.gentInbox.load());
-  assert.equal(await inThread.count(),1);
-  assert.equal(await draft.inputValue(),"Next reply");
-  await page.evaluate(() => {window.threadRead="failed"; return window.gentInbox.load();});
-  assert.equal(await inThread.count(),1);
+  assert.equal(await inRoom.count(),1);
+  assert.equal(await draft.inputValue(),"Next room draft");
+  await page.evaluate(() => {window.roomRead="failed"; return window.gentInbox.load();});
+  assert.equal(await inRoom.count(),1);
   assert.equal(await staged.getByText("Retry",{exact:true}).count(),0);
-  await page.evaluate(() => {window.threadRead=null;});
+  await page.evaluate(() => {window.roomRead=null;});
   await staged.waitFor({state:"detached",timeout:8000});
-  assert.equal(await inThread.count(),1);
-  assert.equal(await draft.inputValue(),"Next reply");
+  assert.equal(await inRoom.count(),1);
+  assert.equal(await draft.inputValue(),"Next room draft");
   const attempts = await page.evaluate(() => window.replyAttempts);
   assert.equal(attempts.length,2);
   assert.equal(attempts[0],attempts[1]);
   assert.equal(await page.locator(".feed > :last-child .post-text").innerText(),"Only for Builder");
   assert.equal(await side("builds").getAttribute("aria-current"), "true");
+  assert.equal(JSON.parse(attempts[0]).message_id,await builder.getAttribute("data-id"));
   await draft.fill("");
-  await page.getByRole("button",{name:"Cancel reply"}).click();
-  await sent.locator(".post-text").click();
-  const discussion = builder.locator(".thread-link").filter({hasText:"1 reply"});
-  await discussion.waitFor();
-  await idle();
+  await sent.locator("details[open] summary").click();
+  await page.locator(".feed .quote").filter({hasText:"Room check"}).click();
+  assert.equal(await sent.evaluate(row => row.classList.contains("located")), true);
+  assert.equal(await page.locator(".thread-link,.thread-back,.thread-feed").count(),0);
   assert.equal(await draft.getAttribute("placeholder"),"Message #builds · 2 chats…");
-  assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),1);
-  await discussion.click();
-  await page.locator(".thread-feed .post-text").filter({hasText:"Only for Builder"}).waitFor();
-  assert.equal(await page.locator(".thread-feed .quote").filter({hasText:"Room check"}).count(),1);
-  await page.locator(".thread-back").click();
-  await idle();
   await open("qa");
   assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),0);
   const menu = page.getByRole("menuitem"), dialog = page.getByRole("dialog");
   const direct = page.locator(".post-text").filter({hasText:"Private QA check"});
   await direct.click({button:"right"});
-  await menu.getByText("Open thread").click();
+  await menu.getByText("Reply",{exact:true}).click();
   await idle();
-  await page.locator(".feed.thread-feed").waitFor();
+  assert.equal(await draft.getAttribute("placeholder"), "Reply only to #qa…");
   await direct.click({button:"right"});
   // A dashboard refresh can rebuild the inspector between opening a menu
   // and selecting an action. Keep the original message and keyboard focus.
@@ -1114,7 +1103,6 @@ async function roomMessages(page) {
   await dialog.getByText("Delete message", {exact:true}).click();
   await direct.waitFor({state:"detached"});
   await idle();
-  await page.locator(".thread-feed").waitFor({state:"detached"});
   assert.equal(await draft.getAttribute("placeholder"), "Message #qa…");
   await open("all-messages");
   await sent.locator(".post-text").click({button:"right"});
@@ -1125,6 +1113,8 @@ async function roomMessages(page) {
   await open("builds");
   assert.equal(await sent.count(),0);
   assert.equal(await page.locator(".post-text").filter({hasText:"Only for Builder"}).count(),1);
+  await page.locator(".feed .quote.unavailable").filter({hasText:"Original message unavailable"}).waitFor();
+  assert.equal(await page.locator(".feed .quote").filter({hasText:"Room check"}).count(),0);
   console.log("Direct chat, shared tag, drafts, attachments, scoped replies and deletion passed");
 }
 
@@ -1210,21 +1200,24 @@ async function delayedActions(page) {
       return send(m);
     };
   });
-  await draft.fill("Before thread");
-  await hold("list");
-  await posts("Directory question").click();
+  await draft.fill("Room draft");
+  await hold("activity");
+  await page.evaluate(() => { void window.gentInbox.load(); });
   await page.waitForFunction(() => !!window.finishAction);
-  const back = page.locator(".thread-back");
-  assert.equal(await back.isVisible(), true);
-  assert.equal(await page.locator("#dock").isVisible(), false);
-  assert.equal(await posts("Directory question").count(), 1);
+  const direct = page.locator(".post").filter({has:page.locator(".post-text").filter({hasText:"Directory question"})});
+  const reply = direct.getByRole("button",{name:"Reply", exact:true});
+  await reply.click();
+  assert.equal(await draft.inputValue(), "");
   await draft.fill("Reply draft");
-  await back.click();
-  assert.equal(await draft.inputValue(), "Before thread");
+  await draft.press("Escape");
+  assert.equal(await draft.inputValue(), "Room draft");
+  await reply.click();
+  assert.equal(await draft.inputValue(), "Reply draft");
   await finish();
   await idle();
-  assert.equal(await back.count(),0);
-  assert.equal(await draft.inputValue(), "Before thread");
+  assert.equal(await draft.inputValue(), "Reply draft");
+  await draft.press("Escape");
+  assert.equal(await draft.inputValue(), "Room draft");
   await side("builder").click();
   await idle();
   const flag = page.locator('.feed .completion').last();
@@ -1549,11 +1542,10 @@ async function desktop() {
   await search.fill("skipping");
   await page.locator(".feed .post").last().filter({ hasText: "Skipping tests." }).waitFor();
   await page.waitForFunction(() => document.querySelectorAll(".feed .post").length === 1);
-  const text = page.locator(".post-text");
-  await text.click();
+  const follow = page.locator(".feed .post").filter({has:page.locator(".post-text").filter({hasText:"Skipping tests."})});
   const input = page.locator(".compose-bar textarea");
+  await follow.getByRole("button",{name:"Reply",exact:true}).click();
   await input.fill("Keep this draft");
-  const follow = page.locator(".thread-feed .post").filter({hasText:"Skipping tests."});
   await follow.hover();
   await follow.getByRole("button", {name:"React with thumbs up"}).click();
   await follow.locator('.reactions[aria-busy=false] [aria-pressed=true]').waitFor();
@@ -1563,25 +1555,41 @@ async function desktop() {
   await page.evaluate(() => window.gentInbox.load());
   assert.equal(await input.inputValue(), "Keep this draft");
   assert.equal(await follow.locator(".reactions [aria-pressed=true]").innerText(),"👍");
-  assert.equal(await page.locator('.thread-feed [aria-label="You"] .reactions').count(),0);
-  const back = page.getByRole("button", {name:"Back to previous view"});
-  await back.waitFor();
-  assert.equal(await page.locator("#dock").isVisible(), false);
-  await page.locator(".thread-feed .post-text").filter({hasText:"Run tests?"}).waitFor();
+  const back = page.locator("#go-back");
+  const quote = follow.locator(".quote");
+  assert.match(await quote.innerText(), /No/);
+  assert.equal(await quote.locator("strong.owner-name").count(),1);
+  await quote.click();
+  const parent = page.locator(".feed .post.located");
+  await parent.locator(".post-text").filter({hasText:"No"}).waitFor();
+  assert.equal(await parent.locator(".reactions").count(),0);
+  assert.match(await parent.locator(".quote").innerText(), /Run tests/);
+  const originalId = await page.evaluate(async id => {
+    const {result} = await window.fixtureInbox({action:{kind:"activity"}});
+    return result.messages.find(m => m.id === id).reply_to;
+  }, await parent.getAttribute("data-id"));
+  assert.equal(await search.inputValue(),"");
+  assert.equal(await page.locator(".thread-feed,.thread-heading,.thread-link").count(),0);
+  assert.ok(await page.locator(".feed .post").count() > 3);
   if (process.env.INBOX_SCREENSHOTS)
-    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"thread.png")});
+    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"timeline.png")});
   await page.setViewportSize({width:460, height:440});
-  assert.equal(await back.isVisible(),true);
-  assert.equal(await page.locator(".thread-feed").evaluate(n => n.scrollWidth <= n.clientWidth), true);
+  await follow.locator(".post-text").scrollIntoViewIfNeeded();
+  assert.equal(await page.locator(".feed").evaluate(n => n.scrollWidth <= n.clientWidth), true);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"timeline-small.png")});
   await page.setViewportSize({width:1440, height:916});
-  await dragCopy(page, page.locator(".thread-feed .post-text p").filter({hasText:"Skipping tests."}), "Skipping");
+  await dragCopy(page, page.locator(".feed .post-text p").filter({hasText:"Skipping tests."}), "Skipping");
   await back.click();
+  await page.locator(".compose-bar textarea").waitFor();
   assert.equal(await search.inputValue(), "skipping");
   assert.equal(await page.locator(".feed .post").count(), 1);
-  await page.locator("#go-forward").click();
-  await back.waitFor();
   assert.equal(await input.inputValue(), "Keep this draft");
+  await page.locator("#go-forward").click();
+  await page.locator(".feed .post-text").filter({hasText:"Tell me more"}).waitFor();
   await back.click();
+  await input.waitFor();
+  assert.equal(await input.inputValue(), "Keep this draft");
   await page.locator("#dock .compact-board").waitFor();
   assert.equal(await page.locator(".compact-board b").count(), 0);
   assert.equal(await page.locator(".compact-board svg[role=img]").count(), 1);
@@ -1600,12 +1608,13 @@ async function desktop() {
     .setInputFiles({ name: "extra.txt", mimeType: "text/plain", buffer: Buffer.from("report") });
   await page.locator(".send").click();
   await search.fill("");
-  const original = page.locator(".feed .post").filter({hasText:"Run tests?"})
-    .filter({has:page.locator(".thread-link").filter({hasText:"4 replies"})});
-  const originalId = await original.getAttribute("data-id");
-  await original.locator(".thread-link").click();
-  await page.locator(".thread-feed").getByText("Attached extra.txt", { exact: true }).first().waitFor();
-  await back.click();
+  const attached = page.locator(".feed .post:not(.outgoing-row)").filter({has:page.locator(".post-text").filter({hasText:"Attached extra.txt"})});
+  await attached.waitFor();
+  assert.equal(await attached.count(),1);
+  assert.match(await attached.locator(".quote").innerText(), /Skipping tests/);
+  await attached.locator(".quote").click();
+  await follow.locator(".post-text").waitFor();
+  assert.equal(await follow.evaluate(el => el.classList.contains("located")),true);
   await page.locator('#side-list [title="Needs input"]').click();
   // The cached root can be replaced by the full question row during
   // the initial refresh. Measure the control on the live row.
@@ -1614,6 +1623,11 @@ async function desktop() {
   const handled = answered.getByRole("checkbox", {name:"Handled",exact:true});
   assert.equal(await answered.getByRole("checkbox", {name:"Read",exact:true}).count(), 0);
   await answered.getByText("Answered", {exact:true}).waitFor();
+  await answered.getByRole("button",{name:"Show in timeline"}).click();
+  await page.locator('.post.located[data-id="' + originalId + '"]').waitFor();
+  await page.locator("#go-back").click();
+  await page.locator('#side-list [title="Needs input"][aria-current=true]').waitFor();
+  await page.locator('#refresh[aria-busy="false"]').waitFor();
   assert.equal(await handled.isChecked(),true);
   assert((await handled.boundingBox()).width >= 32);
   await handled.uncheck();
@@ -1705,7 +1719,7 @@ async function desktop() {
   await page.waitForFunction(() => !window.dragTarget.isConnected);
   await page.locator("#dock .quick-row .open-message").first().press("Shift+F10");
   await page.evaluate(() => window.gentCenter.paintDock());
-  assert.equal(await page.getByRole("menuitem", {name:"Open thread"}).isVisible(), true);
+  assert.equal(await page.getByRole("menuitem", {name:"Show in Inbox"}).isVisible(), true);
   // Hide the opener without an outside pointer event.
   await page.getByRole("button", { name:"Control Center", exact:true }).evaluate(button => button.click());
   await page.getByRole("menu").waitFor({state:"detached"});
@@ -1728,7 +1742,7 @@ async function desktop() {
   await macNotifications(page);
   assert.deepEqual(errors, []);
   await page.close();
-  console.log("Control Center filters, drafts, thread, dashboard, attachment, chat and theme passed");
+  console.log("Control Center filters, drafts, inline replies, dashboard, attachment, chat and theme passed");
 }
 
 async function alerts() {
@@ -1826,7 +1840,10 @@ async function alerts() {
         replies.push(a);
         item.needs_input = false;
         item.resolution = "answered";
-        revision++;
+        const response = post(a.answers.choice ? "Yes" : "No");
+        Object.assign(response, {thread:item.thread, reply_to:item.id, fields:[], user:true,
+          question:false, needs_input:false, read:true, notify:false, submission:a.request_id});
+        return {message_id:response.id};
       }
       return {};
     };
@@ -2069,10 +2086,10 @@ async function alerts() {
       await unreadRow(hover).locator(".unread-dot[hidden]").waitFor({state:"attached"});
       const question = feed.locator('[data-id="' + ask.id + '"]');
       await question.locator(".post-text").scrollIntoViewIfNeeded();
-      const beforeThread = await feed.evaluate(n => n.scrollTop);
+      const total = await feed.locator(".post").count();
       await question.locator(".post-text").click();
-      await page.locator(".thread-heading").waitFor();
-      assert.equal(await feed.locator(".post").count(), 1);
+      assert.equal(await page.locator(".thread-heading").count(),0);
+      assert.equal(await feed.locator(".post").count(), total);
       await page.waitForTimeout(700);
       assert.equal(ask.read, true);
       assert.equal(await question.locator(".unread-dot").isVisible(), false);
@@ -2098,9 +2115,8 @@ async function alerts() {
       await handled.uncheck();
       await question.locator('.completion[aria-busy="false"]').waitFor();
       assert.equal(ask.needs_input, true);
-      await page.locator(".thread-back").click();
       await question.locator(".attention").waitFor();
-      assert.equal(await feed.evaluate(n => n.scrollTop), beforeThread);
+      assert.equal(await feed.locator(".post").count(),total);
       const legacy = update("Older #general reference and #all-messages");
       await question.locator(".attention").waitFor();
       await page.evaluate(() => window.gentInbox.desktop.channel({chat:"builder"}));

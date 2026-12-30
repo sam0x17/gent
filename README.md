@@ -70,7 +70,7 @@ The daemon applies [signed cluster authority](docs/security.md#live-daemon-autho
 [Gent Shell](docs/shell.md) opens a native node’s login shell with `gent shell NODE`. Manage incoming access for people and chats separately in **Permissions → Gent Shell**. Both start off.
 Use trusted destinations only. People and native chats automatically forward their source SSH agent when available. Use `--no-agent` or MCP `no_agent: true` to opt out.
 
-[Gent Inbox](docs/inbox.md) collects questions and milestones from chats you choose. Open **Inbox** in Gent Desktop or run `gent inbox`. Connect chats in Inbox settings, filter by hashtag, answer a form, or return to any thread later. You can also pair a phone through a private connection.
+[Gent Inbox](docs/inbox.md) collects questions and milestones from chats you choose. Open **Inbox** in Gent Desktop or run `gent inbox`. Connect chats in Inbox settings, filter by hashtag, answer a form, or reply directly to a message in the timeline. You can also pair a phone through a private connection.
 
 `gent desktop` opens **Dashboard** on macOS and Linux. A publishing chat can use HTML, CSS and SVG to show its work. Choose **Refresh** on a dashboard to ask that chat for an update. Open **Nodes** for daemon health and cluster membership, or **Stats** for message traffic and Babysitter activity. [Desktop setup](docs/desktop.md) · [Publishing a dashboard](docs/dashboards.md)
 

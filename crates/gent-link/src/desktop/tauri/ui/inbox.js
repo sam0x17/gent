@@ -1028,8 +1028,8 @@ window.gentInbox = (() => {
   async function pageThrough(query, depth, kind = "list", anchor) {
     const messages = [];
     let next = null;
-    // A deep link can address a question older than the latest thread
-    // page. Stop at its sequence even when the selected message was deleted.
+    // A reference can point outside the latest page. Stop at its
+    // sequence even when the selected message was deleted.
     const version = generation;
     let loaded = 0;
     while (loaded < depth || (anchor?.seq && next > anchor.seq)) {
@@ -1082,20 +1082,18 @@ window.gentInbox = (() => {
     finally { for (const m of rows) delete m.savingRead; }
   });
   async function open(m, pinpoint = false) {
-    activeMessage = { seq: m.seq };
-    if (thread !== m.thread) { threadDepth = 1; if (mobile) pairedReader.reset(); }
-    thread = m.thread;
-    active = m.id;
     view = "list";
     if (desktop) {
       window.gentHistory.record();
       desktop.target(m);
+      return load();
     }
+    activeMessage = { seq: m.seq };
+    if (thread !== m.thread) { threadDepth = 1; pairedReader.reset(); }
+    thread = m.thread;
+    active = m.id;
     await load();
-    if (pinpoint) {
-      if (desktop) desktop.reveal();
-      else root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
-    }
+    if (pinpoint) root.querySelector("article[data-active=true]")?.scrollIntoView({ block: "nearest" });
   }
   function back() {
     if (mobile) { pairedReader.reset(); pairedPage = null; pairedReactions.clear(); }
@@ -1687,7 +1685,6 @@ window.gentInbox = (() => {
         pageThrough,
         questionPage,
         directory: () => directory,
-        pageThroughActivity: (query, n) => pageThrough(query, n, "activity"),
         draftFor,
         forgetMessages,
         clearAlerts,

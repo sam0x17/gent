@@ -6,7 +6,8 @@ export async function checkTimeline(page, mobile, post) {
   const add = (name, parent) => {
     const m = post(name);
     Object.assign(m, {notify:false, fields:[], needs_input:m.seq % 2 === 0});
-    if (parent) Object.assign(m, {thread:parent.id, reply_to:parent.id, question:false, needs_input:false});
+    if (parent) Object.assign(m, {thread:parent.thread, reply_to:parent.id, question:false, needs_input:false,
+      parent:{id:parent.id, name:parent.name, seq:parent.seq, text:parent.text, user:parent.user}});
     return m;
   };
   const roots = Array.from({length:47}, (_,i) => add("Question " + i));
@@ -56,15 +57,16 @@ export async function checkTimeline(page, mobile, post) {
   await box.locator(".ib-section").first().waitFor({state:"detached"});
   await earlier.waitFor();
   assert.equal(await box.locator(".ib-section").count(), 0);
-  assert.deepEqual(await ids(box), roots.slice(-20).map(m => m.id));
+  const timeline = mobile ? roots : [...roots,...replies];
+  assert.deepEqual(await ids(box), timeline.slice(-20).map(m => m.id));
   await atBottom(box);
   await earlier.scrollIntoViewIfNeeded();
   await box.evaluate(b => { b.scrollTop = 0; });
-  const anchor = item(box,roots.at(-20));
+  const anchor = item(box,timeline.at(-20));
   const y = (await anchor.boundingBox()).y;
   assert(y >= (await box.boundingBox()).y, "history anchor was offscreen before loading");
   await earlier.click();
-  await item(box,roots.at(-40)).waitFor();
+  await item(box,timeline.at(-40)).waitFor();
   assert(Math.abs((await anchor.boundingBox()).y - y) <= 2, "loading history moved the reader");
   const latest = add("New while reading");
   await item(box,latest).waitFor();
@@ -75,21 +77,42 @@ export async function checkTimeline(page, mobile, post) {
   await atBottom(box);
   await page.mouse.move(480, 440);
   await page.waitForTimeout(600);
-  assert(replies.every(m => !m.read), "a collapsed thread was marked read");
   // This item is on the loaded page, above the visible rows. The oldest
   // question may have been in view while we flipped its Handled state.
   assert.equal(roots.at(-15).read, false, "mixed feed cleared offscreen questions");
+  if (!mobile) {
+    assert.equal(replies.at(-1).read, true, "visible inline reply was not read");
+    const old = roots[0];
+    const response = add("About that first question",old);
+    const quote = item(box,response).locator(".quote");
+    await quote.waitFor();
+    assert.match(await quote.innerText(),/Question 0/);
+    assert.equal(await item(box,old).count(),0);
+    const before = await box.evaluate(b => b.scrollTop);
+    await quote.click();
+    await box.locator('.located[data-id="' + old.id + '"]').waitFor();
+    assert.ok(await item(box,old).evaluate(n => n.getBoundingClientRect().top < n.parentElement.getBoundingClientRect().bottom));
+    assert.equal(await item(box,response).count(),1);
+    assert.equal(await page.locator(".thread-feed,.thread-link,.thread-back").count(),0);
+    await page.locator("#go-back").click();
+    await item(box,response).waitFor();
+    await page.locator('#refresh[aria-busy="false"]').waitFor();
+    assert(Math.abs(await box.evaluate(b => b.scrollTop) - before) <= 2, "Back lost the reply");
+    console.log("Desktop inline replies, pagination, older references, Back and live scroll retention passed");
+    return;
+  }
+  assert(replies.every(m => !m.read), "a collapsed thread was marked read");
   await box.evaluate(b => { b.scrollTop -= 100; });
   const before = await box.evaluate(b => b.scrollTop);
-  await item(box,last).locator(mobile ? "button" : ".thread-link").first().click();
-  const thread = page.locator(mobile ? ".ib-thread" : ".thread-feed");
+  await item(box,last).locator("button").first().click();
+  const thread = page.locator(".ib-thread");
   await item(thread,replies.at(-1)).waitFor();
   assert.deepEqual(await ids(thread), [last,...replies].map(m => m.id));
   await atBottom(thread);
   await page.waitForTimeout(700);
   assert(replies.every(m => m.read), "reaching the end should read through this thread");
-  await page.locator(mobile ? ".ib-back" : ".thread-back").click();
+  await page.locator(".ib-back").click();
   await item(box,live).waitFor();
   assert(Math.abs(await box.evaluate(b => b.scrollTop) - before) <= 2, "Back lost reading position");
-  console.log(mobile ? "Paired" : "Desktop", "Inbox order, earlier pages, scroll retention, live arrivals and thread end passed");
+  console.log("Paired Inbox order, earlier pages, scroll retention, live arrivals and thread end passed");
 }

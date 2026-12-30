@@ -1,4 +1,4 @@
-/* Local Desktop messages, including chat rooms and the thread inspector. */
+/* Local Desktop messages in Inbox and chat rooms. */
 :is(#inbox,#dock) .rich-text {
   min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;
   --code-bg:#f1f4f8;--code-key:#8646a4;--code-string:#317243;

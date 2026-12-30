@@ -2319,6 +2319,49 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
     }
     let child = id(p.agent(1, nested)?);
     p.pump();
+    let timeline = || Action::Activity(Default::default());
+    let inline = owner(&mut p, 0, timeline())?;
+    let rows = inline["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["id"], child);
+    assert_eq!(rows[0]["parent"]["id"], parent);
+    assert_eq!(rows[0]["parent"]["seq"], rows[1]["seq"]);
+    assert_eq!(rows[0]["parent"]["user"], true);
+    assert_eq!(rows[0]["parent"]["text"], "Details?");
+    assert_eq!(rows[1]["parent"]["id"], root);
+    assert_eq!(rows[2]["id"], other);
+    assert!(rows[3].get("parent").is_none());
+    owner(
+        &mut p,
+        0,
+        Action::Tag {
+            name: "alerts".into(),
+            settings: Tag::default(),
+        },
+    )?;
+    owner(
+        &mut p,
+        0,
+        Action::Retag {
+            message_id: root.clone(),
+            tags: vec!["alerts".into()],
+        },
+    )?;
+    let room = owner(
+        &mut p,
+        0,
+        Action::Activity(gent_protocol::inbox::Activity {
+            tag: Some("alerts".into()),
+            ..Default::default()
+        }),
+    )?;
+    let ids: Vec<_> = room["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| &m["id"])
+        .collect();
+    assert_eq!(ids, [&child, &parent, &root]);
     let roots = || {
         Action::Activity(gent_protocol::inbox::Activity {
             roots: true,
@@ -2360,6 +2403,7 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
         assert_eq!(question["id"], child);
         assert_eq!(question["thread"], root);
         assert_eq!(question["reply_to"], parent);
+        assert_eq!(question["parent"], rows[0]["parent"]);
     }
     assert!(
         owner(
@@ -2393,6 +2437,9 @@ async fn human_thread_roots_count_replies_and_preserve_nested_questions() -> Res
     assert_eq!(page["messages"][0]["id"], parent);
     assert_eq!(page["messages"][0]["thread"], root);
     assert_eq!(page["messages"][0]["reply_count"], 1);
+    let surviving = owner(&mut p, 0, timeline())?;
+    assert_eq!(surviving["messages"][1]["id"], parent);
+    assert_eq!(surviving["messages"][1]["parent"], Value::Null);
     Ok(())
 }
 

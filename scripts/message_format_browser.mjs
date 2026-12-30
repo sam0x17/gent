@@ -105,9 +105,9 @@ export async function messageFormatting(page, dragCopy) {
     if (process.env.INBOX_SCREENSHOTS)
       await row.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"message-"+colorScheme+".png")});
   }
-  await row.locator(".post-tools").getByRole("button",{name:"Thread",exact:true}).click();
-  await page.locator(".feed.thread-feed .md-block .hljs-keyword").first().waitFor();
-  await page.getByRole("button",{name:"Back to previous view"}).click();
+  await row.locator(".post-tools").getByRole("button",{name:"Reply",exact:true}).click();
+  await row.locator(".md-block .hljs-keyword").first().waitFor();
+  await page.getByRole("button",{name:"Cancel reply"}).click();
   assert.deepEqual(requests,[]);
-  console.log("Rich messages, external link review, copy, code, attachments and thread rendering passed");
+  console.log("Rich messages, external link review, copy, code, attachments and inline reply rendering passed");
 }

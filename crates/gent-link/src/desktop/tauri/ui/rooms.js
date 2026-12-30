@@ -3,7 +3,7 @@
 window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) => {
   const { el } = window.gentUI;
   const { avatar, icon } = window.gentIcons;
-  function broadcast(copies, counts, expanded, selected) {
+  function broadcast(copies, expanded, selected) {
     const first = copies[0];
     const row = el("div", null, "post broadcast");
     row.dataset.id = first.id;
@@ -37,7 +37,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
         const who = el("div", null, "post-head");
         if (!m.chat_tag) who.append(el("strong", m.name));
         who.append(...api.tags.badges(m, byTag), el("small", api.status(m)));
-        delivery.append(who, postTools(m, counts, delivery));
+        delivery.append(who, postTools(m, delivery));
         details.append(delivery);
       }
     };
@@ -121,17 +121,20 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
   // Keep live controls attached when unrelated receipts arrive. Bound the
   // cache to the current feed, and rebuild links if any tag changes.
   let rendered = new Map(), tagState;
+  const targets = new Map();
   function clear() {
     rendered.clear();
+    targets.clear();
     tagState = null;
   }
-  function append(rows, messages, {feed, counts, selected, article, config, ids, grouped}) {
-    const tags = JSON.stringify([config.inbox, config.tag_versions]);
+  function append(rows, messages, {feed, selected, article, config, parent, grouped, filtered}) {
+    const tags = JSON.stringify([config.inbox, config.tag_versions, filtered]);
     if (tags !== tagState) clear();
     tagState = tags;
     const next = new Map();
+    targets.clear();
     // Group only copies of the same owner submission, never matching text.
-    // Each receipt keeps its own parent ID for replies and thread navigation.
+    // Each receipt keeps its own parent ID, even with recipients collapsed.
     const groups = new Map();
     const timeline = [];
     const expanded = new Set([...feed.querySelectorAll(".deliveries[open]")].map(d => d.dataset.submission));
@@ -151,15 +154,16 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
         rows.push(api.questionHeading(first));
         section = first.needs_input;
       }
-      const parent = ids.get(first.reply_to);
+      const original = first.reply_to && parent(first);
       const signature = JSON.stringify([
-        copies.map(({read, reaction, ...content}) => content), copies.map(m => counts.get(m.thread)), parent?.name, parent?.text.slice(0, 100),
+        copies.map(({read, reaction, ...content}) => content),
+        original?.seq, original?.name, original?.user, original?.text?.slice(0, 512),
       ]);
       let entry = rendered.get(first.id);
       // Private controls are retired when settings detach the feed.
       // Rebuild them on return so they get a fresh native review.
       if (entry?.signature !== signature || (first.secret_entry && !entry.row.isConnected)) {
-        const row = copies.length === 1 ? article(first) : broadcast(copies, counts, expanded, selected);
+        const row = copies.length === 1 ? article(first, original) : broadcast(copies, expanded, selected);
         entry = { signature, row, first };
       } else if (copies.length === 1) {
         // A receipt must not replace a focused private field or selection.
@@ -174,10 +178,11 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
           item.dataset.active = String(item.dataset.id === selected);
       }
       next.set(first.id, entry);
+      for (const copy of copies) targets.set(copy.id, entry.row);
       rows.push(entry.row);
     }
     rendered = next;
   }
 
-  return { describe, audience, append, clear };
+  return { describe, audience, append, clear, rowFor: id => targets.get(id) };
 };

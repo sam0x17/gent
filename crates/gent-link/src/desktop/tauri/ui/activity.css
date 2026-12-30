@@ -23,6 +23,14 @@
 .post:hover {background:color-mix(in srgb,var(--surface) 52%,var(--bg))}
 .post[data-active=true] {background:linear-gradient(98deg,var(--wash),color-mix(in srgb,var(--bg) 65%,var(--wash)));box-shadow:inset 2px 0 var(--blue)}
 .post[data-active=true] .post-head strong {color:var(--accent)}
+.feed .post.located {box-shadow:inset 3px 0 var(--blue);background:var(--tint)}
+@media(prefers-reduced-motion:no-preference) {
+  .feed .post.located {animation:locate-post 2.2s ease-out}
+  @keyframes locate-post {
+    0%,35% {background:color-mix(in srgb,var(--blue) 23%,var(--bg))}
+    100% {background:var(--tint)}
+  }
+}
 .post>.avatar {width:39px;height:39px}
 .post:has(.quote)>.avatar {margin-top:22px}
 .post-content {flex:1;min-width:0}
@@ -36,13 +44,26 @@
   white-space:pre-wrap;overflow-wrap:anywhere;color:var(--chat);font-size:15px;
   font-weight:420;line-height:1.5;width:100%;margin-top:3px;
 }
-#inbox .quote {overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:12px;color:var(--muted);margin:0 0 4px}
-#inbox .quote svg {margin-right:6px}
+#inbox.activity .quote {
+  position:relative;display:flex;align-items:center;gap:6px;white-space:nowrap;
+  font-size:12px;color:var(--muted);margin:0 0 4px;min-height:0;height:18px;
+  width:fit-content;max-width:100%;
+}
+#inbox .quote::before {
+  content:"";position:absolute;right:calc(100% + 5px);top:50%;width:28px;height:11px;
+  border:solid color-mix(in srgb,var(--muted) 52%,transparent);
+  border-width:2px 0 0 2px;border-top-left-radius:6px;pointer-events:none;
+}
+.quote .avatar {width:16px;height:16px;font-size:9px}
+.quote strong,.quote>span:last-child {overflow:hidden;text-overflow:ellipsis}
+.quote strong {color:var(--chat);font-weight:600;max-width:40%;flex:none}
+#inbox .quote.unavailable {font-style:italic}
+#inbox.activity button.quote:hover span {text-decoration:underline;color:var(--chat)}
 .post-tools {display:flex;gap:14px;flex-wrap:wrap;margin-top:3px}
 #inbox .post-tools button {display:flex;align-items:center;width:auto;gap:5px;color:var(--muted);font-weight:500;font-size:12px}
-#inbox .post-tools button:hover,#inbox .quote:hover {color:var(--accent)}
+#inbox .post-tools button:hover {color:var(--accent)}
 @media(hover:hover) {
-  .post:not(:hover,:focus-within,[data-active=true]) .post-tools > button:not(.board-link,.has-replies) {opacity:0}
+  .post:not(:hover,:focus-within,[data-active=true]) .post-tools > button:not(.board-link) {opacity:0}
 }
 .inline-choices {margin-top:10px}
 .inline-choices strong {font-size:14px;font-weight:600;margin-right:6px}
@@ -53,6 +74,7 @@
 #inbox .ib-choice:hover:enabled {background:var(--tint);border-color:var(--blue)}
 #inbox .compose-area {flex:none;overflow:auto;max-height:52%;padding:10px clamp(10px,1.6vw,24px) 20px;margin:0}
 .compose-area:empty {display:none}
+.compose-area>p.muted {font-size:12px;text-align:center;margin:0}
 .compose-box {background:linear-gradient(#ffffff03,transparent),var(--rail);border:1px solid color-mix(in srgb,var(--edge) 93%,var(--text));border-radius:15px}
 .compose-box:focus-within {border-color:color-mix(in srgb,var(--blue) 58%,var(--edge))}
 .reply-caption,.compose-bar,.attachment,.emoji {display:flex;align-items:center;gap:7px;padding:0 12px;min-width:0}
@@ -80,6 +102,7 @@
 @media(max-width:800px) {
   .post {gap:9px;padding-inline:10px}
   .post>.avatar {width:31px;height:31px}
+  #inbox .quote::before {width:19px}
   .post-head {gap:5px}
   .compose-bar {padding:7px;gap:6px}
   #inbox .post-text {font-size:14px}
@@ -91,17 +114,11 @@
 .chat-heading .avatar {width:48px;height:48px}
 .chat-heading h1 {font-size:23px;margin:0 0 4px}
 .chat-heading .muted {font-size:12px}
-@media(max-height:600px) {.chat-heading:not(.thread-heading) {display:none}}
-.chat-heading.thread-heading {padding:10px 18px;gap:9px}
-.thread-heading .muted {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#inbox .thread-back {display:inline-flex;align-items:center;gap:4px;margin-right:6px;padding:4px 10px}
-.thread-back svg {transform:rotate(180deg)}
-#inbox .thread-feed .post-tools button.thread-link {display:none}
+@media(max-height:600px) {.chat-heading {display:none}}
 #dock .message-flags {display:flex;justify-content:flex-end}
-#inbox :is(.post-text,.quote),#dock .quick-row .rich-text {
+#inbox .post-text,#dock .quick-row .rich-text {
   cursor:text;-webkit-user-select:text;user-select:text;
 }
-#inbox .quote svg {pointer-events:none}
 .quick-question {margin-top:16px;background:var(--rail);border:var(--line);border-radius:14px;padding:6px 8px}
 .quick-question .quick-row:has(.attention) {border:0;background:none;padding:6px;margin:0}
 .quick-question .quick-row p {display:block;overflow:visible}

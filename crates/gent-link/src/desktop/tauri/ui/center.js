@@ -70,11 +70,10 @@ window.gentCenter = (() => {
   });
   function layout() {
     const allowPanels = current !== "dashboard";
-    const thread = (current === "inbox" || !!chat) && !inbox().editor() && inbox().threadOpen();
     sideButton.hidden = !allowPanels;
-    panelButton.hidden = !allowPanels || thread;
+    panelButton.hidden = !allowPanels;
     const showSide = allowPanels && (sidebar ?? (!narrow.matches && ["chats", "inbox"].includes(current)));
-    const showDock = allowPanels && !thread && (panel ?? (wide.matches && current === "inbox"));
+    const showDock = allowPanels && (panel ?? (wide.matches && current === "inbox"));
     byId("sidebar").hidden = !showSide;
     dock.hidden = !showDock;
     panels.layout();

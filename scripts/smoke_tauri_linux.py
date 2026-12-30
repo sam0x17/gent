@@ -345,10 +345,9 @@ def exercise_inbox(process, cli, env, publisher, agent):
     posted = publisher.call("gent_user_post", dict(request_id=publisher.request_id(),
         text=question, question=True, fields=[dict(kind="yes_no", id="run", label=question)]))[0]
     click(process, pyatspi.ROLE_PAGE_TAB, "Inbox", exact=True)
-    click(process, pyatspi.ROLE_PUSH_BUTTON, question, scroll=True)
-    back = "Back to previous view"
-    wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "main thread")
-    assert not find(pyatspi.ROLE_PUSH_BUTTON, "Control Center", exact=True)
+    wait_for(process, lambda: find(pyatspi.ROLE_CHECK_BOX, "Handled", exact=True), "inline question")
+    assert find(pyatspi.ROLE_PUSH_BUTTON, "Control Center", exact=True)
+    assert not find(pyatspi.ROLE_PUSH_BUTTON, "Thread", exact=True)
 
     def pending():
         item, = inbox("list", "--pending")["messages"]
@@ -365,19 +364,17 @@ def exercise_inbox(process, cli, env, publisher, agent):
     wait_for(process, lambda: not inbox("list","--pending")["messages"], "checked off question")
     click(process, pyatspi.ROLE_CHECK_BOX, "Handled", exact=True, scroll=True)
     wait_for(process, lambda: inbox("list","--pending")["messages"] and pending(), "restored question")
-    click(process, pyatspi.ROLE_PUSH_BUTTON, back, exact=True)
-    wait_for(process, lambda: not find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "return to Inbox")
-    click(process, pyatspi.ROLE_PUSH_BUTTON, question, scroll=True)
-    wait_for(process, lambda: find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "reopened thread")
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Reply", exact=True, scroll=True)
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Cancel reply", exact=True, scroll=True)
     click(process, pyatspi.ROLE_PUSH_BUTTON, "No", exact=True, scroll=True)
     message, = wait_for(process, lambda: publisher.call("gent_inbox")[0], "Inbox reply reached originating chat")
     assert message["text"].endswith("\nNo") and posted["message_id"] in message["text"]
     publisher.call("gent_ack", {"message_id":message["id"]})
     assert not inbox("list","--pending")["messages"]
+    click(process, pyatspi.ROLE_PUSH_BUTTON, "Jump to message from ", scroll=True)
+    assert find(pyatspi.ROLE_CHECK_BOX, "Handled", exact=True)
     inbox("chat", agent["id"], "--clear")
-    click(process, pyatspi.ROLE_PUSH_BUTTON, back, exact=True)
-    wait_for(process, lambda: not find(pyatspi.ROLE_PUSH_BUTTON, back, exact=True), "Inbox after reply")
-    print("PASS Gent Inbox WebKit thread, automatic read, reversible completion, Back and one-tap No", flush=True)
+    print("PASS Gent Inbox WebKit inline reply, jump, automatic read, reversible completion and one-tap No", flush=True)
 
 
 def check_panels(process, home, *, restarted=False):

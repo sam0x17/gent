@@ -15,20 +15,20 @@ window.gentActivity = (api) => {
   const outbox = window.gentOutbox(api, {
     container: () => !api.editor() && !root.hidden && feed,
     visible(m, error) {
-      if (conversation) return m.thread === conversation;
-      if (!m.route && center().chat()?.id === m.chat) return true;
-      if (m.route && (room()?.id === m.id || (m.chat && query.chat === m.chat))) return true;
-      // An unconfirmed reply is also recoverable from its original list.
-      if (error && page?.messages.some(p => p.id === m.id)) return true;
-      return !query.chat && !query.tag && !query.pending && !query.search &&
-        (!!m.route || !!error);
+      if (!query.search && !query.pending) {
+        if (query.chat) return m.chat === query.chat;
+        if (!query.tag) return true;
+        if (m.route) return room()?.id === m.id;
+        if (m.tags.includes(query.tag) || page?.messages.some(p => p.thread === m.thread)) return true;
+      }
+      return !!error && page?.messages.some(p => p.id === m.id);
     },
     rowFor(j) {
       const row = el("article", null, "post");
       const body = el("div", null, "post-content");
       const heading = el("div", null, "post-head");
       heading.append(window.gentOwner.label(), api.when({ at: Date.now() / 1000 }));
-      if (!j.m.route) body.append(el("div", "↳ " + api.excerpt(j.m, 100), "quote"));
+      if (!j.m.route) body.append(reference(j.m, j.m.chat));
       const text = el("div", null, "post-text rich-text");
       text.append(format({text:j.preview}));
       body.append(heading, text);
@@ -37,11 +37,10 @@ window.gentActivity = (api) => {
       return {row, body, heading};
     },
     edit(m, draft) {
-      if (m.route ? room()?.id !== m.id : ![page, thread].some(p => p?.messages.some(row => row.id === m.id)))
+      if (m.route ? room()?.id !== m.id : !page?.messages.some(row => row.id === m.id))
         throw Error("Open the original conversation to edit this message.");
       api.restoreDraft(m.id, draft);
       selected = m.route ? "" : m.id;
-      selectedMessage = m.route ? null : m;
       editing = false;
       redraw();
       input.focus();
@@ -75,12 +74,8 @@ window.gentActivity = (api) => {
     agents = [],
     query = {},
     depth = 1,
-    threadDepth = 1,
     queryTimer;
   let selected,
-    selectedMessage,
-    conversation,
-    thread,
     page,
     jump = true,
     editing = false;
@@ -94,17 +89,15 @@ window.gentActivity = (api) => {
   // Bounded, window-only cache. Never persist a message, answer or file.
   // The unfiltered page also supplies a first look at a never-opened filter.
   const pages = new Map();
-  const roots = () => !center().chat() && !query.pending && !query.search;
   const key = () => JSON.stringify([query, depth, !!center().chat()]);
   // Fetching older pages expands this view. Keep its rows mounted while
   // loading instead of replacing them with a preview of the first page.
-  const viewKey = () => conversation || JSON.stringify([query, !!center().chat()]);
+  const viewKey = () => JSON.stringify([query, !!center().chat()]);
   const all = JSON.stringify([{}, 1, false]);
-  let savedScroll, renderedKey, returnPage, revealAfterLoad;
+  let savedScroll, renderedKey, revealAfterLoad;
 
-  // A question list or root-only room can never include its outgoing
-  // replies. Keep only this visit's confirmed copies outside the page
-  // cache. They never change pagination, badge counts or Back history.
+  // Search and question filters can exclude a new reply. Keep a copy
+  // for this visit without changing page cursors or notification counts.
   const sentHere = new Map();
   function leaveView() {
     outbox.leaveView();
@@ -122,7 +115,7 @@ window.gentActivity = (api) => {
     const jobs = outbox.inView();
     const waiting = [...sentHere.values()].filter(m => ["pending","at_node"].includes(m.delivery));
     // A request can move off the first Handled page.
-    // Refresh its status without making that thread the active view.
+    // Refresh its receipt independently of the displayed page.
     const privateThread = secrets.waitingThread();
     if (!jobs.length && !waiting.length && !privateThread) return;
     const threads = new Set([...jobs.map(j => j.m.thread), ...waiting.map(m => m.thread)]);
@@ -151,18 +144,15 @@ window.gentActivity = (api) => {
   }
   function preview(config) {
     const id = key();
-    const opened = conversation && pages.get(conversation);
-    const exact = returnPage || (conversation && sourcePage) || pages.get(id);
-    returnPage = null;
+    const exact = pages.get(id);
     const pool = pages.get(all) || pages.get("recent");
+    const tagged = query.tag && new Set(pool?.messages.filter(m => m.tags.includes(query.tag)).map(m => m.thread));
     const matches = (m) =>
       (!query.chat || m.chat === query.chat) &&
-      (!query.tag || m.tags.includes(query.tag)) &&
-      (!roots() || !m.reply_to || m.reply_count != null) &&
+      (!tagged || tagged.has(m.thread)) &&
       (!query.pending || m.handled != null || m.question || m.secret_entry);
     const partial = pool && !query.search && pool.messages.filter(matches);
-    const next = exact || (partial?.length && { messages: partial, next: null }) ||
-      (conversation && {messages:[]});
+    const next = exact || (partial?.length && { messages: partial, next: null });
     if (renderedKey === viewKey() && page && root.classList.contains("activity")) {
       if (jump) {
         feed.scrollTop = feed.scrollHeight;
@@ -171,26 +161,7 @@ window.gentActivity = (api) => {
       return;
     }
     if (config && next) {
-      // Show the clicked message and its known replies synchronously, even
-      // if the current filter excludes other parts of the conversation.
-      let preview = opened;
-      if (conversation) {
-        const messages = opened ? [...opened.messages] : next.messages.filter(m => m.thread === conversation);
-        if (selectedMessage?.thread === conversation) {
-          const index = messages.findIndex(m => m.id === selectedMessage.id);
-          if (index === -1) messages.unshift(selectedMessage);
-          else messages[index] = selectedMessage;
-        }
-        // The thread response has no room-level reply counters. Give
-        // cached rows the same shape so a fresh page can keep text,
-        // links and checkboxes under the pointer as replies arrive.
-        preview = { ...opened, messages: messages.map(m => {
-          if (m.reply_count == null) return m;
-          const { reply_count, unread_replies, ...message } = m;
-          return message;
-        }) };
-      }
-      render(config, next, preview, true);
+      render(config, next, true);
     } else {
       page = null;
       compose.replaceChildren();
@@ -213,7 +184,7 @@ window.gentActivity = (api) => {
   const removing = new Set();
   const removal = el("div", null, "ib-saving");
   removal.setAttribute("role", "status");
-  let sourcePage, sourceThread, mutationVersion = 0;
+  let sourcePage, mutationVersion = 0;
   const reading = new Map();
   function filtered(source) {
     if (!source || !removing.size) return source;
@@ -222,7 +193,7 @@ window.gentActivity = (api) => {
   function repaintMessages() {
     removal.textContent = removing.size ? "Deleting…" : "";
     if (!root.hidden && !api.editor() && sourcePage && page)
-      render(settings, sourcePage, conversation ? sourceThread : null, true);
+      render(settings, sourcePage, true);
     else center().paintDock();
   }
   async function removeMessages(inbox, ids) {
@@ -231,7 +202,6 @@ window.gentActivity = (api) => {
     const view = viewKey();
     if (target) {
       selected = "";
-      selectedMessage = null;
       editing = false;
     }
     for (const id of ids) removing.add(id);
@@ -260,15 +230,19 @@ window.gentActivity = (api) => {
     removal.textContent = removing.size ? "Deleting…" : "";
     outbox.forget(ids);
     for (const id of ids) sentHere.delete(id);
-    quickRows = quickRows.filter(m => !ids.has(m.id));
-    for (const source of new Set([page, thread, sourcePage, sourceThread, ...pages.values()]))
-      if (source) source.messages = source.messages.filter(m => !ids.has(m.id));
+    // A cached preview must never outlive deletion of its original.
+    function keep(m) {
+      if (ids.has(m.reply_to)) m.parent = null;
+      return !ids.has(m.id);
+    }
+    quickRows = quickRows.filter(keep);
+    for (const m of sentHere.values()) keep(m);
+    for (const source of new Set([page, sourcePage, ...pages.values()]))
+      if (source) source.messages = source.messages.filter(keep);
     if (ids.has(selected)) {
       selected = "";
       editing = false;
-      selectedMessage = null;
     }
-    if (thread && !thread.messages.length && !thread.next) conversation = thread = sourceThread = null;
     repaintMessages();
   }
   function clearCache() {
@@ -289,13 +263,13 @@ window.gentActivity = (api) => {
     leaveView();
     reader.reset();
     secrets.clear();
-    returnPage = savedScroll = renderedKey = revealAfterLoad = undefined;
+    savedScroll = renderedKey = revealAfterLoad = undefined;
     clearTimeout(queryTimer);
     search.value = "";
     query = {};
-    depth = threadDepth = 1;
+    depth = 1;
     editing = false;
-    sourcePage = sourceThread = page = thread = selectedMessage = selected = conversation = null;
+    sourcePage = page = selected = null;
     jump = true;
     composition = undefined;
     rooms.clear();
@@ -309,7 +283,6 @@ window.gentActivity = (api) => {
       query.tag !== next.tag ||
       query.pending !== next.pending ||
       query.search ||
-      conversation ||
       !root.classList.contains("activity")
     )
       window.gentHistory?.record();
@@ -323,7 +296,7 @@ window.gentActivity = (api) => {
     query.search = search.value.trim();
     depth = 1;
     jump = true;
-    selected = conversation = thread = selectedMessage = null;
+    selected = revealAfterLoad = null;
     editing = false;
     return reload();
   }
@@ -333,13 +306,11 @@ window.gentActivity = (api) => {
   };
   function target(m) {
     reset();
-    selected = m.id;
-    selectedMessage = m;
-    conversation = m.thread;
+    revealAfterLoad = m;
     center().overlayOff();
   }
   function current() {
-    return (conversation ? thread : page)?.messages.find(m => m.id === selected);
+    return selected && page?.messages.find(m => m.id === selected);
   }
   function needsForm(m) {
     return m.needs_input && !m.resolution && m.fields.length && !standalone(m);
@@ -436,7 +407,7 @@ window.gentActivity = (api) => {
         if (reading.get(key) !== job || api.scope() !== inbox) return;
         saved = value;
         m[flag] = value;
-        for (const rows of new Set([quickRows, ...[page, thread, sourcePage, sourceThread, ...pages.values()]
+        for (const rows of new Set([quickRows, ...[page, sourcePage, ...pages.values()]
           .map(p => p?.messages)])) {
           const copy = rows?.find(row => row.id === m.id);
           if (copy) {
@@ -460,7 +431,7 @@ window.gentActivity = (api) => {
   }
   let livePage, seenTimer;
   // Read receipts change dots and counts, never membership of a view.
-  const inRoom = () => (conversation || !query.search) &&
+  const inRoom = () => !query.search &&
     !root.hidden && !api.editor() && api.focused();
   function visiblePosts(hover) {
     if (!inRoom() || !page || page !== livePage || renderedKey !== viewKey() ||
@@ -469,8 +440,8 @@ window.gentActivity = (api) => {
   }
   const reader = api.trackReading(hover => {
     const visible = visiblePosts(hover);
-    const caughtUp = (conversation || query.chat || query.tag) && api.atEnd(feed, visible);
-    return (conversation ? thread : page)?.messages.filter(m =>
+    const caughtUp = (query.chat || query.tag) && api.atEnd(feed, visible);
+    return page?.messages.filter(m =>
       (caughtUp || visible.has(m.id)) && !reading.has("read" + m.id)) || [];
   }, rows => {
     const receipt = api.saveReads(rows);
@@ -483,7 +454,7 @@ window.gentActivity = (api) => {
     seenTimer = setTimeout(() => {
       const visible = visiblePosts();
       if (!visible.size) return;
-      const updates = (conversation ? thread : page).messages.filter(m => visible.has(m.id) &&
+      const updates = page.messages.filter(m => visible.has(m.id) &&
         !m.user && !m.needs_input && !m.question && !m.secret_entry);
       if (updates.length) api.clearAlerts(new Set(updates.map(m => m.id)));
     }, 300);
@@ -493,26 +464,24 @@ window.gentActivity = (api) => {
   document.addEventListener("visibilitychange", checkVisible);
   document.addEventListener("close", checkVisible, true);
   new ResizeObserver(checkVisible).observe(feed);
-  function select(m, showThread = false) {
-    const opening = showThread && conversation !== m.thread;
-    if (opening) { reader.reset(); window.gentHistory.record(); leaveView(); }
-    editing = false;
+  function select(m, tags = false) {
+    editing = tags;
     selected = m.id;
-    selectedMessage = m;
-    if (opening) {
-      clearTimeout(queryTimer);
-      conversation = m.thread;
-      threadDepth = 1;
-      jump = true;
-      center().overlayOff();
-      void reload();
-    } else {
-      if (conversation !== m.thread) conversation = thread = null;
-      redraw();
-      center().overlayOff();
-    }
-    if (!m.secret_entry && !needsForm(m)) input.focus({ preventScroll: true });
+    redraw();
+    center().overlayOff();
+    if (!tags && !needsForm(m)) input.focus({ preventScroll: true });
   }
+  function cancelReply() {
+    selected = "";
+    editing = false;
+    redraw();
+    if (input.isConnected) input.focus({ preventScroll:true });
+  }
+  compose.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || !selected) return;
+    event.preventDefault();
+    cancelReply();
+  });
   function choices(m, node) {
     if (m.secret_entry) return secrets.control(m, node);
     if (!standalone(m)) return;
@@ -537,8 +506,7 @@ window.gentActivity = (api) => {
     if (!board) return;
     const b = button(board.board.title, () => center().openBoard(m.chat), "board-link");
     b.prepend(icon("chart-no-axes-combined", 14));
-    if (foot.firstChild.classList.contains("has-replies")) foot.firstChild.after(b);
-    else foot.prepend(b);
+    foot.prepend(b);
   }
   function boardLinks() {
     if (!page) return;
@@ -549,19 +517,9 @@ window.gentActivity = (api) => {
     }
   }
   function chatHeading(chat) {
-    chatHeader.hidden = !chat && !conversation;
-    chatHeader.classList.toggle("thread-heading", !!conversation);
+    chatHeader.hidden = !chat;
     chatHeader.replaceChildren();
-    if (conversation) {
-      const back = button("Back", () => {
-        if (!window.gentHistory.back()) return channel(query);
-      }, "thread-back");
-      back.setAttribute("aria-label", "Back to previous view");
-      back.prepend(icon("chevron-right", 15));
-      const who = current() || thread?.messages[0];
-      chatHeader.append(back, icon("messages-square", 17), el("strong", "Thread"));
-      if (who) chatHeader.append(el("span", who.chat_tag ? "#" + who.chat_tag : who.name, "muted"));
-    } else if (chat) {
+    if (chat) {
       const label = el("div");
       label.append(
         el("h1", chat.name),
@@ -588,7 +546,16 @@ window.gentActivity = (api) => {
       return items;
     });
   }
-  function article(m, byId, counts) {
+  function reference(parent, chat) {
+    if (!parent) return el("div", "Original message unavailable", "quote unavailable");
+    const quote = button("", () => jumpTo(parent), "quote");
+    const author = parent.user ? window.gentOwner.label() : el("strong", parent.name);
+    const summary = api.excerpt(parent, 120) || "Message";
+    quote.append(avatar(chat, parent.user), author, el("span", summary));
+    quote.setAttribute("aria-label", "Jump to message from " + (parent.user ? "you" : parent.name) + " · " + summary);
+    return quote;
+  }
+  function article(m, parent) {
     const row = el("article", null, "post");
     row.setAttribute("aria-label", m.user ? "You" : m.name);
     row.dataset.id = m.id;
@@ -600,60 +567,36 @@ window.gentActivity = (api) => {
     heading.append(...api.tags.badges(m, byTag));
     if (!m.secret_entry && api.status(m)) heading.append(el("small", api.status(m), m.needs_input ? "attention" : ""));
     if (!m.user) heading.append(readControl(m));
-    if (m.reply_to) {
-      const p = byId.get(m.reply_to);
-      const summary = p ? (p.user ? "You" : p.name) + "  " + api.excerpt(p, 100)
-        : "In reply to " + m.reply_to.slice(0, 8);
-      const quote = api.selectable(el("div", summary, "quote"), () => {
-        if (!conversation) revealAfterLoad = (p || m).id;
-        select(p || m, true);
-        reveal();
-      });
-      quote.dataset.messageText = "quote:" + m.id;
-      quote.prepend(icon("corner-up-left", 14));
-      content.append(quote);
-    }
-    const body = format(m);
-    // A message containing links must not hide those links under a button role.
-    const text = api.selectable(el("div", null, "post-text rich-text"), () => select(m, true),
-      body.querySelector("[role],button,pre,table,ul,ol,blockquote,h1,h2,h3,h4,h5,h6") ? null : "button");
+    if (m.reply_to) content.append(reference(parent, m.chat));
+    const text = el("div", null, "post-text rich-text");
+    text.tabIndex = 0;
     text.dataset.messageText = m.id;
-    text.append(body);
+    text.append(format(m));
     content.append(heading, text);
     for (const f of m.attachments) content.append(attachment(f));
     choices(m, content);
-    content.append(postTools(m, counts, row, text));
+    content.append(postTools(m, row, text));
     row.append(avatar(m.chat, m.user), content);
     return row;
   }
-  function postTools(m, counts, row, target = row) {
+  function postTools(m, row, target = row) {
     if (target === row) row.tabIndex = 0;
     const foot = el("div", null, "post-tools");
-    const replies = m.reply_count ?? (m.id === m.thread ? (counts.get(m.thread) ?? 1) - 1 : 0);
-    const discussion = button(
-      replies > 0 ? replies + (replies === 1 ? " reply" : " replies") : "Thread",
-      () => select(m, true),
-    );
-    if (replies > 0) discussion.classList.add("has-replies");
-    if (m.unread_replies > 0) discussion.append(badge(m.unread_replies));
-    discussion.prepend(icon("messages-square", 14));
-    discussion.classList.add("thread-link");
     if (!m.user) foot.append(api.reactions(m,
       value => mark(m, value, "reaction").catch(fail), reading.get("reaction" + m.id)));
-    foot.append(discussion);
     boardLink(foot, m);
-    const edit = button("Tags", async () => {
-      await select(m);
-      editing = true;
-      composeReply();
-    });
+    const edit = button("Tags", () => select(m, true));
     edit.prepend(icon("tag", 13));
-    const reply = button(needsForm(m) ? "Answer" : "Reply", () => select(m));
+    const label = needsForm(m) ? "Answer" : "Reply";
+    const reply = button(label, () => select(m));
+    reply.prepend(icon("reply", 14));
     foot.append(edit);
     if (!m.secret_entry) foot.append(reply);
+    const context = () => jumpTo(m, true);
+    if (query.search || query.pending) foot.append(button("Show in timeline", context));
     bindMessage(row, [m], () => [
-      ...(m.secret_entry ? [] : [{ title: reply.textContent, run: () => reply.click() }]),
-      { title: "Open thread", run: () => discussion.click() },
+      ...(m.secret_entry ? [] : [{ title: label, run: () => reply.click() }]),
+      ...(query.search || query.pending ? [{ title: "Show in timeline", run: context }] : []),
       { title: "Edit message tags…", run: () => edit.click() },
     ], target);
     return foot;
@@ -661,7 +604,7 @@ window.gentActivity = (api) => {
   let composition;
   function composeReply(refresh = false) {
     const m = current();
-    const r = m || conversation ? null : room();
+    const r = m ? null : room();
     // Keep the native input, IME session, open emoji picker and unsaved tag
     // edits alive while delivery receipts or other messages are changing.
     const identity = JSON.stringify(m
@@ -672,7 +615,7 @@ window.gentActivity = (api) => {
     composition = identity;
     compose.replaceChildren();
     if (!m && !r) {
-      if ((conversation ? thread : page)?.messages.length) compose.append(el("p", "Choose a message to reply.", "muted"));
+      if (page?.messages.length) compose.append(el("p", "Choose Reply on a message to respond to its chat.", "muted"));
       return;
     }
     if (r && !r.direct && (!r.names.length || !r.route.expected)) {
@@ -683,12 +626,7 @@ window.gentActivity = (api) => {
       if (editing) api.tagsFor(m, compose);
       const note = el("div", null, "reply-caption");
       note.append(el("span", "Gent Secrets · Private requests never accept chat replies."),
-        tool("x", "Close private request", () => {
-          selected = "";
-          selectedMessage = null;
-          editing = false;
-          redraw();
-        }));
+        tool("x", "Close private request", cancelReply));
       compose.append(note);
       return;
     }
@@ -704,13 +642,7 @@ window.gentActivity = (api) => {
       el("span", "Reply only to"),
       el("strong", target),
       el("span", api.excerpt(m, 80), "reply-excerpt"),
-      tool("x", "Cancel reply", () => {
-        selected = "";
-        selectedMessage = null;
-        editing = false;
-        redraw();
-        if (input.isConnected) input.focus();
-      }),
+      tool("x", "Cancel reply", cancelReply),
     );
     const box = el("div", null, "compose-box");
     if (m && editing) {
@@ -818,13 +750,13 @@ window.gentActivity = (api) => {
   function fetchPage() {
     const {pending, ...filters} = query;
     return Promise.all([
-      pending ? api.questionPage(filters, depth) : api.pageThroughActivity({...filters, roots:roots()}, depth),
-      conversation ? api.pageThrough({ thread: conversation }, threadDepth, "list", selectedMessage) : null,
+      pending ? api.questionPage(filters, depth) :
+        api.pageThrough(filters, depth, "activity", revealAfterLoad || current()),
       mutationVersion,
-      !conversation && sentPage(),
+      sentPage(),
     ]);
   }
-  function load(config, [next, opened, version, sent], directory) {
+  function load(config, [next, version, sent], directory) {
     // A page fetched before a read or deletion can contain stale rows.
     if (version !== mutationVersion) return reload();
     // A peer may have deleted this filter while its messages were loading.
@@ -836,45 +768,39 @@ window.gentActivity = (api) => {
       return reload();
     }
     // Keep the existing controls, selection and focus if the cached result
-    // was current. A partial preview must still acquire its reply target.
+    // was current. A jump must still locate its target.
     const unchanged =
       !updateSent(sent) &&
       renderedKey === viewKey() &&
       page &&
       !jump &&
-      (selected != null || !next.messages.length) &&
+      !revealAfterLoad &&
       settings?.revision === config.revision && settings.handling_revision === config.handling_revision &&
       settings.reaction_revision === config.reaction_revision &&
       settings.incomplete === config.incomplete &&
-      JSON.stringify([next, opened]) === JSON.stringify([sourcePage, sourceThread]);
+      JSON.stringify(next) === JSON.stringify(sourcePage);
     secrets.reconcile(next.messages);
-    if (opened) secrets.reconcile(opened.messages);
+    if (next.loaded) depth = next.loaded;
     if (sent && secrets.waitingThread()) secrets.reconcile(sent.messages);
     remember(key(), next);
-    if (opened) {
-      threadDepth = opened.loaded;
-      remember(conversation, opened);
-    }
     if (unchanged) {
-      outbox.reconcile((opened || next).messages);
+      outbox.reconcile(page.messages);
       livePage = page;
       checkVisible();
       return;
     }
     agents = directory.filter((c) => config.chats[c.id]?.chat_tag);
-    return render(config, next, opened, false);
+    return render(config, next, false);
   }
-  function render(config, next, opened, cached) {
+  function render(config, next, cached) {
     settings = config;
     sourcePage = next;
-    sourceThread = opened;
     next = filtered(next);
-    opened = filtered(opened);
     for (const m of next.messages)
       if (settings.chats[m.chat]?.chat_tag && !agents.some((a) => a.id === m.chat))
         agents.push({ id: m.chat, name: m.name });
     const originals = next.messages;
-    const extra = !conversation && sentHere.size
+    const extra = sentHere.size
       ? [...sentHere.values()].filter(m => !removing.has(m.id) && !next.messages.some(p => p.id === m.id))
       : [];
     if (extra.length) next = {...next, messages:next.messages.concat(extra)};
@@ -888,57 +814,32 @@ window.gentActivity = (api) => {
     const range = [input.selectionStart, input.selectionEnd];
     page = next;
     livePage = cached ? null : page;
-    thread = opened;
-    if (!cached && sourceThread && !sourceThread.next && !sourceThread.messages.length &&
-        !outbox.hasThread(conversation)) {
-      thread = conversation = selectedMessage = null;
-    }
-    if (removing.has(selected)) { selected = ""; selectedMessage = null; }
-    if (!cached && selected && !current()) {
+    if (removing.has(selected) || (!cached && selected && !current())) {
       selected = "";
       editing = false;
-      selectedMessage = null;
     }
     renderedKey = viewKey();
-    const shown = conversation ? thread || {messages:[]} : page;
-    const grouped = query.pending && !conversation && !query.search;
-    const messages = api.timeline(conversation ? shown.messages : originals, grouped);
+    const grouped = query.pending && !query.search;
+    const messages = api.timeline(originals, grouped);
     if (extra.length) messages.push(...api.timeline(extra));
-    if (!conversation && selected == null && (!cached || pages.has(key()))) {
-      const latest = grouped ? messages.at(-1) : page.messages.find(m => !m.user) || page.messages[0];
-      selected = room() ? "" : latest?.id;
-    }
-    if (current()) selectedMessage = current();
-    feed.classList.toggle("thread-feed", !!conversation);
-    feed.setAttribute("aria-label", conversation ? "Thread messages" : "Inbox messages");
     const rows = [];
-    if (shown.next && (conversation || !query.pending))
-      rows.push(
-        button(
-          "Earlier messages",
-          () => {
-            if (conversation) threadDepth++;
-            else depth++;
-            return reload();
-          },
-          "earlier",
-        ),
-      );
-    const ids = new Map(),
-      counts = new Map();
-    for (const m of shown.messages) {
-      ids.set(m.id, m);
-      if (!conversation) counts.set(m.thread, (counts.get(m.thread) || 0) + 1);
-    }
+    if (page.next && !query.pending) rows.push(button("Earlier messages", () => {
+      depth++;
+      return reload();
+    }, "earlier"));
+    const ids = new Map(page.messages.map(m => [m.id, m]));
     rooms.append(rows, messages, {
-      feed, counts, selected, ids, grouped, config:settings, article:m => article(m, ids, counts),
+      feed, selected, grouped, config:settings, article, filtered:!!(query.search || query.pending),
+      parent(m) {
+        if (removing.has(m.reply_to)) return;
+        const p = ids.get(m.reply_to);
+        return p && p.chat === m.chat && p.thread === m.thread ? p : m.parent;
+      },
     });
-    if (!cached) outbox.reconcile(shown.messages);
+    if (!cached) outbox.reconcile(page.messages);
     rows.push(...outbox.rows());
     if (secrets.receipt()) rows.push(secrets.receipt());
-    if (!rows.length)
-      rows.push(conversation ? el("p", removing.size ? "Deleting message…" : "Loading thread…",
-        "feed-empty muted") : emptyFeed());
+    if (!rows.length) rows.push(emptyFeed());
     const restoreSelection = window.gentMessageSelection(feed);
     const keep = new Set(rows);
     for (const row of [...feed.children]) if (!keep.has(row)) row.remove();
@@ -976,8 +877,11 @@ window.gentActivity = (api) => {
     }
     if (getSelection()?.isCollapsed) restoreSelection?.();
     if (!cached) {
-      if (conversation && selected && revealAfterLoad === selected) reveal();
-      revealAfterLoad = null;
+      if (revealAfterLoad) {
+        const id = revealAfterLoad.id;
+        revealAfterLoad = null;
+        if (!reveal(id)) api.error.textContent = "Original message unavailable.";
+      }
       checkVisible();
     }
   }
@@ -1022,7 +926,7 @@ window.gentActivity = (api) => {
       open.click();
     };
     bindMessage(card, [m], () => [
-      { title: "Open thread", run: () => open.click() },
+      { title: "Show in Inbox", run: () => open.click() },
     ], open);
     return card;
   }
@@ -1048,7 +952,7 @@ window.gentActivity = (api) => {
   function expired() {
     const due = api.entryExpired;
     if (quickRows.some(due)) lastRevision = null;
-    return page?.messages.some(due) || thread?.messages.some(due);
+    return page?.messages.some(due);
   }
   async function sync(info) {
     const revision = JSON.stringify([info.revision, info.handling_revision, info.reaction_revision]);
@@ -1078,11 +982,30 @@ window.gentActivity = (api) => {
       center().overview({ inbox: info.inbox });
     }
   }
-  function reveal() {
-    const post = feed.querySelector('[data-active="true"]');
-    const details = post?.closest(".deliveries");
-    if (details) details.open = true;
-    post?.scrollIntoView({ block: "nearest" });
+  function reveal(id) {
+    const post = rooms.rowFor(id);
+    if (!post?.isConnected) return false;
+    post.scrollIntoView({block:post.offsetHeight > feed.clientHeight ? "start" : "center"});
+    anchored = feed.scrollHeight - feed.scrollTop - feed.clientHeight <= 2;
+    feed.querySelector(".located")?.classList.remove("located");
+    post.classList.add("located");
+    clearTimeout(post.highlightTimer);
+    post.highlightTimer = setTimeout(() => post.classList.remove("located"), 2200);
+    return true;
+  }
+  function jumpTo(message, leaveFilter = false) {
+    window.gentHistory.record();
+    revealAfterLoad = null;
+    if (!leaveFilter && reveal(message.id)) return;
+    // A filtered result may refer to an ordinary message outside that
+    // filter. Keep the room and let Back restore the exact search or list.
+    if (query.pending || query.search) {
+      const {pending, search, ...room} = query;
+      reset();
+      query = room;
+    }
+    revealAfterLoad = message;
+    return reload();
   }
   function quickPanel(dock, totals) {
     const filters = api.group();
@@ -1114,8 +1037,6 @@ window.gentActivity = (api) => {
         center().navigate("inbox");
         target(m);
         await reload();
-        if (root.hidden || selected !== m.id || conversation !== m.thread) return;
-        reveal();
       };
       const who = el("span", null, "post-head");
       who.append(avatar(m.chat, m.user), m.user ? window.gentOwner.label() : el("strong", m.name), api.when(m));
@@ -1184,7 +1105,7 @@ window.gentActivity = (api) => {
     clearCache,
     fetchPage,
     expandQuestions() {
-      if (!query.pending || conversation || !sourcePage?.next || depth > 1) return false;
+      if (!query.pending || !sourcePage?.next || depth > 1) return false;
       depth = Infinity;
       return true;
     },
@@ -1207,10 +1128,8 @@ window.gentActivity = (api) => {
     reset,
     target,
     channel,
-    reveal,
     boardLinks,
     chatHeading,
-    threadOpen: () => !!conversation,
     endTagEdit: card => {
       if (!card.isConnected) return;
       editing = false;
@@ -1225,15 +1144,16 @@ window.gentActivity = (api) => {
       const m = job.m;
       const focused = input === document.activeElement;
       const here = !job.background && !root.hidden && !api.editor();
-      // A send never changes the filter, thread, search or recipient.
+      // A send never changes the filter, search or recipient.
       // Show replies excluded by a list only for this visit. Background
       // quick actions must not take over a different conversation.
       if (here) {
         secrets.clearReceipt();
-        job.inView = !conversation && (!!query.search || (!m.route && !center().chat()));
+        job.inView = !!(query.search || query.pending);
         if (job.mode !== "choice" && (current() || room())?.id === m.id) {
+          selected = "";
           editing = false;
-          composeReply();
+          redraw();
         }
       }
       outbox.enqueue(job);
@@ -1246,24 +1166,15 @@ window.gentActivity = (api) => {
     snapshot: () => ({
       query: { ...query },
       selected,
-      conversation,
       depth,
-      threadDepth,
       scroll: feed.scrollTop,
     }),
     restore(saved) {
-      // Even a long paginated feed that exceeds the cache is still
-      // available when we pop its thread. Keep history itself ID-only.
-      const previous = conversation && !saved.conversation &&
-        key() === JSON.stringify([saved.query, saved.depth, !!center().chat()]) ? sourcePage : null;
       reset();
-      returnPage = previous;
       query = api.tags.isAll(saved.query.tag) ? {} : { ...saved.query };
       search.value = query.search || "";
       selected = saved.selected;
-      conversation = saved.conversation;
       depth = saved.depth;
-      threadDepth = saved.threadDepth;
       savedScroll = saved.scroll;
     },
     home: () => channel({}),

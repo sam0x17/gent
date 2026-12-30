@@ -68,7 +68,7 @@ window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, 
           heading: "Delete " + label(name) + "?",
           summary: chat && [source?.name, source?.node, chat.slice(0, 8)].filter(Boolean).join(" · "),
           detail: chat
-            ? "This disconnects the chat from Inbox and clears its Inbox settings. The chat stays registered in Gent. You can still reply to existing threads."
+            ? "This disconnects the chat from Inbox and clears its Inbox settings. The chat stays registered in Gent. You can still reply to existing messages."
             : "This removes the shared tag from all messages and automatic chat settings across your account. Messages and chats are kept.",
           note: chat && cfg.catch_all && "Catch all questions will still include this chat.",
           async remove() {
@@ -308,7 +308,7 @@ window.gentInboxTags = ({ el, button, selectable, labeled, line, group, select, 
       cfg.chats[c.id] = enrollment;
       drafts.delete(c.id);
       feedback.textContent = enrollment.chat_tag.disabled
-        ? "Chat removed. Existing threads are still available."
+        ? "Chat removed. Existing messages are still available."
         : "Chat saved.";
     }
     const choices = () =>
