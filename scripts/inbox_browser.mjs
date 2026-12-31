@@ -1922,7 +1922,7 @@ async function alerts() {
           window.gent = {
             ready: async () => {
               window.dispatchEvent(
-                new CustomEvent("gent-message", { detail: { show: true, visible: true, tab: "inbox" } }),
+                new CustomEvent("gent-message", { detail: { show: true, visible: true, tab: "dashboard" } }),
               );
             },
             send: async ({ ticket, request, op }) => {
@@ -1953,7 +1953,24 @@ async function alerts() {
       );
       return fs.existsSync(file) ? route.fulfill({ path: file }) : route.abort();
     });
+    if (!mobile) post("Ready before Inbox opens?").notify = false;
     await page.goto(base);
+    if (!mobile) {
+      // The first visit after starting on Dashboards must have the same
+      // tag settings as the background snapshot before any foreground RPC.
+      await page.waitForFunction(() => document.querySelector("#tab-inbox .badge")?.textContent === "1");
+      const first = await page.evaluate(() => {
+        document.getElementById("tab-inbox").click();
+        return document.querySelector("#inbox").innerText;
+      });
+      assert.match(first,/Ready before Inbox opens\?/);
+      assert.match(first,/#builder/);
+      await page.locator('#refresh[aria-busy="false"]').waitFor();
+      pending.length = 0;
+      revision++;
+      await page.evaluate(() => window.gentInbox.load());
+      console.log("First visit to Inbox from Dashboards rendered the cached question and its hashtag");
+    }
     await page.locator("#inbox h1").waitFor();
     const banner = page.locator(".ib-alert");
     const no = banner.getByRole("button", { name: "No", exact: true });

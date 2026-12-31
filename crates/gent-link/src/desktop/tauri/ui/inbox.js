@@ -1313,6 +1313,14 @@ window.gentInbox = (() => {
       if (tags.isAll(name)) delete next.tags[name];
     return next;
   }
+  async function previewSettings() {
+    if (config) return config;
+    const initial = await readSettings();
+    // Tags and the feed must see the same settings on the very first
+    // paint. Never replace a newer foreground read or cross accounts.
+    if (scope === initial.inbox) config ??= initial;
+    return config || initial;
+  }
   async function load() {
     if (view !== "settings") updateEditor = null;
     if (error.dataset.refresh) {
@@ -1741,7 +1749,7 @@ window.gentInbox = (() => {
         entryExpired,
         pageThrough,
         questionPage,
-        readSettings,
+        previewSettings,
         directory: () => directory,
         draftFor,
         forgetMessages,

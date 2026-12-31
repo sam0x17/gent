@@ -185,7 +185,6 @@ window.gentActivity = (api) => {
   }
   const needsInput = () => query.pending && !query.search && !query.chat && !query.tag;
   function preview(config) {
-    config ??= settings;
     const id = key();
     const exact = needsInput() ? pages.get(questions) : pages.get(id);
     const pool = pages.get(all);
@@ -1177,7 +1176,7 @@ window.gentActivity = (api) => {
       if (version !== generation || totals.inbox !== info.inbox) return;
       // Read after the count so every counted arrival is already committed.
       // Warm only the first page of each group, even in a hidden window.
-      const startup = Promise.resolve(api.config() || settings || api.readSettings());
+      const startup = api.previewSettings();
       const [recent, pending, initial] = await Promise.all([
         call("activity"),
         api.questionPage({}, 1, startup),
