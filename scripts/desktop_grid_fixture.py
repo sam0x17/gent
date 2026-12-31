@@ -7,6 +7,7 @@ import json
 BRIDGE = r"""
 const emit = detail => dispatchEvent(new CustomEvent("gent-message", {detail}));
 const edits = [];
+const inboxReads = new Set();
 const sourceRows = Array.from("ABCDEFGH", agent => {
   const height = agent === "B" ? 920 : 72;
   const html = `<!doctype html><body style="margin:0"
@@ -31,7 +32,16 @@ window.gent = {
       emit({page:"inbox", ticket:message.ticket, result:{revision:0, inbox:"grid-test"}});
       return;
     }
+    if (message.op === "human" && message.request?.action?.kind === "settings") {
+      emit({page:"inbox", ticket:message.ticket, result:{
+        inbox:"grid-test", revision:0, tags:{}, chats:{}, question_replies:true,
+      }});
+      return;
+    }
     if (message.op === "human" && ["overview","activity"].includes(message.request?.action?.kind)) {
+      const action = message.request.action;
+      if (action.kind === "activity")
+        inboxReads.add(action.question_replies ? "replies" : action.handled ?? "recent");
       emit({page:"inbox", ticket:message.ticket, result:{inbox:"grid-test",messages:[],pending:0,unread:0}});
       return;
     }
@@ -211,6 +221,9 @@ def exercise_grid(f, ui, wait):
         if not standalone:
             f.js('emit({visible:true})')
         until('visibleIds() === '+json.dumps("B" if standalone else "ABCDEFGH"), shell+" received its boards")
+        if shell == "index.html":
+            until('[false,true,"replies","recent"].every(k=>inboxReads.has(k))',
+                  "main gallery refreshed both Inbox timelines in the background")
         if standalone:
             exercise_popout(f, until, resize, fullscreen)
             continue
