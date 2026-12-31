@@ -9,6 +9,10 @@ window.gentMessageCompose = (box, input, picker, add, send) => {
     add(files);
   };
   box.ondragover = event => {
+    if (event.target.closest(".reply-form")) {
+      box.classList.remove("file-drop");
+      return;
+    }
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
@@ -19,6 +23,7 @@ window.gentMessageCompose = (box, input, picker, add, send) => {
   };
   box.ondrop = event => {
     box.classList.remove("file-drop");
+    if (event.target.closest(".reply-form")) return;
     if (!event.dataTransfer.types.includes("Files")) return;
     event.preventDefault();
     add(Array.from(event.dataTransfer.files));

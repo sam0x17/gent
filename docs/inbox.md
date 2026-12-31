@@ -147,10 +147,12 @@ on a search result or question. Deleting a message keeps its replies and
 removes the preview.
 
 Hover over a message and choose **Reply**, or right-click and choose
-**Reply**. You can reply to a reply. The composer shows the destination
-chat and the exact message you picked. Press **Escape** or click **Cancel
-reply** to return to your room draft. Selecting text leaves the composer
-alone.
+**Reply**. You can reply to a reply. The strip above the textbox shows
+the destination chat, the original time and a preview of the message you
+picked. Click the preview to find the original without losing your draft.
+In Desktop, press **Escape** or click **Cancel reply** to return to your
+room draft. Each reply keeps its own draft. If the original disappears,
+Desktop pauses the reply until you choose another message or cancel.
 
 A blue dot marks an unread message. The count beside **#all-messages**
 shows how many are unread. Reading a message clears its dot and updates

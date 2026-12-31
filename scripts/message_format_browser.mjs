@@ -107,6 +107,18 @@ export async function messageFormatting(page, dragCopy) {
   }
   await row.locator(".post-tools").getByRole("button",{name:"Reply",exact:true}).click();
   await row.locator(".md-block .hljs-keyword").first().waitFor();
+  const preview = page.locator(".compose-box .reply-excerpt");
+  assert.match(await preview.textContent(),/^You · Release check Build finished/);
+  assert.match(await preview.textContent(),/\[spoiler\]/);
+  assert.doesNotMatch(await preview.textContent(),/hidden details|fixture\.example|https?:/);
+  await draft.fill("Can you verify the other two nodes?");
+  if (process.env.INBOX_SCREENSHOTS) {
+    for (const colorScheme of ["dark","light"]) {
+      await page.emulateMedia({colorScheme});
+      await page.waitForFunction(s => document.documentElement.dataset.theme === s,colorScheme);
+      await page.locator(".compose-box").screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"reply-"+colorScheme+".png")});
+    }
+  }
   await page.getByRole("button",{name:"Cancel reply"}).click();
   assert.deepEqual(requests,[]);
   console.log("Rich messages, external link review, copy, code, attachments and inline reply rendering passed");

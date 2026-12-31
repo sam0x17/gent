@@ -594,6 +594,30 @@ window.gentInbox = (() => {
       box.append(button(typeof v === "boolean" ? (v ? "Yes" : "No") : v, () => sendChoice(v), "ib-choice"));
     }
   }
+  // Keep the quote out of the draft and the outgoing message. Use the same
+  // safe text as inline references, including for spoilers and private links.
+  function replyContext(m, jump) {
+    const strip = el("div", null, "reply-context");
+    const source = button("", jump, "reply-source");
+    source.title = "Jump to original message";
+    source.dataset.message = m.id;
+    const details = el("span", null, "reply-details");
+    details.id = "reply-details";
+    const heading = el("span", null, "reply-heading");
+    const target = m.chat_tag ? "#" + m.chat_tag : m.name;
+    const name = el("strong", target);
+    name.title = target;
+    heading.append("Replying to ", name, when(m));
+    const summary = excerpt(m, 240) || (m.attachments?.length ? "Attachment" : "Message");
+    const quote = el("span", (m.user ? "You · " : "") + summary, "reply-excerpt");
+    quote.dir = "auto";
+    details.append(heading, quote);
+    source.setAttribute("aria-label", "Jump to original message · " + target + " · " + quote.textContent);
+    if (desktop) source.append(window.gentIcons.avatar(m.chat));
+    source.append(details);
+    strip.append(source);
+    return strip;
+  }
   function composer(card, m, formOnly = false) {
     const d = draftFor(m.id),
       refreshers = [];
@@ -635,10 +659,12 @@ window.gentInbox = (() => {
     text.rows = 2;
     text.maxLength = 32768;
     text.placeholder = "Write a reply…";
+    text.setAttribute("aria-describedby", "reply-details");
     text.oninput = () => {
       d.text = text.value;
     };
     card.append(
+      replyContext(m, () => card.querySelector(".ib-message").scrollIntoView({block:"center"})),
       labeled(m.needs_input && !m.resolution && m.fields.length ? "Or reply in your own words" : "Reply", text),
       button("Send reply", () => submit(m, "text"), "primary"),
     );
@@ -1708,7 +1734,7 @@ window.gentInbox = (() => {
         uuid,
         fail,
         quick,
-        composer,
+        composer, replyContext,
         tagsFor,
         tags,
         focused,

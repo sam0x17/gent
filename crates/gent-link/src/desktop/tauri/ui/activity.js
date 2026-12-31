@@ -276,10 +276,6 @@ window.gentActivity = (api) => {
     for (const m of sentHere.values()) keep(m);
     for (const source of new Set([page, sourcePage, ...pages.values()]))
       if (source) source.messages = source.messages.filter(keep);
-    if (ids.has(selected)) {
-      selected = "";
-      editing = false;
-    }
     repaintMessages();
   }
   function clearCache() {
@@ -734,9 +730,21 @@ window.gentActivity = (api) => {
     return foot;
   }
   let composition;
+  function replyStrip(m) {
+    const strip = api.replyContext(m, () => {
+      if (selected !== m.id || !strip.isConnected) return;
+      const details = rooms.rowFor(m.id)?.querySelector(".deliveries");
+      if (details) details.open = true;
+      jumpTo(m);
+      input.focus({preventScroll:true});
+    });
+    strip.append(tool("x", "Cancel reply", cancelReply));
+    return strip;
+  }
   function composeReply(refresh = false) {
     const m = current();
-    const r = m ? null : room();
+    // Never switch a focused reply to a room send if its source disappears.
+    const r = selected ? null : room();
     // Keep the native input, IME session, open emoji picker and unsaved tag
     // edits alive while delivery receipts or other messages are changing.
     const identity = JSON.stringify(m
@@ -746,6 +754,13 @@ window.gentActivity = (api) => {
     if (refresh && input.isConnected && composition === identity) return;
     composition = identity;
     compose.replaceChildren();
+    input.removeAttribute("aria-describedby");
+    if (selected && !m) {
+      const note = el("div", null, "reply-caption");
+      note.append(el("span", "Original message unavailable."), tool("x", "Cancel reply", cancelReply));
+      compose.append(note);
+      return;
+    }
     if (!m && !r) {
       if (page?.messages.length) compose.append(el("p", "Choose Reply on a message to respond to its chat.", "muted"));
       return;
@@ -768,27 +783,24 @@ window.gentActivity = (api) => {
     const destination = r && JSON.stringify(r.route);
     const changed = r && d.destination && d.destination !== destination;
     const target = m && (m.chat_tag ? "#" + m.chat_tag : m.name);
-    const caption = r ? rooms.audience(r) : el("div", null, "reply-caption");
-    if (m) caption.append(
-      icon("reply", 15),
-      el("span", "Reply only to"),
-      el("strong", target),
-      el("span", api.excerpt(m, 80), "reply-excerpt"),
-      tool("x", "Cancel reply", cancelReply),
-    );
     const box = el("div", null, "compose-box");
+    box.append(r ? rooms.audience(r) : replyStrip(m));
+    // Let long forms and attachments scroll between the quote and input.
+    const extras = m ? el("div", null, "reply-extras") : box;
+    if (m) box.append(extras);
     if (m && editing) {
       const tags = el("div", null, "reply-form");
       api.tagsFor(m, tags);
-      compose.append(tags);
+      extras.append(tags);
     }
     if (m && needsForm(m)) {
       const form = el("div", null, "reply-form");
       api.composer(form, m, true);
-      compose.append(form);
+      extras.append(form);
     }
     const bar = el("div", null, "compose-bar");
     const send = button("", async () => {
+      if (!box.isConnected || (current() || room())?.id !== draftId) return;
       await api.submit(r || m, r ? "room" : "text");
       // Keep typing in a room after sending. Never steal focus from another view.
       if (r && room()?.id === r.id && !current() && !root.hidden &&
@@ -811,6 +823,7 @@ window.gentActivity = (api) => {
     const label = r ? "Message " + r.to : "Reply only to " + target;
     input.placeholder = label + "…";
     input.setAttribute("aria-label", label);
+    if (m) input.setAttribute("aria-describedby", "reply-details");
     input.value = d.text;
     input.oninput = update;
     const files = el("input");
@@ -850,10 +863,10 @@ window.gentActivity = (api) => {
       input,
       tool("smile", "Emoji", () => {
         emojis.hidden = !emojis.hidden;
+        if (m && !emojis.hidden) extras.scrollTop = extras.scrollHeight;
       }),
       send,
     );
-    box.append(caption);
     if (changed) {
       const review = el("div", "Recipients changed while you were writing.", "room-review");
       review.append(button("Use these recipients", () => {
@@ -873,9 +886,10 @@ window.gentActivity = (api) => {
           composeReply();
         }),
       );
-      box.append(row);
+      extras.append(row);
     }
-    box.append(emojis, bar);
+    extras.append(emojis);
+    box.append(bar);
     compose.append(box);
     update();
   }
@@ -965,10 +979,6 @@ window.gentActivity = (api) => {
     const range = [input.selectionStart, input.selectionEnd];
     page = next;
     livePage = cached ? null : page;
-    if (removing.has(selected) || (!cached && selected && !current())) {
-      selected = "";
-      editing = false;
-    }
     renderedKey = viewKey();
     const group = query.pending && !query.search && questionGroup(ids);
     const messages = api.timeline(originals, group);

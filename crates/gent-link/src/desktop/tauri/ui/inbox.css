@@ -168,6 +168,61 @@ body[data-mobile] #inbox:has(.ib-conversations),
   font-size: 15px;
   white-space: pre-wrap;
 }
+#inbox .reply-context {
+  display: flex;
+  align-items: center;
+  background: var(--quiet);
+  border-radius: 8px;
+  color: var(--muted);
+}
+#inbox .reply-source {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 10px;
+  border: 0;
+  background: none;
+  padding: 9px 12px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 450;
+  line-height: 1.4;
+}
+.reply-details {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+.reply-heading {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  white-space: nowrap;
+  min-width: 0;
+}
+.reply-heading strong {
+  color: var(--accent);
+  font-weight: 650;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reply-heading time {
+  margin-left: 4px;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reply-excerpt {
+  color: var(--chat, var(--text));
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.reply-source:is(:hover,:focus-visible) .reply-excerpt {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 #inbox .ib-choice {
   min-height: 44px;
   min-width: 96px;

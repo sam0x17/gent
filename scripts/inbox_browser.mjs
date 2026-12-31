@@ -43,6 +43,8 @@ async function paired() {
   await find("No").first().waitFor();
   const question = page.locator(".ib-thread article[data-active=true]");
   await question.locator(".unread-dot[hidden]").waitFor({state:"attached"});
+  assert.equal(await question.locator(".reply-excerpt").innerText(),"Run tests?");
+  assert.equal(await question.locator("textarea").getAttribute("aria-describedby"),"reply-details");
   assert.equal(await question.getByRole("img", {name:"Read",exact:true}).count(),0);
   assert.equal((await question.locator(".message-flags").innerText()).includes("👀"),false);
   let release;
@@ -1020,8 +1022,19 @@ async function roomMessages(page) {
   const builder = sent.locator(".delivery").filter({hasText:"#builder"});
   await builder.getByRole("button",{name:"Reply",exact:true}).click();
   assert.equal(await draft.getAttribute("placeholder"),"Reply only to #builder…");
+  const source = page.locator(".compose-box .reply-source");
+  assert.equal(await source.getAttribute("data-message"), await builder.getAttribute("data-id"));
+  assert.equal(await source.locator("strong").innerText(),"#builder");
+  assert.equal(await source.locator(".reply-excerpt").innerText(),"You · Room check");
   await draft.fill("Only for Builder");
+  await sent.locator("summary").click();
+  await source.click();
+  await sent.locator("details[open]").waitFor();
+  assert.equal(await builder.getAttribute("data-active"),"true");
+  assert.equal(await draft.inputValue(),"Only for Builder");
   await page.getByRole("button",{name:"Cancel reply"}).click();
+  assert.equal(await source.count(),0);
+  assert.equal(await draft.getAttribute("aria-describedby"),null);
   assert.equal(await draft.getAttribute("placeholder"),"Message #builds · 2 chats…");
   assert.equal(await draft.inputValue(),"");
   if (process.env.INBOX_SCREENSHOTS)
@@ -1554,6 +1567,11 @@ async function desktop() {
     buttons.filter(b => getComputedStyle(b).opacity !== "0").map(b => b.textContent)), ["👍"]);
   await page.evaluate(() => window.gentInbox.load());
   assert.equal(await input.inputValue(), "Keep this draft");
+  const replySource = page.locator(".compose-box .reply-source");
+  assert.equal(await replySource.getAttribute("data-message"),await follow.getAttribute("data-id"));
+  assert.equal(await input.getAttribute("aria-describedby"),"reply-details");
+  assert.equal(await replySource.locator(".reply-excerpt").innerText(),"Skipping tests.");
+  assert.equal(await replySource.locator("time").innerText(),await follow.locator("time").innerText());
   assert.equal(await follow.locator(".reactions [aria-pressed=true]").innerText(),"👍");
   const back = page.locator("#go-back");
   const quote = follow.locator(".quote");
@@ -1633,6 +1651,34 @@ async function desktop() {
   assert.equal(await answered.getByRole("checkbox", {name:"Read",exact:true}).count(), 0);
   await answered.getByText("Answered", {exact:true}).waitFor();
   await checkAnswers();
+  // Two messages in one chat have the same recipient. Selecting either one
+  // must change the quoted message and its draft together, even at phone width.
+  await answered.getByRole("button",{name:"Reply",exact:true}).click();
+  await input.fill("Draft for the question");
+  await follow.getByRole("button",{name:"Reply",exact:true}).click();
+  assert.equal(await input.inputValue(),"");
+  await input.fill("Draft for the follow-up");
+  await page.setViewportSize({width:380,height:520});
+  await page.evaluate(() => window.gentInbox.load());
+  await replySource.locator(".reply-excerpt").waitFor();
+  assert.equal(await replySource.locator(".reply-excerpt").innerText(),"Skipping tests.");
+  assert.equal(await replySource.locator("strong").innerText(),"#builder");
+  await input.evaluate(el => el.setSelectionRange(3,7));
+  await replySource.click();
+  assert.equal(await follow.evaluate(el => el.classList.contains("located")),true);
+  assert.deepEqual(await input.evaluate(el=>[document.activeElement===el,el.value,el.selectionStart,el.selectionEnd]),
+    [true,"Draft for the follow-up",3,7]);
+  assert.equal(await page.locator(".compose-area").evaluate(el=>el.scrollWidth<=el.clientWidth),true);
+  if (process.env.INBOX_SCREENSHOTS)
+    await page.screenshot({path:path.join(process.env.INBOX_SCREENSHOTS,"reply-narrow.png")});
+  await page.setViewportSize({width:1440,height:916});
+  await answered.getByRole("button",{name:"Reply",exact:true}).click();
+  assert.equal(await input.inputValue(),"Draft for the question");
+  assert.equal(await replySource.getAttribute("data-message"), originalId);
+  assert.equal(await replySource.locator(".reply-excerpt").innerText(),"Run tests?");
+  await input.press("Escape");
+  assert.equal(await replySource.count(),0);
+  console.log("Desktop reply context, quote jump, caret and independent drafts passed");
   await attached.locator(".quote").click();
   assert.equal(await follow.evaluate(el => el.classList.contains("located")),true);
   assert.equal(await page.locator('#side-list [title="Needs input"][aria-current=true]').count(),1);
@@ -1782,6 +1828,7 @@ async function alerts() {
       handling_revision:handling,
       inbox: "test",
       tags: { general: {}, "all-messages": {} },
+      tag_versions: {builder:"test-version"},
       chats: {builder: {chat_tag: {name:"builder",color:"blue"},tags:[]}},
       hosts: [],
       catch_all: false,
@@ -2166,6 +2213,33 @@ async function alerts() {
         assert.equal(await page.locator('#side-list [title="general"]').count(),0);
         assert.equal(await page.locator('#side-list [title="all-messages"]').count(),1);
       }
+      const form = post("Review release options", true);
+      form.notify = false;
+      await page.evaluate(() => window.gentInbox.desktop.channel({chat:"builder"}));
+      const draft = page.locator(".compose-bar textarea");
+      await draft.fill("Unrelated room draft");
+      await unreadRow(form).getByRole("button",{name:"Answer",exact:true}).click();
+      await draft.fill("A reply\nwith multiple lines\nand a separate destination");
+      await page.locator(".reply-form .primary").scrollIntoViewIfNeeded();
+      assert.equal(await page.locator(".compose-area").evaluate(el => {
+        const top = el.querySelector(".reply-context").getBoundingClientRect().top;
+        const bottom = el.querySelector(".compose-bar").getBoundingClientRect().bottom;
+        const area = el.getBoundingClientRect();
+        return top >= area.top && bottom <= area.bottom;
+      }),true);
+      // A disappearing source must not reinterpret Enter as a room send.
+      const sends = replies.length;
+      pending.splice(pending.indexOf(form),1);
+      revision++;
+      await page.evaluate(() => window.gentInbox.load());
+      await page.locator(".compose-area").getByText("Original message unavailable.").waitFor();
+      assert.equal(await draft.count(),0);
+      await page.keyboard.press("Enter");
+      assert.equal(replies.length,sends);
+      await page.getByRole("button",{name:"Cancel reply"}).click();
+      assert.equal(await draft.inputValue(),"Unrelated room draft");
+      await draft.fill("");
+      await page.evaluate(() => window.gentInbox.desktop.channel({}));
     }
     await entry.test(page, mobile, post, () => revision++);
     if (mobile && await page.locator(".ib-back").isVisible()) await page.locator(".ib-back").click();
