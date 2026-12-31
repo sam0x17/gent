@@ -101,7 +101,7 @@ export async function checkTimeline(page, mobile, post) {
   const roots = Array.from({length:47}, (_,i) => add("Question " + i));
   const last = roots.at(-1);
   last.needs_input = false;
-  const replies = Array.from({length:16}, (_,i) => add("Reply " + i, last));
+  const replies = Array.from({length:23}, (_,i) => add("Reply " + i, last));
   const box = page.locator(mobile ? ".ib-list" : ".feed");
   const item = (box,m) => box.locator('[data-id="' + m.id + '"]');
   const ids = box => box.locator(":scope > [data-id]").evaluateAll(rows => rows.map(r => r.dataset.id));
@@ -117,8 +117,10 @@ export async function checkTimeline(page, mobile, post) {
     } else await page.evaluate(p => window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
   };
   const earlier = box.getByRole("button",{name:mobile ? "Older threads" : "Earlier messages"});
-  const grouped = () => [false,true].flatMap(open =>
-    roots.filter(m => m.needs_input === open).map(m => m.id));
+  const grouped = () => [false,true].flatMap(open => [
+    ...roots.filter(m => m.needs_input === open),
+    ...(!mobile && last.needs_input === open ? replies : []),
+  ].map(m => m.id));
   await channel(true);
   await box.locator(".ib-section").first().waitFor();
   // No manual page expansion, including with more than one page of
@@ -129,6 +131,13 @@ export async function checkTimeline(page, mobile, post) {
   assert.deepEqual(await ids(box), grouped());
   assert.deepEqual(await box.locator(".ib-section").allTextContents(), ["Handled", "Needs input"]);
   if (!mobile) {
+    const lastControl = item(box,last).getByRole("checkbox", {name:"Handled",exact:true});
+    for (const handled of [false,true]) {
+      await lastControl.setChecked(handled);
+      await item(box,last).locator('.completion[aria-busy="false"]').waitFor();
+      assert.deepEqual(await ids(box), grouped());
+      assert.equal(await box.locator(".completion").count(), roots.length);
+    }
     const open = roots.find(m => m.needs_input);
     const control = item(box,open).getByRole("checkbox", {name:"Handled",exact:true});
     await checkTriage(page, item(box,open), open, roots.filter(m => m.needs_input).length, channel);

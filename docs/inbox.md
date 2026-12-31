@@ -20,9 +20,11 @@ The circle next to a chat’s messages uses its [Gent icon and color](providers.
 **Needs input** opens at the newest open question. Gent loads older
 questions automatically, including ones you’ve already answered. Scroll up
 past the open questions to see **Handled**. Each group runs from oldest to
-newest. Reading a question never answers it. Replies appear alongside
-new messages in Desktop. Choose **Reply** on a message to keep the
-conversation going, even after disconnecting the chat.
+newest. Reading a question never answers it. Desktop keeps your answers
+and the chat’s follow-ups in **Needs input** even after you leave and
+come back. Replies move with their question between groups. Choose
+**Reply** on a message to keep the conversation going, even after
+disconnecting the chat.
 
 ## Your profile
 
@@ -232,8 +234,8 @@ with their target message while switching views in this window. Quitting
 Desktop discards unsent drafts and work still waiting in the window.
 
 Your message appears above the composer immediately. Sending keeps
-the current room, search or **Needs input** view open. Desktop
-shows your reply for this visit even if the filter normally hides it.
+the current room, search or **Needs input** view open. In search results,
+Desktop shows your reply for this visit even if its text doesn’t match.
 After sending a reply, the composer returns to its usual destination.
 In a shared room, the next new message goes to everyone assigned to
 the tag. Select **Reply** again to follow up with just one chat.

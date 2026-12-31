@@ -993,13 +993,15 @@ window.gentInbox = (() => {
   }
   // API pages run backwards for pagination. Merge the displayed timestamps
   // without changing that cursor order, including on a partial cache hit.
-  function timeline(messages, groupQuestions = false) {
+  function timeline(messages, group) {
+    // Handled (false), open (true), then unsectioned fresh sends (null).
+    const rank = m => group(m) ?? 2;
     return messages.slice().sort((a, b) =>
-      (groupQuestions && Number(a.needs_input) - Number(b.needs_input)) ||
+      (group && rank(a) - rank(b)) ||
       a.at - b.at || a.seq - b.seq);
   }
-  function questionHeading(m) {
-    return el("h2", m.needs_input ? "Needs input" : "Handled", "ib-section");
+  function questionHeading(open) {
+    return el("h2", open ? "Needs input" : "Handled", "ib-section");
   }
   // Anchor to a visible message, not to total height. Earlier pages, a new
   // arrival and a removal can all land in the same refresh.
@@ -1050,17 +1052,24 @@ window.gentInbox = (() => {
   // Fetch both groups independently. A long archive must never push an
   // outstanding request off the first page. A concurrent change can appear
   // in both reads, so keep only one copy per ID.
-  async function questionPage(query, depth) {
+  async function questionPage(query, depth, desktopSettings) {
     // Paint the latest page of each group first. The full view follows
     // both cursors to the end, independent of read or handled state.
     // The four-card Control Center only needs the first page.
-    const [open, done] = await Promise.all([false, true].map(handled =>
-      pageThrough({...query, handled}, depth, "activity")));
+    const groups = [false, true].map(handled =>
+      pageThrough({...query, handled}, depth, "activity"));
+    // Only Desktop's full timeline needs inline replies. Check the local
+    // daemon's capabilities during an upgrade before using a new filter.
+    if (desktopSettings) groups.push(desktopSettings.then(settings =>
+      settings.question_replies ? pageThrough({...query, question_replies:true}, depth, "activity") : null));
+    const [open, done, replies] = await Promise.all(groups);
     const entries = new Map();
     for (const m of [...open.messages, ...done.messages])
       if (m.handled != null || m.question || m.secret_entry) entries.set(m.id, m);
+    for (const m of replies?.messages || [])
+      if (m.question_id) entries.set(m.id, m);
     const messages = [...entries.values()].sort((a,b) => b.seq - a.seq);
-    return {messages, next:open.next || done.next};
+    return {messages, next:open.next || done.next || replies?.next || null};
   }
   function expandHistory(version, expand) {
     requestAnimationFrame(() => {
@@ -1153,10 +1162,10 @@ window.gentInbox = (() => {
     // Root pages already contain one item per thread. In Needs input
     // each individual question gets a row, even within the same thread.
     let section;
-    for (const m of timeline(page.messages, pending)) {
+    for (const m of timeline(page.messages, pending && (m => m.needs_input))) {
       const needs = m.needs_input, unread = !m.read || m.unread_replies;
       if (pending && section !== needs) {
-        list.append(questionHeading(m));
+        list.append(questionHeading(needs));
         section = needs;
       }
       const row = button("", () => open(m));
@@ -1301,9 +1310,10 @@ window.gentInbox = (() => {
       if (!valid()) return;
       // Feed and settings are independent reads. Directory names are only
       // needed when entering settings or when the enrollment list changes.
+      const nextSettings = call("settings");
       const [next, data, rows] = await Promise.all([
-        call("settings"),
-        activity ? desktop.fetchPage() : null,
+        nextSettings,
+        activity ? desktop.fetchPage(nextSettings) : null,
         view === "settings" || (activity && !directory) ? send("directory") : null,
       ]);
       if (!valid()) return;

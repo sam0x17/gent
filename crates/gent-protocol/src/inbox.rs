@@ -127,6 +127,9 @@ pub struct Activity {
     /// Filter the question history separately from the pending-only list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handled: Option<bool>,
+    /// Page non-question replies to questions independently of the question lists.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub question_replies: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub roots: bool,
     pub unread: bool,

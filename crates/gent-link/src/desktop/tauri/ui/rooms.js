@@ -127,7 +127,7 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     targets.clear();
     tagState = null;
   }
-  function append(rows, messages, {feed, selected, article, config, parent, grouped, filtered, changed}) {
+  function append(rows, messages, {feed, selected, article, config, parent, group, filtered, changed}) {
     const tags = JSON.stringify([config.inbox, config.tag_versions, filtered]);
     if (tags !== tagState) clear();
     tagState = tags;
@@ -150,9 +150,10 @@ window.gentRooms = (api, { postTools, attachment, byTag, bindMessage, format }) 
     let section;
     for (const copies of timeline) {
       const first = copies[0];
-      if (grouped && !first.user && section !== first.needs_input) {
-        rows.push(api.questionHeading(first));
-        section = first.needs_input;
+      const open = group ? group(first) : null;
+      if (open != null && section !== open) {
+        rows.push(api.questionHeading(open));
+        section = open;
       }
       let entry = rendered.get(first.id);
       if (changed && first.id !== changed && entry) {

@@ -1,5 +1,24 @@
 use super::*;
 
+// Follow only the reply's own branch, up to the nearest question. A question
+// can itself be a reply to an ordinary post. Walk by primary key even when
+// the parent is outside the page, and use UNION to stop malformed cycles.
+const QUESTION_ANCESTOR: &str = "(
+    WITH RECURSIVE chain(id,parent,asked) AS (
+        SELECT substr(p.k,3),json_extract(p.doc,'$.reply_to'),
+               p.deleted=0 AND (json_extract(p.doc,'$.question') OR p.card IS NOT NULL)
+        WHERE json_extract(p.doc,'$.chat')=json_extract(m.doc,'$.chat')
+          AND json_extract(p.doc,'$.thread')=json_extract(m.doc,'$.thread')
+        UNION
+        SELECT substr(x.k,3),json_extract(x.doc,'$.reply_to'),
+               x.deleted=0 AND (json_extract(x.doc,'$.question') OR x.card IS NOT NULL)
+        FROM chain c JOIN human_items x ON x.k='m/'||c.parent
+        WHERE NOT c.asked AND json_extract(x.doc,'$.chat')=json_extract(m.doc,'$.chat')
+          AND json_extract(x.doc,'$.thread')=json_extract(m.doc,'$.thread')
+    )
+    SELECT id FROM chain WHERE asked
+)";
+
 impl StoreSession<'_> {
     pub(super) fn docs(&self, glob: &str) -> Result<Vec<(i64, Doc)>> {
         let mut q = self
@@ -22,7 +41,7 @@ impl StoreSession<'_> {
         let (hosts, replicas) = self.human_hosts()?;
         Ok(
             json!({"incomplete":incomplete,"inbox":self.human_scope(),"revision":revision,"handling_revision":self.mark_revision(markers::HANDLING)?,"reaction_revision":self.mark_revision(markers::REACTIONS)?,"catch_all":self.catch_all()?,
-            "default_prompt":DEFAULT_PROMPT,"tag_versions":catalog.versions,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
+            "question_replies":true,"default_prompt":DEFAULT_PROMPT,"tag_versions":catalog.versions,"tags":catalog.public_tags(),"colors":inbox::TAG_COLORS,"chats":catalog.chats,"hosts":hosts,"replicas":replicas}),
         )
     }
     pub(super) fn pending_questions(&self, chat: &str) -> Result<Vec<Value>> {
@@ -146,6 +165,7 @@ impl StoreSession<'_> {
             tag,
             pending,
             handled,
+            question_replies,
             roots,
             unread,
             search,
@@ -167,7 +187,8 @@ impl StoreSession<'_> {
         // The same conversations belong in a shared room whether collapsed
         // or inline. An agent replying to a one-off tag need not repeat it.
         // Search, unread and question filters still match individual posts.
-        let room = !activity || (open.is_none() && !unread && search.is_empty());
+        let room =
+            !activity || (open.is_none() && !question_replies && !unread && search.is_empty());
         if let (Some(filter), Some(explicit)) = (&tag_chat, &chat) {
             ensure!(filter == explicit, "chat and tag filters disagree");
         }
@@ -197,8 +218,22 @@ impl StoreSession<'_> {
         } else {
             ("", "1", "0")
         };
+        let (ancestor, replies) = if question_replies {
+            ensure!(
+                open.is_none() && !roots && thread.is_none(),
+                "incompatible question reply filters"
+            );
+            (
+                QUESTION_ANCESTOR,
+                "AND json_extract(m.doc,'$.reply_to') IS NOT NULL
+                 AND NOT json_extract(m.doc,'$.question') AND m.card IS NULL
+                 AND question_id IS NOT NULL",
+            )
+        } else {
+            ("NULL", "")
+        };
         let mut q=self.db.prepare(&format!("SELECT m.seq,m.doc,q.closed,r.seq IS NOT NULL,d.seq IS NOT NULL,m.card,
-             q.manual,{count},{extra},a.reaction,p.seq,p.doc,p.deleted
+             q.manual,{count},{extra},a.reaction,p.seq,p.doc,p.deleted,{ancestor} AS question_id
          FROM human_items m {group}
          JOIN human_questions q ON q.seq=m.seq
          LEFT JOIN human_items p ON p.k='m/'||json_extract(m.doc,'$.reply_to')
@@ -221,6 +256,7 @@ impl StoreSession<'_> {
            AND (?8 IS NULL OR EXISTS (
                 SELECT 1 FROM json_each(coalesce((SELECT doc FROM human_items
                 WHERE k='retag/'||json_extract(m.doc,'$.id')),m.doc),'$.tags') t WHERE t.value=?8))
+         {replies}
          ORDER BY m.seq DESC LIMIT 65"))?;
         let mut rows = q.query(params![
             after.unwrap_or(i64::MAX),
@@ -307,6 +343,9 @@ impl StoreSession<'_> {
                 view["chat_tag"] = json!(tag.name);
             }
             let obj = view.as_object_mut().context("invalid message")?;
+            if question_replies {
+                obj.insert("question_id".into(), json!(row.get::<_, String>(13)?));
+            }
             if activity && !roots && e.reply_to.is_some() {
                 let preview = match parent {
                     Some(Doc::Entry(p))

@@ -227,6 +227,74 @@ async fn human_threads_follow_identity_across_restart_and_unenrollment() -> Resu
     assert_eq!(items[0]["notify"], true);
     assert_eq!(items[1]["delivery"], "delivered");
     assert_eq!(items[3]["resolution"], "answered");
+    for index in 0..2 {
+        let history = owner(&mut p, index, question_replies(None))?;
+        let rows = history["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["parent"]["id"], rows[1]["id"]);
+        assert_eq!(rows[1]["id"], receipt["message_id"]);
+        for row in rows {
+            assert_eq!(row["question_id"], message_id);
+            assert_eq!(row["needs_input"], false);
+            assert!(row.get("handled").is_none());
+        }
+        let earlier = owner(&mut p, index, question_replies(rows[0]["seq"].as_i64()))?;
+        assert_eq!(earlier["messages"], json!([rows[1]]));
+        assert_eq!(owner(&mut p, index, Action::Overview)?["pending"], 0);
+    }
+    Ok(())
+}
+
+fn question_replies(after: Option<i64>) -> Action {
+    Action::Activity(gent_protocol::inbox::Activity {
+        question_replies: true,
+        after,
+        ..Default::default()
+    })
+}
+
+#[tokio::test]
+async fn human_question_replies_follow_only_the_question_branch() -> Result<()> {
+    let mut p = cluster().await?;
+    enroll(&mut p, 1, &["General"])?;
+    p.pump();
+    let mut send = |question, parent| -> Result<String> {
+        let mut action = post(question);
+        if let AgentOp::UserPost { reply_to, .. } = &mut action {
+            *reply_to = parent;
+        }
+        let result = p.agent(1, action)?;
+        p.pump();
+        Ok(result["message_id"].as_str().unwrap().to_owned())
+    };
+    let root = send(false, None)?;
+    let ask = send(true, Some(root.clone()))?;
+    let reply = send(false, Some(ask.clone()))?;
+    send(false, Some(root))?;
+    let nested = send(true, Some(reply.clone()))?;
+    let follow = send(false, Some(nested.clone()))?;
+    p.reopen(0);
+    let history = owner(&mut p, 0, question_replies(None))?;
+    let rows = history["messages"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["id"], follow);
+    assert_eq!(rows[0]["question_id"], nested);
+    assert_eq!(rows[1]["id"], reply);
+    assert_eq!(rows[1]["question_id"], ask);
+    let inbox = owner(&mut p, 0, Action::Revision)?["inbox"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    owner(
+        &mut p,
+        0,
+        Action::DeleteMessages {
+            inbox,
+            message_ids: vec![ask],
+        },
+    )?;
+    let history = owner(&mut p, 0, question_replies(None))?;
+    assert_eq!(history["messages"], json!([rows[0]]));
     Ok(())
 }
 

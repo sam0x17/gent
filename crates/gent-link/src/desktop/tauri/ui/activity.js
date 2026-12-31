@@ -15,6 +15,7 @@ window.gentActivity = (api) => {
   const outbox = window.gentOutbox(api, {
     container: () => !api.editor() && !root.hidden && feed,
     visible(m, error) {
+      if (query.pending && !query.search) return page?.messages.some(p => p.id === m.id);
       if (!query.search && !query.pending) {
         if (query.chat) return m.chat === query.chat;
         if (!query.tag) return true;
@@ -96,8 +97,8 @@ window.gentActivity = (api) => {
   const all = JSON.stringify([{}, 1, false]);
   let savedScroll, renderedKey, revealAfterLoad;
 
-  // Search and question filters can exclude a new reply. Keep a copy
-  // for this visit without changing page cursors or notification counts.
+  // Keep fresh replies above the composer for this visit, including when
+  // their question moves to Handled or a search excludes the new text.
   const sentHere = new Map();
   function leaveView() {
     outbox.leaveView();
@@ -112,11 +113,14 @@ window.gentActivity = (api) => {
     feed.scrollTop = feed.scrollHeight;
   }
   function sentPage() {
+    const privateThread = secrets.waitingThread();
+    // The unfiltered question history already includes the send and its
+    // receipt. Only private entry may still need a separate lookup.
+    if (query.pending && !query.search && settings?.question_replies && !privateThread) return;
     const jobs = outbox.inView();
     const waiting = [...sentHere.values()].filter(m => ["pending","at_node"].includes(m.delivery));
     // A request can move off the first Handled page.
     // Refresh its receipt independently of the displayed page.
-    const privateThread = secrets.waitingThread();
     if (!jobs.length && !waiting.length && !privateThread) return;
     const threads = new Set([...jobs.map(j => j.m.thread), ...waiting.map(m => m.thread)]);
     if (privateThread) threads.add(privateThread);
@@ -126,6 +130,7 @@ window.gentActivity = (api) => {
   function updateSent(sent) {
     if (!sent) return false;
     const jobs = outbox.inView();
+    if (!jobs.length && !sentHere.size) return false;
     let changed = false;
     for (const m of sent.messages) {
       if (!sentHere.has(m.id) && !jobs.some(j => outbox.matches(j, m))) continue;
@@ -142,6 +147,25 @@ window.gentActivity = (api) => {
     pages.set(id, data);
     if (pages.size > 16) pages.delete(pages.keys().next().value);
   }
+  // A first visit can start from the cached all-messages page. Only include
+  // branches whose question is actually in that page.
+  function questionPreview(messages) {
+    const ids = new Map(messages.map(m => [m.id, m]));
+    const rows = [];
+    for (const m of messages) {
+      let parent = m;
+      const seen = new Set();
+      while (parent && parent.chat === m.chat && parent.thread === m.thread && !seen.has(parent.id)) {
+        if (parent.handled != null || parent.question || parent.secret_entry) {
+          rows.push(parent === m ? m : {...m, question_id:parent.id});
+          break;
+        }
+        seen.add(parent.id);
+        parent = ids.get(parent.reply_to);
+      }
+    }
+    return rows;
+  }
   function preview(config) {
     const id = key();
     const exact = pages.get(id);
@@ -149,9 +173,9 @@ window.gentActivity = (api) => {
     const tagged = query.tag && new Set(pool?.messages.filter(m => m.tags.includes(query.tag)).map(m => m.thread));
     const matches = (m) =>
       (!query.chat || m.chat === query.chat) &&
-      (!tagged || tagged.has(m.thread)) &&
-      (!query.pending || m.handled != null || m.question || m.secret_entry);
-    const partial = pool && !query.search && pool.messages.filter(matches);
+      (!tagged || tagged.has(m.thread));
+    const partial = !exact && pool && !query.search &&
+      (query.pending ? questionPreview(pool.messages) : pool.messages).filter(matches);
     const next = exact || (partial?.length && { messages: partial, next: null });
     if (renderedKey === viewKey() && page && root.classList.contains("activity")) {
       if (jump) {
@@ -855,10 +879,10 @@ window.gentActivity = (api) => {
     compose.append(box);
     update();
   }
-  function fetchPage() {
+  function fetchPage(nextSettings) {
     const {pending, ...filters} = query;
     return Promise.all([
-      pending ? api.questionPage(filters, depth) :
+      pending ? api.questionPage(filters, depth, nextSettings) :
         api.pageThrough(filters, depth, "activity", revealAfterLoad || current()),
       mutationVersion,
       sentPage(),
@@ -877,8 +901,9 @@ window.gentActivity = (api) => {
     }
     // Keep the existing controls, selection and focus if the cached result
     // was current. A jump must still locate its target.
+    const inlineReplies = query.pending && !query.search && config.question_replies;
     const unchanged =
-      !updateSent(sent) &&
+      !updateSent(inlineReplies ? next : sent) &&
       renderedKey === viewKey() &&
       page &&
       !jump &&
@@ -900,6 +925,20 @@ window.gentActivity = (api) => {
     agents = directory.filter((c) => config.chats[c.id]?.chat_tag);
     return render(config, next, false);
   }
+  function questionGroup(ids) {
+    // Keep a fresh send and any subsequent responses above the composer
+    // until navigation. The next visit uses the question's saved section.
+    const recent = new Map();
+    for (const m of sentHere.values()) {
+      if (m.question_id) recent.set(m.question_id, Math.min(m.seq, recent.get(m.question_id) ?? Infinity));
+    }
+    return m => {
+      if (sentHere.has(m.id) || (recent.has(m.question_id) && m.seq >= recent.get(m.question_id))) return null;
+      // Inherit only the section, including during optimistic handling.
+      // A reply never gains a question's controls, read state or badge.
+      return (ids.get(m.question_id) || m).needs_input;
+    };
+  }
   function render(config, next, cached, changed) {
     settings = config;
     sourcePage = next;
@@ -908,10 +947,14 @@ window.gentActivity = (api) => {
       if (settings.chats[m.chat]?.chat_tag && !agents.some((a) => a.id === m.chat))
         agents.push({ id: m.chat, name: m.name });
     const originals = next.messages;
+    const ids = new Map(next.messages.map(m => [m.id, m]));
     const extra = sentHere.size
-      ? [...sentHere.values()].filter(m => !removing.has(m.id) && !next.messages.some(p => p.id === m.id))
+      ? [...sentHere.values()].filter(m => !removing.has(m.id) && !ids.has(m.id))
       : [];
-    if (extra.length) next = {...next, messages:next.messages.concat(extra)};
+    if (extra.length) {
+      next = {...next, messages:next.messages.concat(extra)};
+      for (const m of extra) ids.set(m.id, m);
+    }
     const reading = jump ? null : api.readingPosition(feed, changed);
     const fields = () => [
       ...compose.querySelectorAll(".reply-form input,.reply-form select,.reply-form textarea"),
@@ -927,17 +970,16 @@ window.gentActivity = (api) => {
       editing = false;
     }
     renderedKey = viewKey();
-    const grouped = query.pending && !query.search;
-    const messages = api.timeline(originals, grouped);
+    const group = query.pending && !query.search && questionGroup(ids);
+    const messages = api.timeline(originals, group);
     if (extra.length) messages.push(...api.timeline(extra));
     const rows = [];
     if (page.next && !query.pending) rows.push(button("Earlier messages", () => {
       depth++;
       return reload();
     }, "earlier"));
-    const ids = new Map(page.messages.map(m => [m.id, m]));
     rooms.append(rows, messages, {
-      feed, selected, grouped, config:settings, article, changed, filtered:!!(query.search || query.pending),
+      feed, selected, group, config:settings, article, changed, filtered:!!(query.search || query.pending),
       parent(m) {
         if (removing.has(m.reply_to)) return;
         const p = ids.get(m.reply_to);
@@ -1159,7 +1201,7 @@ window.gentActivity = (api) => {
     const visibleRows = quickRows.filter(m => !removing.has(m.id)).map(projected);
     if (!visibleRows.length && !quickError)
       dock.append(el("p", overview ? "No messages here." : "Checking Inbox…", "muted"));
-    const recent = api.timeline(visibleRows, quickFilter === "pending").slice(-4);
+    const recent = api.timeline(visibleRows, quickFilter === "pending" && (m => m.needs_input)).slice(-4);
     for (const m of recent) {
       const review = async () => {
         center().navigate("inbox");

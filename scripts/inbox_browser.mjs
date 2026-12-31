@@ -1564,10 +1564,11 @@ async function desktop() {
   await parent.locator(".post-text").filter({hasText:"No"}).waitFor();
   assert.equal(await parent.locator(".reactions").count(),0);
   assert.match(await parent.locator(".quote").innerText(), /Run tests/);
+  const answerId = await parent.getAttribute("data-id");
   const originalId = await page.evaluate(async id => {
     const {result} = await window.fixtureInbox({action:{kind:"activity"}});
     return result.messages.find(m => m.id === id).reply_to;
-  }, await parent.getAttribute("data-id"));
+  }, answerId);
   assert.equal(await search.inputValue(),"");
   assert.equal(await page.locator(".thread-feed,.thread-heading,.thread-link").count(),0);
   assert.ok(await page.locator(".feed .post").count() > 3);
@@ -1621,17 +1622,31 @@ async function desktop() {
   await page.locator('#refresh[aria-busy="false"]').waitFor();
   const answered = page.locator('.feed .post[data-id="' + originalId + '"]');
   const handled = answered.getByRole("checkbox", {name:"Handled",exact:true});
+  const answer = page.locator('.feed .post[data-id="' + answerId + '"]');
+  async function checkAnswers() {
+    for (const row of [answer, follow, attached]) {
+      await row.waitFor({state:"attached"});
+      assert.equal(await row.count(),1);
+      assert.equal(await row.locator(".completion").count(),0);
+    }
+  }
   assert.equal(await answered.getByRole("checkbox", {name:"Read",exact:true}).count(), 0);
   await answered.getByText("Answered", {exact:true}).waitFor();
+  await checkAnswers();
+  await attached.locator(".quote").click();
+  assert.equal(await follow.evaluate(el => el.classList.contains("located")),true);
+  assert.equal(await page.locator('#side-list [title="Needs input"][aria-current=true]').count(),1);
   await answered.getByRole("button",{name:"Show in timeline"}).click();
   await page.locator('.post.located[data-id="' + originalId + '"]').waitFor();
   await page.locator("#go-back").click();
   await page.locator('#side-list [title="Needs input"][aria-current=true]').waitFor();
   await page.locator('#refresh[aria-busy="false"]').waitFor();
+  await checkAnswers();
   assert.equal(await handled.isChecked(),true);
   assert((await handled.boundingBox()).width >= 32);
   await handled.uncheck();
   await answered.getByText("Follow-up", {exact:true}).waitFor();
+  await checkAnswers();
   assert.equal(await answered.locator(".inline-choices").count(),0);
   await handled.check();
   await answered.getByText("Answered", {exact:true}).waitFor();
@@ -1763,6 +1778,7 @@ async function alerts() {
       cursor = 0;
     const settings = () => ({
       revision,
+      question_replies:true,
       handling_revision:handling,
       inbox: "test",
       tags: { general: {}, "all-messages": {} },
@@ -1820,7 +1836,9 @@ async function alerts() {
             (!a.unread || (!m.user && !m.read)) &&
             (!a.roots || m.thread === m.id) && (!a.after || m.seq < a.after))
           .map(m => m.question || m.secret_entry ? {...m,handled:!m.needs_input} : m)
-          .filter(m => a.handled == null || m.handled === a.handled);
+          .filter(m => a.handled == null || m.handled === a.handled)
+          .filter(m => !a.question_replies || (!m.question && m.reply_to && m.thread !== m.id))
+          .map(m => a.question_replies ? {...m,question_id:m.thread} : m);
         return {messages:messages.slice(0,limit), next:messages.length > limit ? messages[limit-1].seq : null};
       }
       const item = pending.find((m) => m.id === a.message_id);
@@ -2119,8 +2137,27 @@ async function alerts() {
       assert.equal(ask.needs_input, true);
       await question.locator(".attention").waitFor();
       assert.equal(await feed.locator(".post").count(),total);
+      // Answer with other open requests still below Handled. The committed
+      // row must replace the local send once, then survive a new visit.
+      await question.locator(".inline-choices").getByText("Yes",{exact:true}).click();
+      const saved = feed.locator(".post:not(.outgoing-row)").filter({
+        has:page.locator(".post-text").getByText("Yes", {exact:true}),
+      });
+      await saved.waitFor();
+      await page.evaluate(() => window.gentInbox.load());
+      assert.equal(await feed.locator(".outgoing-row").count(), 0);
+      assert.equal(await saved.evaluate(row => row === row.parentElement.lastElementChild), true);
+      const savedId = await saved.getAttribute("data-id");
+      await page.evaluate(() => window.gentInbox.desktop.channel({}));
+      await page.evaluate(() => window.gentInbox.desktop.channel({pending:true}));
+      await saved.waitFor();
+      assert.equal(await saved.getAttribute("data-id"),savedId);
+      assert.equal(await handled.isChecked(),true);
+      assert.equal(await feed.locator(".post").count(),total + 1);
+      assert.match(await saved.locator(".quote").innerText(), /Build 5/);
+      console.log("Needs input retained the submitted answer across refresh and navigation");
       const legacy = update("Older #general reference and #all-messages");
-      await question.locator(".attention").waitFor();
+      await question.getByText("Answered", {exact:true}).waitFor();
       await page.evaluate(() => window.gentInbox.desktop.channel({chat:"builder"}));
       for (const name of ["#general","#all-messages"]) {
         const row = feed.locator('[data-id="' + legacy.id + '"]');
@@ -2135,7 +2172,7 @@ async function alerts() {
     pending.length = 0;
     limit = 20;
     await checkTimeline(page, mobile, post);
-    assert.equal(replies.length,1);
+    assert.equal(replies.length,mobile ? 1 : 2);
     assert.deepEqual(errors, []);
     console.log(
       mobile ? "Paired web" : "Desktop",
