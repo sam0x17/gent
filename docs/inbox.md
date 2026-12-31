@@ -196,8 +196,12 @@ For a service account the daemon checks access online before saving.
 Other devices receive the change through background sync. A slow or offline
 peer does not hold up local confirmation.
 
-Only open questions count toward the Needs input badge. Replying or
-resolving a question in its original chat also marks it handled.
+Only open questions count toward the Needs input badge. Desktop keeps the
+latest open questions, handled questions and replies ready in memory, even
+on another tab or with the window hidden. Opening **Needs input** shows
+them immediately while older history loads. Background updates leave
+messages unread. Replying or resolving a question in its original chat
+also marks it handled.
 A submitted form stays closed and private entry cannot be repeated this
 way.
 The CLI's `gent inbox list --pending` shows only open questions.

@@ -1,5 +1,95 @@
 import assert from "node:assert/strict";
 
+// Hold the foreground read so only data obtained in the background can
+// satisfy the first paint. No polling timer or second click can help.
+export async function checkBackgroundQuestions(page, post) {
+  const ask = text => Object.assign(post(text), {notify:false});
+  const channel = pending => page.evaluate(p => window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
+  const row = m => page.locator('.feed .post[data-id="' + m.id + '"]');
+  const badge = page.locator("#side-list [data-pending] .badge");
+  const before = ask("First question");
+  await channel(true);
+  await row(before).waitFor();
+  await channel(false);
+  await page.evaluate(async () => {
+    window.pauseInboxTimer = true;
+    window.gentInbox.desktop.idle();
+    await window.gentInbox.desktop.sync(await window.mock({action:{kind:"revision"}}));
+    const send = window.gent.send;
+    window.restoreQuestionReads = () => { window.gent.send = send; };
+    window.gent.send = async packet => {
+      if (packet.request?.action?.kind !== "settings" || !window.holdSettings) return send(packet);
+      const result = await window.mock(packet.request);
+      await new Promise(resolve => { window.releaseSettings = resolve; });
+      dispatchEvent(new CustomEvent("gent-message", {
+        detail:{page:"inbox", ticket:packet.ticket, result},
+      }));
+    };
+  });
+  const checkBadge = n => page.waitForFunction(n =>
+    document.querySelector("#side-list [data-pending] .badge")?.textContent === String(n), n);
+  await checkBadge(1);
+  const second = ask("Question behind a page of chatter");
+  for (let i=0; i<22; i++) Object.assign(ask("Update " + i), {needs_input:false,question:false,fields:[]});
+  await page.evaluate(() => window.changed());
+  await checkBadge(2);
+  const firstPaint = async m => {
+    const ids = await page.evaluate(() => {
+      window.holdSettings = true;
+      document.querySelector("#side-list [data-pending]").click();
+      return [...document.querySelectorAll(".feed .post")].map(row => row.dataset.id);
+    });
+    assert(ids.includes(m.id), "missing on first paint: " + m.text);
+    await page.waitForFunction(() => !!window.releaseSettings);
+  };
+  const release = async () => {
+    await page.evaluate(() => {
+      window.holdSettings = false;
+      window.releaseSettings();
+      delete window.releaseSettings;
+    });
+    await page.locator('#refresh[aria-busy="false"]').waitFor();
+  };
+  await firstPaint(second);
+  await release();
+  await channel(false);
+  await page.evaluate(() => dispatchEvent(new CustomEvent("gent-message",{detail:{visible:false}})));
+  const hidden = ask("While the window is hidden");
+  await page.evaluate(() => window.changed());
+  await checkBadge(3);
+  assert.equal(hidden.read,false);
+  await page.evaluate(() => dispatchEvent(new CustomEvent("gent-message",{detail:{visible:true}})));
+  await firstPaint(hidden);
+  // A newer change must reach an already open view during a slow refresh.
+  const newest = ask("During a slow foreground read");
+  await page.evaluate(() => window.changed());
+  await checkBadge(4);
+  assert.equal(await row(newest).count(),1);
+  await release();
+  assert.equal(await row(newest).count(),1);
+  assert.equal(await badge.textContent(),"4");
+  // Switching tabs leaves the previous feed mounted. Its draft should
+  // survive, but the next visit must show the newly counted question.
+  await row(second).getByRole("button",{name:"Reply",exact:true}).click();
+  const draft = page.locator(".compose-bar textarea");
+  await draft.fill("Unsent notes");
+  await page.evaluate(() => document.getElementById("tab-dashboard").click());
+  const away = ask("Arrived on another tab");
+  await page.evaluate(() => window.changed());
+  await page.waitForFunction(() => document.querySelector("#tab-inbox .badge")?.textContent === "5");
+  const visible = await page.evaluate(id => {
+    window.holdSettings = true;
+    document.getElementById("tab-inbox").click();
+    return !!document.querySelector('.feed .post[data-id="' + id + '"]');
+  },away.id);
+  assert(visible,"a mounted feed hid the cached question on return");
+  assert.equal(await draft.inputValue(),"Unsent notes");
+  await page.waitForFunction(() => !!window.releaseSettings);
+  await release();
+  await page.evaluate(() => { window.restoreQuestionReads(); window.pauseInboxTimer = false; });
+  console.log("Needs input first paint, hidden window and late foreground read passed");
+}
+
 // Keep the write outstanding while navigating and refreshing. Don't use a
 // timing threshold: every visible change must precede the save receipt.
 async function checkTriage(page, question, open, count, channel) {
@@ -11,6 +101,8 @@ async function checkTriage(page, question, open, count, channel) {
     window.gentInbox.desktop.idle();
     await window.gentInbox.desktop.sync(await window.mock({action:{kind:"revision"}}));
     const send = window.gent.send;
+    const timer = window.setTimeout;
+    let deferred;
     window.triageCalls = [];
     window.gent.send = async packet => {
       const a = packet.request?.action;
@@ -22,13 +114,24 @@ async function checkTriage(page, question, open, count, channel) {
         if (result === "peer") {
           const receipt = await window.mock(packet.request);
           await window.mock({action:{...a, handled:!a.handled}});
-          await window.gentInbox.load();
+          // Deliver the previous refusal's delayed refresh while a newer
+          // read is collecting the peer edit. It must not cancel that read.
+          const newer = window.gentInbox.load();
+          window.setTimeout = timer;
+          deferred?.();
+          await newer;
           dispatchEvent(new CustomEvent("gent-message", {
             detail:{page:"inbox", ticket:packet.ticket, result:receipt},
           }));
           return;
         }
         if (result !== true) {
+          if (result === "Fixture refused handling") {
+            window.setTimeout = (fn, delay, ...args) => {
+              if (delay !== 24) return timer(fn, delay, ...args);
+              deferred = () => fn(...args);
+            };
+          }
           dispatchEvent(new CustomEvent("gent-message", {
             detail:{page:"inbox", ticket:packet.ticket, error:result},
           }));
@@ -38,6 +141,7 @@ async function checkTriage(page, question, open, count, channel) {
       return send(packet);
     };
     window.endTriage = () => {
+      window.setTimeout = timer;
       window.gent.send = send;
       window.pauseInboxTimer = false;
     };

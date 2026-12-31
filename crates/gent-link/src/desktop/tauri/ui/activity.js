@@ -95,6 +95,7 @@ window.gentActivity = (api) => {
   // loading instead of replacing them with a preview of the first page.
   const viewKey = () => JSON.stringify([query, !!center().chat()]);
   const all = JSON.stringify([{}, 1, false]);
+  const questions = JSON.stringify([{pending:true}, 1, false]);
   let savedScroll, renderedKey, revealAfterLoad;
 
   // Keep fresh replies above the composer for this visit, including when
@@ -142,10 +143,18 @@ window.gentActivity = (api) => {
     return changed;
   }
   function remember(id, data) {
-    if (data.messages.length > 128) return;
+    // The first Needs input snapshot combines three 64-row pages.
+    if (data.messages.length > (id === questions ? 192 : 128)) return;
     pages.delete(id);
     pages.set(id, data);
-    if (pages.size > 16) pages.delete(pages.keys().next().value);
+    if (pages.size > 16) {
+      // The sidebar counts stay on screen while visiting individual rooms.
+      for (const key of pages.keys()) {
+        if (key === all || key === questions) continue;
+        pages.delete(key);
+        break;
+      }
+    }
   }
   // A first visit can start from the cached all-messages page. Only include
   // branches whose question is actually in that page.
@@ -166,10 +175,20 @@ window.gentActivity = (api) => {
     }
     return rows;
   }
+  // Open questions have their own cursor. The newest page of ordinary
+  // activity can be entirely replies or chatter, even with a red badge.
+  // Keep history and drafts mounted while the full timeline catches up.
+  function withLatest(base, fresh) {
+    const rows = new Map(base.messages.map(m => [m.id, m]));
+    for (const m of fresh.messages) rows.set(m.id, m);
+    return {...base, messages:[...rows.values()]};
+  }
+  const needsInput = () => query.pending && !query.search && !query.chat && !query.tag;
   function preview(config) {
+    config ??= settings;
     const id = key();
-    const exact = pages.get(id);
-    const pool = pages.get(all) || pages.get("recent");
+    const exact = needsInput() ? pages.get(questions) : pages.get(id);
+    const pool = pages.get(all);
     const tagged = query.tag && new Set(pool?.messages.filter(m => m.tags.includes(query.tag)).map(m => m.thread));
     const matches = (m) =>
       (!query.chat || m.chat === query.chat) &&
@@ -179,6 +198,9 @@ window.gentActivity = (api) => {
     const next = exact || (partial?.length && { messages: partial, next: null });
     if (renderedKey === viewKey() && page && root.classList.contains("activity")) {
       if (jump) {
+        // Returning from another Desktop tab reuses the mounted feed.
+        // Preserve older rows, including the current reply target.
+        if (exact && (needsInput() || id === all)) render(config, withLatest(sourcePage, exact), true);
         feed.scrollTop = feed.scrollHeight;
         anchored = true;
       }
@@ -900,11 +922,20 @@ window.gentActivity = (api) => {
         api.pageThrough(filters, depth, "activity", revealAfterLoad || current()),
       mutationVersion,
       sentPage(),
+      pages.get(questions),
     ]);
   }
-  function load(config, [next, version, sent], directory) {
+  function load(config, [next, version, sent, prior], directory) {
     // A page fetched before a read or deletion can contain stale rows.
     if (version !== mutationVersion) return reload();
+    // A background snapshot may have reached the badge after this page
+    // started reading. Don't let a late answer hide its questions.
+    const snapshot = pages.get(questions);
+    if (needsInput() && snapshot && prior !== snapshot && overview) {
+      if (config.revision < overview.revision || config.handling_revision < overview.handling_revision) return reload();
+      if (config.revision === overview.revision && config.handling_revision === overview.handling_revision)
+        next = withLatest(next, snapshot);
+    }
     // A peer may have deleted this filter while its messages were loading.
     // The separate Chats view can always show history by chat ID.
     if ((query.tag && !Object.hasOwn(config.tags, query.tag)) ||
@@ -1113,7 +1144,7 @@ window.gentActivity = (api) => {
   }
   function expired() {
     const due = api.entryExpired;
-    if (quickRows.some(due)) lastRevision = null;
+    if (quickRows.some(due) || pages.get(questions)?.messages.some(due)) lastRevision = null;
     return page?.messages.some(due);
   }
   let syncing;
@@ -1142,24 +1173,38 @@ window.gentActivity = (api) => {
   }
   async function loadOverview(info, version) {
     try {
-      const [totals, recent] = await Promise.all([
-        call("overview"),
-        quickFilter === "pending" ? api.questionPage({}, 1) : call("activity"),
-      ]);
+      const totals = await call("overview");
       if (version !== generation || totals.inbox !== info.inbox) return;
-      quickRows = recent.messages || [];
+      // Read after the count so every counted arrival is already committed.
+      // Warm only the first page of each group, even in a hidden window.
+      const startup = Promise.resolve(api.config() || settings || api.readSettings());
+      const [recent, pending, initial] = await Promise.all([
+        call("activity"),
+        api.questionPage({}, 1, startup),
+        startup,
+      ]);
+      if (version !== generation || initial.inbox !== info.inbox) return;
+      settings ??= initial;
+      quickRows = quickFilter ? pending.messages.filter(m => !m.question_id) : recent.messages;
       outbox.reconcile(quickRows, true);
-      if (!quickFilter) remember("recent", recent);
+      remember(all, recent);
+      remember(questions, pending);
       quickError = null;
       overview = totals;
       lastRevision = {...info};
+      if (needsInput() && !api.editor() && !root.hidden && renderedKey === viewKey() && sourcePage) {
+        const mounted = new Set(sourcePage.messages.map(m => m.id));
+        if (settings.revision < totals.revision || settings.handling_revision < totals.handling_revision ||
+            pending.messages.some(m => m.needs_input && !mounted.has(m.id))) {
+          render(settings, withLatest(sourcePage, pending), true);
+        }
+      }
       center().overview(totals);
     } catch (e) {
       if (version !== generation) return;
       lastRevision = undefined;
-      quickRows = [];
       quickError = e.message;
-      center().overview({ inbox: info.inbox });
+      center().overview(overview || { inbox: info.inbox });
     }
   }
   function reveal(id) {
@@ -1196,7 +1241,7 @@ window.gentActivity = (api) => {
       const b = button(label, async () => {
         if (quickFilter === key) return;
         quickFilter = key;
-        const pool = (pages.get("recent") || pages.get(all))?.messages || [];
+        const pool = (pages.get(key ? questions : all) || pages.get(all))?.messages || [];
         quickRows = pool.filter(m => !key || m.handled != null || m.question || m.secret_entry);
         lastRevision = null;
         center().paintDock();

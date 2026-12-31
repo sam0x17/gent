@@ -109,7 +109,11 @@ window.gentInbox = (() => {
   function receive(m) {
     if (m.changed === true && !m.ticket) {
       dirty = true;
-      checkChanges();
+      // A full history read may still be paging through older replies.
+      // Keep the badge and the first page moving independently. Leave
+      // dirty set so the normal poll also reconciles alerts and deletions.
+      if (polling || refreshing) void refreshOverview();
+      else checkChanges();
       return;
     }
     const done = tickets.get(m.ticket);
@@ -1279,19 +1283,35 @@ window.gentInbox = (() => {
   }
   // Combine receipts that arrive in a burst. Only refresh the current
   // activity view. A late write must never navigate back over another page.
-  let nextRefresh;
+  let nextRefresh, refreshGeneration, overviewRead;
+  function refreshOverview() {
+    if (!desktop) return;
+    return overviewRead ??= call("revision").then(info => {
+      if (info.inbox === scope) return desktop.sync(info);
+    }).catch(() => {
+      // Keep the last good snapshot. The next poll retries the read.
+    }).finally(() => { overviewRead = null; });
+  }
   function refreshActivity() {
+    refreshGeneration = generation;
     nextRefresh ??= new Promise(resolve => setTimeout(resolve, 24)).then(() => {
       nextRefresh = null;
-      const page = !root.hidden && view === "list" ? load() : null;
+      // A newer navigation or read already covers the write. Starting a
+      // second read here would discard the first one's peer edits.
+      const page = generation === refreshGeneration && !root.hidden && view === "list" ? load() : null;
       // Refresh badges alongside the page after a write, even when the
       // Inbox is already visible. Keep both reads off the click path.
-      const counts = desktop && desktopVisible && call("revision").then(info => {
-        if (info.inbox === scope) return desktop.sync(info);
-      }).catch(fail);
-      return Promise.all([page, counts]);
+      return Promise.all([page, refreshOverview()]);
     });
     return nextRefresh;
+  }
+  async function readSettings() {
+    const next = await call("settings");
+    // Keep reserved feed names out of the shared-tag UI without
+    // changing saved subscriptions on an unrelated edit.
+    for (const name of Object.keys(next.tags))
+      if (tags.isAll(name)) delete next.tags[name];
+    return next;
   }
   async function load() {
     if (view !== "settings") updateEditor = null;
@@ -1336,7 +1356,7 @@ window.gentInbox = (() => {
       if (!valid()) return;
       // Feed and settings are independent reads. Directory names are only
       // needed when entering settings or when the enrollment list changes.
-      const nextSettings = call("settings");
+      const nextSettings = readSettings();
       const [next, data, rows] = await Promise.all([
         nextSettings,
         activity ? desktop.fetchPage(nextSettings) : null,
@@ -1344,10 +1364,6 @@ window.gentInbox = (() => {
       ]);
       if (!valid()) return;
       if (checkScope(next.inbox)) return load();
-      // Keep reserved feed names out of the shared-tag UI without
-      // changing saved subscriptions on an unrelated edit.
-      for (const name of Object.keys(next.tags))
-        if (tags.isAll(name)) delete next.tags[name];
       if (
         cachedSettings &&
         (editingSettings ||
@@ -1651,7 +1667,7 @@ window.gentInbox = (() => {
       if (desktop && desktopVisible) void window.gentOwner.refresh(info, call);
       await checkDeletions(info);
       const expired = desktop ? desktop.expired() : pairedPage?.messages.some(entryExpired);
-      if (desktop && desktopVisible) void desktop.sync(info);
+      if (desktop) void desktop.sync(info);
       const needsPage = () => view === "list" && !root.hidden &&
         (expired || outbox.needsRefresh() || error.dataset.refresh || config?.revision !== info.revision ||
          (config?.handling_revision !== info.handling_revision && !desktop?.savingHandling()) ||
@@ -1725,6 +1741,7 @@ window.gentInbox = (() => {
         entryExpired,
         pageThrough,
         questionPage,
+        readSettings,
         directory: () => directory,
         draftFor,
         forgetMessages,

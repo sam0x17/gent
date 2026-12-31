@@ -1,7 +1,7 @@
 import { privateFixture } from "./private_entry_browser.mjs";
 import { ownerProfile } from "./owner_profile_browser.mjs";
 import { messageFormatting } from "./message_format_browser.mjs";
-import { checkTimeline } from "./inbox_timeline_browser.mjs";
+import { checkBackgroundQuestions, checkTimeline } from "./inbox_timeline_browser.mjs";
 // Optional end-to-end tests run by smoke_inbox.py --browser. Install
 // playwright-core outside the repository and set NODE_PATH and CHROME.
 import { createRequire } from "node:module";
@@ -2246,6 +2246,10 @@ async function alerts() {
     pending.length = 0;
     limit = 20;
     await checkTimeline(page, mobile, post);
+    if (!mobile) {
+      pending.length = 0;
+      await checkBackgroundQuestions(page, post);
+    }
     assert.equal(replies.length,mobile ? 1 : 2);
     assert.deepEqual(errors, []);
     console.log(
