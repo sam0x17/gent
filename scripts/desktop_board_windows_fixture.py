@@ -5,7 +5,7 @@ import subprocess
 
 import pyatspi
 from desktop_tray_fixture import TrayHost
-from desktop_webkit_fixture import Gdk, GdkX11, find, pointer_click, visible_windows, wait_for
+from desktop_webkit_fixture import Gdk, GdkX11, find, pointer_click, tray_content, visible_windows, wait_for
 from mcp_client import Client
 
 
@@ -116,7 +116,11 @@ def drag(process, document, order, *, cancel, from_title=False, columns=1):
 def open_panel(process, tray):
     tray.activate(60, 16)
     wait_for(process, lambda: visible_windows("Gent Dashboards"), "mapped mini dashboard")
-    return document_for(control(process, "Close dashboard panel"))
+    # A close button from the previous presenter can still have a stale
+    # accessibility parent during restart. Find both controls in the live view.
+    _, document = wait_for(process, lambda: tray_content("Open Gent Desktop", BUTTON),
+                           "live mini dashboard toolbar")
+    return document
 
 
 def fullscreen_window(xid):

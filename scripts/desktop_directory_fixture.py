@@ -93,10 +93,17 @@ def keyboard_menu(process, remote):
     field.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
     pointer_click(field)
     wait_for(process, lambda: field.getState().contains(pyatspi.STATE_FOCUSED), "node filter focused")
-    trigger = wait_for(process, lambda: find(None, f"More actions for {remote['name']} ({remote['id']})",
-                                              exact=True, showing=False), "remote node menu trigger")
-    trigger.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
-    assert trigger.queryComponent().grabFocus()
+    label = f"{remote['name']} ({remote['id']})"
+    trigger = wait_for(process, lambda: find(None, "More actions for " + label, exact=True, showing=False),
+                       "remote node menu trigger")
+    # Prove that real X11 keyboard input reaches this WebKit row. The menu
+    # trigger is the previous tab stop from the row's Remove button.
+    adjacent = wait_for(process, lambda: find(None, "Remove node " + label, exact=True, showing=False),
+                        "remote node's adjacent action")
+    adjacent.queryComponent().scrollTo(pyatspi.SCROLL_ANYWHERE)
+    assert adjacent.queryComponent().grabFocus()
+    wait_for(process, lambda: adjacent.getState().contains(pyatspi.STATE_FOCUSED), "adjacent action focused")
+    subprocess.run(["xdotool", "key", "--clearmodifiers", "shift+Tab"], check=True)
     # AT-SPI reports focus before WebKit has finished scrolling the narrow
     # table. Wait for two matching screen positions before sending the one
     # real ArrowDown, otherwise its menu can open outside the scrollport.
