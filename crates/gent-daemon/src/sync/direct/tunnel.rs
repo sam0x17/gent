@@ -12,6 +12,7 @@ use tokio::{
     sync::OwnedSemaphorePermit,
 };
 use uuid::Uuid;
+mod monitor;
 mod pty;
 mod route;
 use route::Route;
@@ -90,26 +91,6 @@ impl Peer {
             }
         })
         .await
-    }
-
-    async fn monitor(
-        &self,
-        store: SharedStore,
-        conn: &Connection,
-        req: Option<&Request>,
-        permit: OwnedSemaphorePermit,
-    ) -> Result<()> {
-        let mut online = Instant::now() + Duration::from_secs(30);
-        loop {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            ensure!(!permit.semaphore().is_closed(), "daemon stopping");
-            self.verify(store.clone(), conn, Check::Established(req.cloned()))
-                .await?;
-            if Instant::now() >= online {
-                tokio::time::timeout(OPERATION, self.admit(store.clone())).await??;
-                online = Instant::now() + Duration::from_secs(30);
-            }
-        }
     }
 }
 

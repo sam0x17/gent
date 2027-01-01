@@ -26,11 +26,18 @@ startup files. Zsh reads `.zshrc`. Bash reads its login profile and reads
 `.bashrc` when that profile sources it. Gent doesn't edit any startup files.
 
 An interactive `gent shell` has no idle time limit. You can leave it at a
-prompt without sending keystrokes. Both machines must stay online and able to
-verify access. A lost connection, daemon restart, revoked grant or the login
-shell's own timeout can end the session. For work that needs to survive a
-disconnect, start `tmux` or `screen` on the destination. Chat sessions opened
-with the `gent_shell` tool expire after five minutes without a tool interaction.
+prompt or watch a running command without sending keystrokes. Both machines
+must stay online and able to verify access. During a session Gent retries a
+temporary failure of the online access check up to twice within the original
+deadline. Local grant checks continue throughout. A refusal ends the session
+immediately. Gent never replays terminal input.
+
+A lost connection, daemon restart, revoked grant or the login shell's own
+timeout can still end the session. For work that needs to survive a disconnect,
+start `tmux` or `screen` on the destination. After reconnecting, use
+`tmux attach` or `screen -r` to return to a running session. Chat sessions
+opened with the `gent_shell` tool expire after five minutes without a tool
+interaction.
 
 ## Using your SSH agent in the shell
 

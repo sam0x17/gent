@@ -115,7 +115,7 @@ impl Relay {
         send(request, self.scope.as_ref()).await
     }
 
-    async fn admit(&self, scope: &Scope, configuration: &Notify) -> Result<()> {
+    pub(super) async fn admit(&self, scope: &Scope, configuration: &Notify) -> Result<()> {
         let path = if scope.peers.is_empty() {
             "v1/configuration/admission/self"
         } else {
@@ -139,6 +139,14 @@ impl Relay {
             "service data admission requires a relay upgrade ({})",
             response.status()
         );
+        // Retain a typed status for established Shell sessions. Never infer
+        // retryability from relay text or include the request URL.
+        response
+            .error_for_status_ref()
+            .map_err(reqwest::Error::without_url)
+            .with_context(|| {
+                format!("service data admission unavailable ({})", response.status())
+            })?;
         ensure!(
             response.status() == StatusCode::NO_CONTENT,
             "service data admission unavailable ({})",
