@@ -581,6 +581,7 @@ async fn pruned_remote_request_cannot_return_with_original_or_rewritten_timestam
         .unwrap();
     pair.pump();
     assert_eq!(pair.retire_history(1)["messages_removed"], 1);
+    let retired_at = requests::diagnostic_clock(&pair.stores[1].db, now()).unwrap();
     let state = pair.stores[1].identity.state(&pair.stores[1].db).unwrap();
     let renewal = state
         .renew(
@@ -588,7 +589,7 @@ async fn pruned_remote_request_cannot_return_with_original_or_rewritten_timestam
                 .identity
                 .signing_owner(&pair.stores[0].db)
                 .unwrap(),
-            (now() + 9 * 86400) as u64,
+            retired_at as u64,
         )
         .unwrap();
     pair.stores[1]
@@ -601,7 +602,7 @@ async fn pruned_remote_request_cannot_return_with_original_or_rewritten_timestam
         let mut record: Record = serde_json::from_slice(&body).unwrap();
         if rewrite {
             if let Event::Message { message, .. } = &mut record.event {
-                message.created_at = now() + 9 * 86400;
+                message.created_at = retired_at;
                 message.expires_at = message.created_at + EXCHANGE_TTL_SECONDS;
             } else {
                 panic!("expected message");

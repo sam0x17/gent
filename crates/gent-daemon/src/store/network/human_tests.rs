@@ -438,9 +438,11 @@ async fn human_late_follow_up_keeps_thread_and_an_ordinary_reply_returns_once() 
     // Only fresh authority can admit a new reply into this surviving thread.
     assert!(list(&mut p, 0).is_err());
     let node = &p.stores[0];
+    // Use the request clock advanced by retire_history. Adding nine days to
+    // a second wall-clock sample can put the renewal in the node's future.
     let renewal = node.identity.state(&node.db)?.renew(
         &node.identity.signing_owner(&node.db)?,
-        (now() + 9 * 86400) as u64,
+        requests::diagnostic_clock(&node.db, now())? as u64,
     )?;
     node.identity.apply(&node.db, renewal)?;
     p.reopen(0);
