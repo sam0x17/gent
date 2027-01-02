@@ -1,5 +1,56 @@
 import assert from "node:assert/strict";
 
+// Answer twice without leaving Needs input. The first reply must settle
+// into history as soon as newer messages arrive, even before navigation.
+export async function checkAnswerOrder(page, post, messages, minute) {
+  const feed = page.locator("#inbox .feed");
+  const ask = text => Object.assign(post(text), {notify:false, read:true});
+  const row = m => feed.locator('.post[data-id="' + m.id + '"]');
+  const order = () => feed.locator(":scope > .post .post-text").allTextContents();
+  const load = () => page.evaluate(() => window.gentInbox.load());
+  const visit = pending => page.evaluate(p =>
+    window.gentInbox.desktop.channel(p ? {pending:true} : {}), pending);
+  async function answer(m, choice) {
+    await row(m).locator(".inline-choices").getByText(choice, {exact:true}).click();
+    await feed.locator(".post:not(.outgoing-row) .post-text").getByText(choice, {exact:true}).waitFor();
+    await load();
+  }
+  minute(37);
+  const first = ask("First question");
+  await visit(true);
+  minute(38);
+  await answer(first, "No");
+  const reply = messages[0];
+  assert.equal(reply.reply_to, first.id);
+  minute(41);
+  const middle = Object.assign(ask("Completed request"), {needs_input:false,fields:[]});
+  minute(46);
+  const next = Object.assign(ask("Second question"), {thread:first.thread, reply_to:reply.id});
+  await load();
+  const history = [first.text, "No", middle.text, next.text];
+  assert.deepEqual(await order(), history);
+  minute(48);
+  await answer(next, "Yes");
+  history.push("Yes");
+  assert.deepEqual(await order(), history);
+  // A partial read may temporarily omit an accepted reply. The retained
+  // copy belongs in the same position, including when it reappears.
+  const index = messages.indexOf(reply);
+  messages.splice(index, 1);
+  await load();
+  assert.deepEqual(await order(), history);
+  messages.splice(index, 0, reply);
+  // The clock can tie. A later sequence still goes after the answer.
+  const latest = ask("New open question");
+  await load();
+  history.push(latest.text);
+  assert.deepEqual(await order(), history);
+  await visit(false);
+  await visit(true);
+  assert.deepEqual(await order(), history);
+  console.log("Needs input kept two answers in timestamp order before and after navigation");
+}
+
 // Hold the foreground read so only data obtained in the background can
 // satisfy the first paint. No polling timer or second click can help.
 export async function checkBackgroundQuestions(page, post) {

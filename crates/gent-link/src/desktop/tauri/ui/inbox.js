@@ -1023,12 +1023,13 @@ window.gentInbox = (() => {
   }
   // API pages run backwards for pagination. Merge the displayed timestamps
   // without changing that cursor order, including on a partial cache hit.
+  const byTime = (a, b) => a.at - b.at || a.seq - b.seq;
   function timeline(messages, group) {
     // Handled (false), open (true), then unsectioned fresh sends (null).
     const rank = m => group(m) ?? 2;
     return messages.slice().sort((a, b) =>
       (group && rank(a) - rank(b)) ||
-      a.at - b.at || a.seq - b.seq);
+      byTime(a, b));
   }
   function questionHeading(open) {
     return el("h2", open ? "Needs input" : "Handled", "ib-section");
@@ -1742,7 +1743,7 @@ window.gentInbox = (() => {
         button,
         selectable,
         when,
-        timeline, questionHeading,
+        timeline, byTime, questionHeading,
         readingPosition,
         placeReader,
         status,

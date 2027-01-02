@@ -98,8 +98,8 @@ window.gentActivity = (api) => {
   const questions = JSON.stringify([{pending:true}, 1, false]);
   let savedScroll, renderedKey, revealAfterLoad;
 
-  // Keep fresh replies above the composer for this visit, including when
-  // their question moves to Handled or a search excludes the new text.
+  // Retain replies for this visit, even when their question moves to
+  // Handled or a search excludes the new text.
   const sentHere = new Map();
   function leaveView() {
     outbox.leaveView();
@@ -970,14 +970,25 @@ window.gentActivity = (api) => {
     return render(config, next, false);
   }
   function questionGroup(ids) {
-    // Keep a fresh send and any subsequent responses above the composer
-    // until navigation. The next visit uses the question's saved section.
-    const recent = new Map();
+    // Keep the latest exchange above the composer only while it is the
+    // chronological end of the feed. A newer question (including one in
+    // the same thread) puts earlier replies back in their saved section.
+    const firstAnswer = new Map();
     for (const m of sentHere.values()) {
-      if (m.question_id) recent.set(m.question_id, Math.min(m.seq, recent.get(m.question_id) ?? Infinity));
+      if (!m.question_id) continue;
+      const first = firstAnswer.get(m.question_id);
+      if (!first || api.byTime(m, first) < 0) firstAnswer.set(m.question_id, m);
+    }
+    let lastUnrelated;
+    if (sentHere.size) {
+      for (const m of ids.values()) {
+        const answer = firstAnswer.get(m.question_id);
+        if (sentHere.has(m.id) || (answer && api.byTime(m, answer) >= 0)) continue;
+        if (!lastUnrelated || api.byTime(m, lastUnrelated) > 0) lastUnrelated = m;
+      }
     }
     return m => {
-      if (sentHere.has(m.id) || (recent.has(m.question_id) && m.seq >= recent.get(m.question_id))) return null;
+      if (sentHere.size && (!lastUnrelated || api.byTime(m, lastUnrelated) > 0)) return null;
       // Inherit only the section, including during optimistic handling.
       // A reply never gains a question's controls, read state or badge.
       return (ids.get(m.question_id) || m).needs_input;
@@ -990,7 +1001,6 @@ window.gentActivity = (api) => {
     for (const m of next.messages)
       if (settings.chats[m.chat]?.chat_tag && !agents.some((a) => a.id === m.chat))
         agents.push({ id: m.chat, name: m.name });
-    const originals = next.messages;
     const ids = new Map(next.messages.map(m => [m.id, m]));
     const extra = sentHere.size
       ? [...sentHere.values()].filter(m => !removing.has(m.id) && !ids.has(m.id))
@@ -1011,8 +1021,7 @@ window.gentActivity = (api) => {
     livePage = cached ? null : page;
     renderedKey = viewKey();
     const group = query.pending && !query.search && questionGroup(ids);
-    const messages = api.timeline(originals, group);
-    if (extra.length) messages.push(...api.timeline(extra));
+    const messages = api.timeline(next.messages, group);
     const rows = [];
     if (page.next && !query.pending) rows.push(button("Earlier messages", () => {
       depth++;

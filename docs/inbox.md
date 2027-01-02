@@ -22,7 +22,9 @@ questions automatically, including ones you’ve already answered. Scroll up
 past the open questions to see **Handled**. Each group runs from oldest to
 newest. Reading a question never answers it. Desktop keeps your answers
 and the chat’s follow-ups in **Needs input** even after you leave and
-come back. Replies move with their question between groups. Choose
+come back. Replies move with their question between groups. Your latest
+reply appears above the composer immediately. When a newer question arrives,
+the reply takes its place by timestamp in its question’s group. Choose
 **Reply** on a message to keep the conversation going, even after
 disconnecting the chat.
 

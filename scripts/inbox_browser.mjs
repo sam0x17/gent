@@ -1,7 +1,7 @@
 import { privateFixture } from "./private_entry_browser.mjs";
 import { ownerProfile } from "./owner_profile_browser.mjs";
 import { messageFormatting } from "./message_format_browser.mjs";
-import { checkBackgroundQuestions, checkTimeline } from "./inbox_timeline_browser.mjs";
+import { checkAnswerOrder, checkBackgroundQuestions, checkTimeline } from "./inbox_timeline_browser.mjs";
 // Optional end-to-end tests run by smoke_inbox.py --browser. Install
 // playwright-core outside the repository and set NODE_PATH and CHROME.
 import { createRequire } from "node:module";
@@ -1833,6 +1833,7 @@ async function alerts() {
       hosts: [],
       catch_all: false,
     });
+    let postedAt = 1788600000;
     const post = (text, form = false) => {
       const id = randomUUID(),
         fields = [{ label: text, id: "choice", kind: "yes_no" }];
@@ -1841,7 +1842,7 @@ async function alerts() {
         id,
         thread: id,
         chat: "builder",
-        at: 1788600000,
+        at: postedAt,
         seq: ++revision,
         read: false,
         name: "Release",
@@ -1885,7 +1886,7 @@ async function alerts() {
           .map(m => m.question || m.secret_entry ? {...m,handled:!m.needs_input} : m)
           .filter(m => a.handled == null || m.handled === a.handled)
           .filter(m => !a.question_replies || (!m.question && m.reply_to && m.thread !== m.id))
-          .map(m => a.question_replies ? {...m,question_id:m.thread} : m);
+          .map(m => a.question_replies ? {...m,question_id:m.question_id || m.thread} : m);
         return {messages:messages.slice(0,limit), next:messages.length > limit ? messages[limit-1].seq : null};
       }
       const item = pending.find((m) => m.id === a.message_id);
@@ -1908,7 +1909,7 @@ async function alerts() {
         item.needs_input = false;
         item.resolution = "answered";
         const response = post(a.answers.choice ? "Yes" : "No");
-        Object.assign(response, {thread:item.thread, reply_to:item.id, fields:[], user:true,
+        Object.assign(response, {thread:item.thread, reply_to:item.id, question_id:item.id, fields:[], user:true,
           question:false, needs_input:false, read:true, notify:false, submission:a.request_id});
         return {message_id:response.id};
       }
@@ -2263,11 +2264,16 @@ async function alerts() {
     pending.length = 0;
     limit = 20;
     await checkTimeline(page, mobile, post);
+    assert.equal(replies.length,mobile ? 1 : 2);
     if (!mobile) {
+      pending.length = 0;
+      await checkAnswerOrder(page, post, pending, minute => {
+        postedAt = new Date(2027, 0, 2, 12, minute).getTime() / 1000;
+      });
+      assert.equal(replies.length,4);
       pending.length = 0;
       await checkBackgroundQuestions(page, post);
     }
-    assert.equal(replies.length,mobile ? 1 : 2);
     assert.deepEqual(errors, []);
     console.log(
       mobile ? "Paired web" : "Desktop",
